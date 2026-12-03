@@ -4,6 +4,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { parseJsonBody, z } from "@/lib/validation";
 import { createPasswordResetToken } from "@/lib/auth-tokens";
 import { sendPasswordResetEmail } from "@/lib/mail";
+import { countAuthMail, limitSensitiveAuthRequest } from "@/lib/auth-throttle";
 
 const forgotSchema = z.object({
   email: z.string().trim().email().max(254),
@@ -23,9 +24,16 @@ function okResponse() {
 
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
+    const limited = await limitSensitiveAuthRequest(request);
+    if (limited) return limited;
+
     const input = await parseJsonBody(request, forgotSchema);
     const email = input.email.toLowerCase();
     console.log(JSON.stringify({ event: "password_reset_requested" }));
+
+    // Per-recipient limit, checked before the account is looked up and
+    // answered exactly like an unknown address.
+    if (!(await countAuthMail(email)).allowed) return okResponse();
 
     const user = await prisma.user.findUnique({ where: { email } });
     console.log(JSON.stringify({ event: "account_match_found", found: !!user }));

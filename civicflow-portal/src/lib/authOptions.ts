@@ -1,3 +1,4 @@
+import { clientAddressFromHeaders, countSignInAttempt, countSignInAttemptFromAddress, TooManyAttemptsError } from "@/lib/auth-throttle";
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
@@ -73,10 +74,21 @@ export const authOptions: NextAuthOptions = {
         email:    { label: "Email",    type: "email"    },
         password: { label: "Password", type: "password" },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         const email    = String(credentials?.email    ?? "").trim().toLowerCase();
         const password = String(credentials?.password ?? "");
         if (!email || !password) return null;
+
+        // Per-address limit first, so one address trying a password against
+        // many accounts is stopped without spending those accounts' budgets.
+        const fromAddress = await countSignInAttemptFromAddress(clientAddressFromHeaders(req?.headers));
+        if (!fromAddress.allowed) throw new TooManyAttemptsError(fromAddress.retryAfterSeconds);
+
+        // Per-account attempt limit, counted before the password is looked
+        // at and whether or not the account exists (so the response does not
+        // reveal which addresses have accounts). See src/lib/auth-throttle.ts.
+        const attempt = await countSignInAttempt(email);
+        if (!attempt.allowed) throw new TooManyAttemptsError(attempt.retryAfterSeconds);
 
         const user = await prisma.user.findUnique({ where: { email } });
         if (!user || user.deletedAt) return null;
