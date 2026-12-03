@@ -3,6 +3,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { completeMobileLogin } from "@/lib/mobile-auth";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
+import { countSignInAttempt, tooManyAttemptsResponse } from "@/lib/auth-throttle";
 import { parseJsonBody, z } from "@/lib/validation";
 
 const bodySchema = z.object({
@@ -22,6 +23,11 @@ export async function POST(request: Request) {
 
     const { email, password } = await parseJsonBody(request, bodySchema);
     const normalizedEmail = email.trim().toLowerCase();
+
+    // Per-account limit shared with the web sign-in (src/lib/auth-throttle.ts):
+    // the per-address limit above does not slow an attacker who rotates addresses.
+    const attempt = await countSignInAttempt(normalizedEmail);
+    if (!attempt.allowed) return tooManyAttemptsResponse(attempt.retryAfterSeconds);
 
     const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (!user) {

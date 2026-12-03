@@ -4,10 +4,22 @@ import { prisma } from "@/lib/prisma";
 import { totpVerify } from "@/lib/totp";
 import { hashOtpCode } from "@/lib/sms-otp";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { requireRateLimit } from "@/lib/rate-limit";
+import { countMfaAttempt, tooManyAttemptsResponse } from "@/lib/auth-throttle";
 import bcrypt from "bcryptjs";
 
 export async function POST(req: Request) {
   return withApiErrorHandling(async () => {
+    // Per-address limit, independent of the middleware (same figures as the
+    // mobile challenge route).
+    const rateLimited = await requireRateLimit({
+      scope: "web-auth-mfa-challenge",
+      request: req,
+      limit: 10,
+      windowMs: 5 * 60 * 1000,
+    });
+    if (rateLimited) return rateLimited;
+
     const session = await getServerSession(authOptions);
 
     if (!session?.mfaPending || !session.mfaUserId || !session.mfaTokenId) {
@@ -37,6 +49,12 @@ export async function POST(req: Request) {
     if (!code) {
       return Response.json({ error: "Code is required" }, { status: 400 });
     }
+
+    // Per-account limit on code guesses, shared with the mobile challenge
+    // (src/lib/auth-throttle.ts). Before this there was no limit at all: a
+    // six-digit code could be guessed at for the life of the challenge.
+    const attempt = await countMfaAttempt(session.mfaUserId);
+    if (!attempt.allowed) return tooManyAttemptsResponse(attempt.retryAfterSeconds);
 
     const user = await prisma.user.findUnique({
       where: { id: session.mfaUserId },

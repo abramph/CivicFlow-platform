@@ -4,6 +4,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
 import { createEmailVerificationToken } from "@/lib/auth-tokens";
 import { sendVerificationEmail } from "@/lib/mail";
+import { limitSensitiveAuthRequest } from "@/lib/auth-throttle";
 
 const signupSchema = z.object({
   email: z.string().trim().email().max(254),
@@ -25,6 +26,9 @@ function appBaseUrl(): string {
  */
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
+    const limited = await limitSensitiveAuthRequest(request);
+    if (limited) return limited;
+
     const input = await parseJsonBody(request, signupSchema);
     const email = input.email.toLowerCase();
 
