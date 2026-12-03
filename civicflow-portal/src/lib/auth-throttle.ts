@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { applyRateLimit } from "@/lib/rate-limit";
+import { applyRateLimit, requireRateLimit } from "@/lib/rate-limit";
 
 /**
  * Attempt limits that follow the ACCOUNT, not the network address.
@@ -72,6 +72,77 @@ export async function countMfaAttempt(userId: string): Promise<ThrottleDecision>
     windowMs: MFA_WINDOW_MS,
   });
   return { allowed: result.allowed, retryAfterSeconds: result.retryAfterSeconds };
+}
+
+/**
+ * Limits applied inside the route handlers themselves.
+ *
+ * Sign-up, password-reset and verification-mail requests each cause a
+ * database write or an outgoing e-mail for an unauthenticated caller, so each
+ * handler enforces its own limits rather than relying on anything in front
+ * of it.
+ */
+export const SENSITIVE_AUTH_REQUESTS_PER_ADDRESS = 8;
+export const SENSITIVE_AUTH_WINDOW_MS = 60 * 1000;
+export const AUTH_MAILS_PER_RECIPIENT = 3;
+export const AUTH_MAIL_WINDOW_MS = 15 * 60 * 1000;
+export const SIGN_IN_ATTEMPTS_PER_ADDRESS = 20;
+export const SIGN_IN_ADDRESS_WINDOW_MS = 5 * 60 * 1000;
+
+/** Sign-up / reset / verification requests from one network address. Returns a 429 response, or null. */
+export function limitSensitiveAuthRequest(request: Request): Promise<Response | null> {
+  return requireRateLimit({
+    scope: "auth-sensitive-address",
+    request,
+    limit: SENSITIVE_AUTH_REQUESTS_PER_ADDRESS,
+    windowMs: SENSITIVE_AUTH_WINDOW_MS,
+  });
+}
+
+/**
+ * One account e-mail (reset link, verification link) requested for this
+ * address, by anyone. Callers answer exactly as they do for an unknown
+ * address when this refuses, so the limit reveals nothing and nobody's inbox
+ * can be flooded from rotating network addresses.
+ */
+export async function countAuthMail(email: string): Promise<ThrottleDecision> {
+  const result = await applyRateLimit({
+    scope: "auth-mail-recipient",
+    request: NO_REQUEST,
+    key: hashed(email.trim().toLowerCase()),
+    limit: AUTH_MAILS_PER_RECIPIENT,
+    windowMs: AUTH_MAIL_WINDOW_MS,
+  });
+  return { allowed: result.allowed, retryAfterSeconds: result.retryAfterSeconds };
+}
+
+/**
+ * One web password attempt from this network address, whichever account it
+ * is aimed at (the per-account limit does not slow someone trying one
+ * password against many accounts). Not applied when no address is known:
+ * a single shared bucket would let anyone lock everyone out.
+ */
+export async function countSignInAttemptFromAddress(address: string | undefined): Promise<ThrottleDecision> {
+  const normalized = (address ?? "").trim();
+  if (!normalized || normalized === "unknown") return { allowed: true, retryAfterSeconds: 0 };
+  const result = await applyRateLimit({
+    scope: "auth-signin-address",
+    request: NO_REQUEST,
+    key: normalized,
+    limit: SIGN_IN_ATTEMPTS_PER_ADDRESS,
+    windowMs: SIGN_IN_ADDRESS_WINDOW_MS,
+  });
+  return { allowed: result.allowed, retryAfterSeconds: result.retryAfterSeconds };
+}
+
+/** The caller's network address from plain request headers (NextAuth hands authorize() an object, not a Request). */
+export function clientAddressFromHeaders(headers: Record<string, unknown> | undefined): string | undefined {
+  const read = (name: string): string => {
+    const value = headers?.[name];
+    return typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "";
+  };
+  // Same preference as getClientIp(): Cloudflare's own header cannot be chosen by the client.
+  return read("cf-connecting-ip").trim() || read("x-forwarded-for").split(",")[0].trim() || undefined;
 }
 
 export function tooManyAttemptsResponse(retryAfterSeconds: number): Response {
