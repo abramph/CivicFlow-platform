@@ -33,7 +33,11 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: vi.fn().mockResolvedValue(null) }));
+vi.mock("@/lib/rate-limit", () => ({
+  requireRateLimit: vi.fn().mockResolvedValue(null),
+  // used by the per-account attempt limits (src/lib/auth-throttle.ts)
+  applyRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 9, retryAfterSeconds: 1 }),
+}));
 
 const totpVerify = vi.fn();
 vi.mock("@/lib/totp", () => ({ totpVerify: (...args: unknown[]) => totpVerify(...args) }));

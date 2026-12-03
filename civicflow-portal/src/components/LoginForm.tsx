@@ -44,6 +44,12 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
         callbackUrl: destination,
       });
 
+      if (result?.error === "TooManyAttempts") {
+        setError("Too many sign-in attempts for this account. Please wait 15 minutes and try again, or reset your password.");
+        setSubmitting(false);
+        return;
+      }
+
       if (!result || result.error) {
         setError("Invalid email or password");
         setSubmitting(false);

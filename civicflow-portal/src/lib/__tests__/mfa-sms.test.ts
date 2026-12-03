@@ -31,7 +31,11 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: vi.fn().mockResolvedValue(null) }));
+vi.mock("@/lib/rate-limit", () => ({
+  requireRateLimit: vi.fn().mockResolvedValue(null),
+  // used by the per-account attempt limits (src/lib/auth-throttle.ts)
+  applyRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 9, retryAfterSeconds: 1 }),
+}));
 
 const sendSms = vi.fn().mockResolvedValue({ sent: true, skipped: false, to: "+15551234567" });
 vi.mock("@/lib/sms", () => ({ sendSms: (...args: unknown[]) => sendSms(...args) }));
