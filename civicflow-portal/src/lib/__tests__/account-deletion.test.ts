@@ -37,7 +37,32 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-import { deleteUserAccount, findSoleOwnerOrganizations, AccountDeletionError } from "@/lib/account-deletion";
+const cancelRecurringGiftsForAccountDeletion = vi.fn();
+const listRecurringGiftsAffectedByDeletion = vi.fn();
+vi.mock("@/lib/giving/recurring-account-deletion", () => ({
+  cancelRecurringGiftsForAccountDeletion: (...a: unknown[]) => cancelRecurringGiftsForAccountDeletion(...a),
+  listRecurringGiftsAffectedByDeletion: (...a: unknown[]) => listRecurringGiftsAffectedByDeletion(...a),
+}));
+
+import {
+  deleteUserAccount,
+  deleteUserAccountDetailed,
+  findSoleOwnerOrganizations,
+  getAccountDeletionPreflight,
+  AccountDeletionError,
+} from "@/lib/account-deletion";
+
+const gift = (overrides: Record<string, unknown> = {}) => ({
+  scheduleId: "sch-1",
+  organizationId: "org-a",
+  organizationName: "Org A",
+  fundName: "General Fund",
+  amount: 25,
+  currency: "USD",
+  frequency: "MONTHLY",
+  status: "ACTIVE",
+  ...overrides,
+});
 
 function activeUser(overrides: Partial<{ id: string; deletedAt: Date | null }> = {}) {
   return { id: "user-1", deletedAt: null, ...overrides };
@@ -99,6 +124,102 @@ describe("deleteUserAccount", () => {
     updateManyOrgMember.mockClear();
     updateManyPtaHouseholdAdult.mockClear();
     findManyOrganizationMembership.mockResolvedValue([]);
+    cancelRecurringGiftsForAccountDeletion.mockReset();
+    cancelRecurringGiftsForAccountDeletion.mockResolvedValue({ cancelled: [], failed: [] });
+    listRecurringGiftsAffectedByDeletion.mockReset();
+    listRecurringGiftsAffectedByDeletion.mockResolvedValue([]);
+  });
+
+  // ── Recurring gifts (regression: they used to keep charging after deletion) ──
+
+  it("cancels the person's recurring gifts before anonymizing, and reports them", async () => {
+    findUniqueUser.mockResolvedValueOnce(activeUser());
+    const order: string[] = [];
+    cancelRecurringGiftsForAccountDeletion.mockImplementationOnce(async () => {
+      order.push("cancel-gifts");
+      return { cancelled: [{ ...gift(), providerState: "cancelled" }], failed: [] };
+    });
+    transaction.mockImplementationOnce((fn: (tx: typeof txClient) => unknown) => {
+      order.push("anonymize");
+      return fn(txClient);
+    });
+
+    const result = await deleteUserAccountDetailed({ userId: "user-1" });
+
+    expect(order).toEqual(["cancel-gifts", "anonymize"]);
+    expect(cancelRecurringGiftsForAccountDeletion).toHaveBeenCalledWith("user-1");
+    expect(result.outcome).toBe("DELETED");
+    expect(result.cancelledRecurringGifts).toEqual([
+      { organizationName: "Org A", fundName: "General Fund", amount: 25, currency: "USD", frequency: "MONTHLY" },
+    ]);
+  });
+
+  it("does NOT delete the account, and does not claim to, when a recurring gift could not be cancelled", async () => {
+    findUniqueUser.mockResolvedValueOnce(activeUser());
+    cancelRecurringGiftsForAccountDeletion.mockResolvedValueOnce({
+      cancelled: [{ ...gift({ scheduleId: "sch-ok", fundName: "Building Fund" }), providerState: "cancelled" }],
+      failed: [{ ...gift({ scheduleId: "sch-bad" }), reason: "cancel_failed:api_connection_error" }],
+    });
+
+    const error = await deleteUserAccountDetailed({ userId: "user-1" }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(AccountDeletionError);
+    expect(error.code).toBe("RECURRING_CANCELLATION_FAILED");
+    expect(error.status).toBe(503);
+    expect(error.message).toMatch(/NOT been deleted/);
+    expect(error.message).toMatch(/General Fund \(Org A\)/);
+    expect(error.failedRecurringGifts).toEqual([{ organizationName: "Org A", fundName: "General Fund" }]);
+    // The account is untouched: no anonymization, no membership removal.
+    expect(transaction).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalled();
+    expect(deleteManyOrganizationMembership).not.toHaveBeenCalled();
+  });
+
+  it("completes on a retry once the remaining gift can be cancelled", async () => {
+    findUniqueUser.mockResolvedValue(activeUser());
+    cancelRecurringGiftsForAccountDeletion
+      .mockResolvedValueOnce({ cancelled: [], failed: [{ ...gift(), reason: "cancel_failed:rate_limit" }] })
+      .mockResolvedValueOnce({ cancelled: [{ ...gift(), providerState: "cancelled" }], failed: [] });
+
+    await expect(deleteUserAccount({ userId: "user-1" })).rejects.toMatchObject({ code: "RECURRING_CANCELLATION_FAILED" });
+    await expect(deleteUserAccount({ userId: "user-1" })).resolves.toBe("DELETED");
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks sole ownership BEFORE touching any recurring gift: a blocked owner's gifts are left alone", async () => {
+    findUniqueUser.mockResolvedValueOnce(activeUser());
+    findManyOrganizationMembership.mockResolvedValueOnce([{ organizationId: "org-a", organization: { name: "Org A" } }]);
+    countOrganizationMembership.mockResolvedValueOnce(0);
+
+    const error = await deleteUserAccount({ userId: "user-1" }).catch((e) => e);
+
+    expect(error.code).toBe("SOLE_ORG_OWNER");
+    expect(error.message).toMatch(/Settings \u2192 Users/);
+    expect(error.message).toMatch(/support@getunestra\.com/);
+    expect(cancelRecurringGiftsForAccountDeletion).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it("does not touch recurring gifts for an account that is already deleted (duplicate request)", async () => {
+    findUniqueUser.mockResolvedValueOnce(activeUser({ deletedAt: new Date() }));
+    const result = await deleteUserAccountDetailed({ userId: "user-1" });
+    expect(result).toEqual({ outcome: "ALREADY_DELETED", cancelledRecurringGifts: [] });
+    expect(cancelRecurringGiftsForAccountDeletion).not.toHaveBeenCalled();
+  });
+
+  it("preflight reports the ownership block and the gifts that would be cancelled, changing nothing", async () => {
+    findManyOrganizationMembership.mockResolvedValueOnce([{ organizationId: "org-a", organization: { name: "Org A" } }]);
+    countOrganizationMembership.mockResolvedValueOnce(0);
+    listRecurringGiftsAffectedByDeletion.mockResolvedValueOnce([gift()]);
+
+    const preflight = await getAccountDeletionPreflight("user-1");
+
+    expect(preflight.blockedByOrganizations).toEqual([{ id: "org-a", name: "Org A" }]);
+    expect(preflight.recurringGifts).toEqual([
+      { organizationName: "Org A", fundName: "General Fund", amount: 25, currency: "USD", frequency: "MONTHLY" },
+    ]);
+    expect(cancelRecurringGiftsForAccountDeletion).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
   it("anonymizes a normal member's account and bumps mobileTokenVersion (session invalidation)", async () => {

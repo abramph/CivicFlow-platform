@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/authOptions";
 import { prisma } from "@/lib/prisma";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
-import { deleteUserAccount } from "@/lib/account-deletion";
+import { deleteUserAccountDetailed } from "@/lib/account-deletion";
 
 /**
  * Authenticated in-app deletion — Profile/Settings -> Account -> Delete
@@ -42,7 +42,11 @@ export async function POST(request: Request) {
       throw new ValidationError("Incorrect password.");
     }
 
-    const result = await deleteUserAccount({ userId: session.userId });
-    return Response.json({ ok: true, result });
+    const outcome = await deleteUserAccountDetailed({ userId: session.userId });
+    return Response.json({
+      ok: true,
+      result: outcome.outcome,
+      cancelledRecurringGifts: outcome.cancelledRecurringGifts,
+    });
   });
 }
