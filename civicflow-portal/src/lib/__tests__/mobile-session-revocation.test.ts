@@ -47,11 +47,24 @@ describe("POST /api/mobile/auth/logout", () => {
       data: { mobileTokenVersion: { increment: 1 } },
     });
   });
+
+  it("removes every push token of the account, since every device is signed out", async () => {
+    await logoutPOST(
+      new Request("https://portal.test/api/mobile/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      })
+    );
+
+    expect(deleteManyDeviceToken).toHaveBeenCalledWith({ where: { userId: "user-1" } });
+  });
 });
 
 describe("POST /api/auth/reset-password", () => {
   beforeEach(() => {
     updateUser.mockClear();
+    deleteManyDeviceToken.mockClear();
     consumeToken.mockReset();
     consumeToken.mockResolvedValue({ ok: true, userId: "user-1" });
   });
@@ -72,5 +85,6 @@ describe("POST /api/auth/reset-password", () => {
         data: expect.objectContaining({ mobileTokenVersion: { increment: 1 } }),
       })
     );
+    expect(deleteManyDeviceToken).toHaveBeenCalledWith({ where: { userId: "user-1" } });
   });
 });
