@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
+import { SUPPORT_EMAIL } from "@/lib/brand";
 
 /**
  * Submission-blocker sprint (2026-08) — self-service account deletion.
@@ -31,13 +32,23 @@ export class AccountDeletionError extends Error {
   readonly status: number;
   readonly code: string;
   readonly blockedByOrganizations?: { id: string; name: string }[];
+  readonly failedRecurringGifts?: { organizationName: string; fundName: string }[];
 
-  constructor(message: string, opts: { status?: number; code: string; blockedByOrganizations?: { id: string; name: string }[] }) {
+  constructor(
+    message: string,
+    opts: {
+      status?: number;
+      code: string;
+      blockedByOrganizations?: { id: string; name: string }[];
+      failedRecurringGifts?: { organizationName: string; fundName: string }[];
+    }
+  ) {
     super(message);
     this.name = "AccountDeletionError";
     this.status = opts.status ?? 409;
     this.code = opts.code;
     this.blockedByOrganizations = opts.blockedByOrganizations;
+    this.failedRecurringGifts = opts.failedRecurringGifts;
   }
 }
 
@@ -127,22 +138,115 @@ export async function deleteUserAccount(input: {
   userId: string;
   reason?: string | null;
 }): Promise<"DELETED" | "ALREADY_DELETED"> {
+  return (await deleteUserAccountDetailed(input)).outcome;
+}
+
+export interface CancelledRecurringGift {
+  organizationName: string;
+  fundName: string;
+  amount: number;
+  currency: string;
+  frequency: string;
+}
+
+export interface AccountDeletionOutcome {
+  outcome: "DELETED" | "ALREADY_DELETED";
+  /** Recurring gifts that were cancelled as part of this deletion. */
+  cancelledRecurringGifts: CancelledRecurringGift[];
+}
+
+/**
+ * What the person must be shown BEFORE confirming: whether deletion is
+ * currently possible (sole-owner block) and which recurring gifts it will
+ * cancel. Read-only.
+ */
+export async function getAccountDeletionPreflight(userId: string): Promise<{
+  blockedByOrganizations: { id: string; name: string }[];
+  recurringGifts: CancelledRecurringGift[];
+}> {
+  const { listRecurringGiftsAffectedByDeletion } = await import("@/lib/giving/recurring-account-deletion");
+  const [blockedByOrganizations, gifts] = await Promise.all([
+    findSoleOwnerOrganizations(userId),
+    listRecurringGiftsAffectedByDeletion(userId),
+  ]);
+  return {
+    blockedByOrganizations,
+    recurringGifts: gifts.map((g) => ({
+      organizationName: g.organizationName,
+      fundName: g.fundName,
+      amount: g.amount,
+      currency: g.currency,
+      frequency: g.frequency,
+    })),
+  };
+}
+
+/**
+ * deleteUserAccount() plus the financial detail the caller reports back.
+ *
+ * Order matters:
+ *  1. eligibility (sole owner) — nothing is changed when this blocks;
+ *  2. the person's own recurring gifts are cancelled at the payment provider
+ *     (see recurring-account-deletion.ts). If ANY cannot be confirmed
+ *     cancelled, deletion stops here with RECURRING_CANCELLATION_FAILED: the
+ *     account stays intact so the person can still sign in, see the gift and
+ *     retry — rather than being told "deleted" while a card keeps being
+ *     charged with no login left to stop it. Gifts already cancelled stay
+ *     cancelled; a retry only does the remaining work;
+ *  3. only then is the account anonymized.
+ */
+export async function deleteUserAccountDetailed(input: {
+  userId: string;
+  reason?: string | null;
+}): Promise<AccountDeletionOutcome> {
   const user = await prisma.user.findUnique({ where: { id: input.userId }, select: { id: true, deletedAt: true } });
   if (!user) {
     // Deleting a user that doesn't exist at all is the same observable
     // outcome as deleting one that's already gone — never a distinct error
     // that could leak account existence to a caller that shouldn't know.
-    return "ALREADY_DELETED";
+    return { outcome: "ALREADY_DELETED", cancelledRecurringGifts: [] };
   }
-  if (user.deletedAt) return "ALREADY_DELETED";
+  if (user.deletedAt) return { outcome: "ALREADY_DELETED", cancelledRecurringGifts: [] };
 
   const blockedByOrganizations = await findSoleOwnerOrganizations(input.userId);
   if (blockedByOrganizations.length > 0) {
     throw new AccountDeletionError(
-      `You're the only owner of ${blockedByOrganizations.length === 1 ? "an organization" : "organizations"} (${blockedByOrganizations.map((o) => o.name).join(", ")}). Transfer ownership to another member, or have an existing owner promote someone else, before deleting your account.`,
+      `You're the only owner of ${blockedByOrganizations.length === 1 ? "an organization" : "organizations"} (${blockedByOrganizations.map((o) => o.name).join(", ")}). To transfer ownership, sign in to the web portal, open Settings → Users and give another person the Owner role; then return to this page and confirm again — nothing has been deleted and your link is still valid until it expires. If nobody else can take over, or you want the organization closed, contact ${SUPPORT_EMAIL}.`,
       { code: "SOLE_ORG_OWNER", status: 409, blockedByOrganizations }
     );
   }
+
+  const { cancelRecurringGiftsForAccountDeletion } = await import("@/lib/giving/recurring-account-deletion");
+  const recurring = await cancelRecurringGiftsForAccountDeletion(input.userId);
+  if (recurring.failed.length > 0) {
+    const names = recurring.failed.map((g) => `${g.fundName} (${g.organizationName})`).join(", ");
+    console.error(
+      JSON.stringify({
+        event: "ACCOUNT_DELETION_BLOCKED_RECURRING_CANCEL_FAILED",
+        userId: input.userId,
+        failed: recurring.failed.length,
+        cancelled: recurring.cancelled.length,
+        at: new Date().toISOString(),
+      })
+    );
+    throw new AccountDeletionError(
+      `We couldn't cancel your recurring gift${recurring.failed.length === 1 ? "" : "s"} to ${names}, so your account has NOT been deleted and that gift is still active. Please try again in a few minutes. If it keeps failing, contact ${SUPPORT_EMAIL} and we will cancel it for you.`,
+      {
+        code: "RECURRING_CANCELLATION_FAILED",
+        status: 503,
+        failedRecurringGifts: recurring.failed.map((g) => ({ organizationName: g.organizationName, fundName: g.fundName })),
+      }
+    );
+  }
+  const cancelledRecurringGifts: CancelledRecurringGift[] = recurring.cancelled
+    .filter((g) => g.status !== "PENDING_SETUP")
+    .map((g) => ({
+      organizationName: g.organizationName,
+      fundName: g.fundName,
+      amount: g.amount,
+      currency: g.currency,
+      frequency: g.frequency,
+    }));
 
   // Random, never-valid-as-a-real-hash placeholder — not derived from
   // anything guessable, and bcrypt.compare against it can never succeed for
@@ -181,6 +285,13 @@ export async function deleteUserAccount(input: {
   // Structured, PII-free observability line — id only, never the email or
   // any other personal field (which are gone from this row by this point
   // anyway, but the discipline matters regardless of ordering).
-  console.log(JSON.stringify({ event: "ACCOUNT_DELETED", userId: input.userId, at: new Date().toISOString() }));
-  return "DELETED";
+  console.log(
+    JSON.stringify({
+      event: "ACCOUNT_DELETED",
+      userId: input.userId,
+      recurringGiftsCancelled: recurring.cancelled.length,
+      at: new Date().toISOString(),
+    })
+  );
+  return { outcome: "DELETED", cancelledRecurringGifts };
 }

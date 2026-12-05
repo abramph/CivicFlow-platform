@@ -4,6 +4,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { parseJsonBody, z } from "@/lib/validation";
 import { createAccountDeletionToken } from "@/lib/auth-tokens";
 import { sendAccountDeletionEmail } from "@/lib/mail";
+import { requireRateLimit } from "@/lib/rate-limit";
 
 /**
  * Public, unauthenticated account-deletion request — for a user who needs
@@ -26,8 +27,28 @@ function okResponse() {
 
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
+    // Each accepted call can send an email to a registered address, so the
+    // endpoint is limited per client and per target address. Both limits
+    // answer with the same generic 429 whether or not the address exists.
+    const limitedByClient = await requireRateLimit({
+      scope: "account:delete-request",
+      request,
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (limitedByClient) return limitedByClient;
+
     const input = await parseJsonBody(request, requestSchema);
     const email = input.email.toLowerCase();
+
+    const limitedByAddress = await requireRateLimit({
+      scope: "account:delete-request:address",
+      request,
+      limit: 3,
+      windowMs: 15 * 60 * 1000,
+      key: email,
+    });
+    if (limitedByAddress) return limitedByAddress;
 
     const user = await prisma.user.findUnique({ where: { email }, select: { id: true, deletedAt: true } });
     // An already-deleted account behaves identically to a non-existent one
