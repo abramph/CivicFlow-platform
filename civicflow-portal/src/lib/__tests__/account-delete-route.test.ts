@@ -16,9 +16,19 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 const deleteUserAccount = vi.fn();
+const cancelledRecurringGifts: { current: unknown[] } = { current: [] };
 vi.mock("@/lib/account-deletion", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/account-deletion")>();
-  return { ...actual, deleteUserAccount: (...args: unknown[]) => deleteUserAccount(...args) };
+  return {
+    ...actual,
+    deleteUserAccount: (...args: unknown[]) => deleteUserAccount(...args),
+    // The routes call the detailed variant; it is driven by the same mock so
+    // every existing expectation about the service call still applies.
+    deleteUserAccountDetailed: async (...args: unknown[]) => ({
+      outcome: await deleteUserAccount(...args),
+      cancelledRecurringGifts: cancelledRecurringGifts.current,
+    }),
+  };
 });
 
 import { POST } from "@/app/api/account/delete/route";

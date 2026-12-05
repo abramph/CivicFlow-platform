@@ -163,6 +163,23 @@ export async function linkScheduleFromCheckout(input: {
         : {}),
     },
   });
+  // A checkout completed AFTER its schedule was cancelled (the contributor
+  // deleted their account, or cancelled, while the checkout page was still
+  // open) has just created a live subscription for a schedule that stays
+  // CANCELLED above. Nothing would ever stop it charging, so cancel it at
+  // the provider now. The id is still linked so the events that follow
+  // resolve to this schedule.
+  if (schedule.status === "CANCELLED") {
+    const { cancelSubscriptionLinkedToCancelledSchedule } = await import("./recurring-account-deletion");
+    await cancelSubscriptionLinkedToCancelledSchedule({
+      id: schedule.id,
+      organizationId: schedule.organizationId,
+      contributorUserId: schedule.contributorUserId,
+      stripeConnectedAccountId: input.stripeConnectedAccountId ?? schedule.stripeConnectedAccountId,
+      providerSubscriptionId: input.providerSubscriptionId,
+    });
+    return "LINKED";
+  }
   const { createAuditEvent } = await import("@/lib/audit");
   logGivingEvent("GIVING_RECURRING_CREATED", { organizationId: schedule.organizationId, scheduleId: schedule.id });
   await createAuditEvent({
@@ -258,11 +275,15 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
   await prisma.recurringContributionSchedule.update({
     where: { id: schedule.id },
     data: {
-      status: "ACTIVE",
+      // A payment that arrives for a schedule that is already CANCELLED (its
+      // final invoice, or the first invoice of a checkout completed after
+      // cancellation) is recorded above but must never re-activate it.
+      status: schedule.status === "CANCELLED" ? "CANCELLED" : "ACTIVE",
       failureCount: 0,
       lastSuccessfulContributionAt: new Date(),
       lastAttemptAt: new Date(),
-      nextContributionDate: input.periodEnd ? new Date(input.periodEnd * 1000) : null,
+      nextContributionDate:
+        schedule.status === "CANCELLED" ? null : input.periodEnd ? new Date(input.periodEnd * 1000) : null,
       ...(input.defaultPaymentMethodDescriptor ? { paymentMethodDescriptor: input.defaultPaymentMethodDescriptor } : {}),
     },
   });

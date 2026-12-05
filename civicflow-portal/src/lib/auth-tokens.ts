@@ -72,3 +72,24 @@ export async function consumeToken(
   });
   return { ok: true, userId: record.userId };
 }
+
+/**
+ * Validates a token WITHOUT consuming it. Account deletion uses this so that
+ * a confirmation that cannot proceed yet (sole owner, or a recurring gift the
+ * payment provider would not cancel) leaves the emailed link usable until its
+ * normal expiry: the person fixes the cause and confirms again, instead of
+ * having to request a new link. Every use re-runs the full eligibility
+ * checks, so keeping the link valid grants nothing by itself. On success the
+ * deletion itself removes all of the account's tokens, which is what makes
+ * the link single-use.
+ */
+export async function peekToken(
+  token: string,
+  type: "email_verification" | "password_reset" | "account_deletion"
+): Promise<{ ok: true; userId: string } | { ok: false; error: string }> {
+  const record = await prisma.accountVerificationToken.findUnique({ where: { token } });
+  if (!record || record.type !== type) return { ok: false, error: "Invalid or expired link." };
+  if (record.usedAt) return { ok: false, error: "This link has already been used." };
+  if (record.expiresAt < new Date()) return { ok: false, error: "This link has expired. Request a new one." };
+  return { ok: true, userId: record.userId };
+}
