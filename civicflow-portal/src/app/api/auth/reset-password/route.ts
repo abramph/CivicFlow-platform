@@ -26,6 +26,10 @@ export async function POST(request: Request) {
       data: { passwordHash, emailVerified: true, mobileTokenVersion: { increment: 1 } },
     });
 
+    // Those sessions are gone, so their devices must stop receiving this
+    // account's push notifications until someone signs in again.
+    await prisma.mobileDeviceToken.deleteMany({ where: { userId: result.userId } });
+
     return Response.json({ ok: true });
   });
 }

@@ -3,6 +3,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { completeMobileLogin } from "@/lib/mobile-auth";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
+import { countMfaAttempt, tooManyAttemptsResponse } from "@/lib/auth-throttle";
 import { hashOtpCode } from "@/lib/sms-otp";
 import { totpVerify } from "@/lib/totp";
 import { parseJsonBody, z } from "@/lib/validation";
@@ -35,6 +36,12 @@ export async function POST(request: Request) {
     if (!challenge || challenge.type !== "pending" || challenge.expiresAt < new Date()) {
       return Response.json({ ok: false, error: "Challenge expired. Please log in again." }, { status: 401 });
     }
+
+    // Per-account limit on code guesses, shared with the web challenge
+    // (src/lib/auth-throttle.ts). Counted only for a live challenge, so it
+    // cannot be run up by someone who has not passed the password step.
+    const attempt = await countMfaAttempt(challenge.userId);
+    if (!attempt.allowed) return tooManyAttemptsResponse(attempt.retryAfterSeconds);
 
     const user = await prisma.user.findUnique({
       where: { id: challenge.userId },

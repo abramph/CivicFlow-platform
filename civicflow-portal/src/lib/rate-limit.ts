@@ -88,6 +88,13 @@ async function checkRedisLimit(
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
 export function getClientIp(request: Request): string {
+  // Behind Cloudflare the left-most X-Forwarded-For entry is whatever the
+  // client sent (Cloudflare appends to the header rather than replacing it),
+  // so a client could pick a new "address" for every request and never reach
+  // a per-address limit. CF-Connecting-IP is set by Cloudflare itself and
+  // overwrites any client-supplied value, so it is preferred when present.
+  const cloudflare = request.headers.get("cf-connecting-ip")?.trim();
+  if (cloudflare) return cloudflare;
   const forwarded = request.headers.get("x-forwarded-for") ?? "";
   if (forwarded) return forwarded.split(",")[0].trim();
   return request.headers.get("x-real-ip") ?? "unknown";
