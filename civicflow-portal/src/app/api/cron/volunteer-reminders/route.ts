@@ -1,7 +1,10 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { validateCronSecret } from "@/lib/cron-auth";
 import { requireRateLimit } from "@/lib/rate-limit";
-import { sendVolunteerRemindersAllOrganizations } from "@/lib/labs/pta/volunteer-reminders";
+import { runJobForEndpoint } from "@/lib/scheduler";
+import type { sendVolunteerRemindersAllOrganizations } from "@/lib/labs/pta/volunteer-reminders";
+
+type JobResult = Awaited<ReturnType<typeof sendVolunteerRemindersAllOrganizations>>;
 
 /**
  * PTA-G — pre-shift volunteer reminder sweep across every PTA organization.
@@ -21,8 +24,9 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  return withApiErrorHandling(async () => {
-    const result = await sendVolunteerRemindersAllOrganizations();
-    return Response.json({ ok: true, ...result });
-  });
+  // Runs through the scheduler: database lease (never overlaps another
+  // run of this job), persistent run record, timeout and failure report.
+  return withApiErrorHandling(async () =>
+    runJobForEndpoint<JobResult>("volunteer-reminders", (result) => Response.json({ ok: true, ...result }))
+  );
 }

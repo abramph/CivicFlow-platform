@@ -805,14 +805,26 @@ async function notifyResponsibleOrgMember(
  * (src/app/api/cron/union-case-deadline-reminders/route.ts), mirroring
  * processPendingReminderLogs's cron-worker pattern.
  */
-export async function sendUnionCaseDeadlineReminders(reminderWindowDays = 3): Promise<{ remindersSent: number }> {
+export async function sendUnionCaseDeadlineReminders(
+  reminderWindowDays = 3,
+  options: { maxItemAgeHours?: number | null } = {}
+): Promise<{ remindersSent: number }> {
   const now = new Date();
   const windowEnd = new Date(now.getTime() + reminderWindowDays * MS_PER_DAY);
+  // maxItemAgeHours: deadlines overdue by more than this are not reminded
+  // about. The scheduler always passes it, so starting the job does not send
+  // a reminder for every deadline that has been overdue for months, and an
+  // overdue deadline stops being re-sent daily once it passes the limit.
+  // Omitted = no limit (the behaviour before the scheduler existed).
+  const overdueFloor =
+    options.maxItemAgeHours != null
+      ? new Date(now.getTime() - options.maxItemAgeHours * 60 * 60 * 1000)
+      : null;
 
   const dueSoon = await prisma.unionCaseDeadline.findMany({
     where: {
       completedAt: null,
-      dueAt: { lte: windowEnd },
+      dueAt: { lte: windowEnd, ...(overdueFloor ? { gte: overdueFloor } : {}) },
       case: { status: { notIn: TERMINAL_STATUSES } },
     },
     select: {

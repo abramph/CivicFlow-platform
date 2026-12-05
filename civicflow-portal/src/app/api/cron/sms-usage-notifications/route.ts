@@ -1,7 +1,10 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { validateCronSecret } from "@/lib/cron-auth";
 import { requireRateLimit } from "@/lib/rate-limit";
-import { notifyOrgAdminsOfSmsUsageThresholds } from "@/lib/sms-usage-notifications";
+import { runJobForEndpoint } from "@/lib/scheduler";
+import type { notifyOrgAdminsOfSmsUsageThresholds } from "@/lib/sms-usage-notifications";
+
+type JobResult = Awaited<ReturnType<typeof notifyOrgAdminsOfSmsUsageThresholds>>;
 
 export async function POST(request: Request) {
   const limited = await requireRateLimit({
@@ -16,8 +19,9 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  return withApiErrorHandling(async () => {
-    const result = await notifyOrgAdminsOfSmsUsageThresholds();
-    return Response.json({ ok: true, notified: result.notified });
-  });
+  // Runs through the scheduler: database lease (never overlaps another
+  // run of this job), persistent run record, timeout and failure report.
+  return withApiErrorHandling(async () =>
+    runJobForEndpoint<JobResult>("sms-usage-notifications", (result) => Response.json({ ok: true, notified: result.notified }))
+  );
 }
