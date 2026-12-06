@@ -290,8 +290,10 @@ export async function withdrawUnionCase(input: { organizationId: string; caseId:
 async function notifyMemberSafely(
   organizationId: string,
   memberOrgMemberId: string,
-  // `body` is the detailed email body; `pushBody` is a lock-screen-safe generic
-  // line (a case title is sensitive case detail — kept off the lock screen).
+  // Neither `body` (email) nor `pushBody` (lock screen) may carry the case
+  // title, description or any other case narrative: email is not a
+  // confidential channel (shared/work mailboxes, previews). Callers pass
+  // generic text only and the member signs in to see the detail.
   notification: { title: string; body: string; pushBody: string; caseId: string }
 ): Promise<void> {
   try {
@@ -835,7 +837,8 @@ export async function sendUnionCaseDeadlineReminders(
       description: true,
       dueAt: true,
       responsibleOrgMemberId: true,
-      case: { select: { assignedToOrgMemberId: true, caseNumber: true, title: true } },
+      // title is deliberately not selected: it must never reach a notification.
+      case: { select: { assignedToOrgMemberId: true, caseNumber: true } },
     },
   });
   if (dueSoon.length === 0) return { remindersSent: 0 };

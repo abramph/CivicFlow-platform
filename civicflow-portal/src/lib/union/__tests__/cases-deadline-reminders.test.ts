@@ -207,4 +207,38 @@ describe("sendUnionCaseDeadlineReminders", () => {
     expect(call.text).toContain("MANAGEMENT_RESPONSE_DUE");
     expect(call.text).toContain("UC-7");
   });
+
+  it("never puts the case title or deadline description in the e-mail or push, approaching or overdue", async () => {
+    const sensitive = {
+      ...APPROACHING_DEADLINE,
+      description: "Witness statement from J. Doe about the supervisor",
+      // A stale caller/mocked row carrying a title must still not leak it.
+      case: { assignedToOrgMemberId: "rep-1", caseNumber: 7, title: "Harassment complaint against shift supervisor" },
+    };
+    findManyUnionCaseDeadline.mockResolvedValueOnce([sensitive, { ...sensitive, id: "deadline-2", dueAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) }]);
+    findFirstOrgMember.mockResolvedValue({ ...ACTIVE_RECIPIENT, commsPushEnabled: true });
+    findManyMobileDeviceToken.mockResolvedValue([{ token: "tok-1" }]);
+
+    const { sendUnionCaseDeadlineReminders } = await import("../cases");
+    await sendUnionCaseDeadlineReminders();
+
+    expect(sendEmail).toHaveBeenCalledTimes(2);
+    expect(sendOrganizationTokensPush).toHaveBeenCalledTimes(2);
+    const outbound = JSON.stringify([...sendEmail.mock.calls, ...sendOrganizationTokensPush.mock.calls]);
+    expect(outbound).not.toContain("Harassment");
+    expect(outbound).not.toContain("supervisor");
+    expect(outbound).not.toContain("Witness");
+    expect(outbound).toContain("UC-7");
+  });
+
+  it("does not even select the case title for the reminder scan", async () => {
+    findManyUnionCaseDeadline.mockResolvedValueOnce([]);
+
+    const { sendUnionCaseDeadlineReminders } = await import("../cases");
+    await sendUnionCaseDeadlineReminders();
+
+    const args = findManyUnionCaseDeadline.mock.calls[0][0] as { select: { case: { select: Record<string, unknown> } } };
+    expect(args.select.case.select).not.toHaveProperty("title");
+    expect(args.select.case.select).not.toHaveProperty("description");
+  });
 });
