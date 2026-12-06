@@ -1,5 +1,8 @@
 import { withApiErrorHandling } from "@/lib/api-route";
-import { processScheduledCampaigns } from "@/lib/communication-campaigns";
+import { runJobForEndpoint } from "@/lib/scheduler";
+import type { processScheduledCampaigns } from "@/lib/communication-campaigns";
+
+type JobResult = Awaited<ReturnType<typeof processScheduledCampaigns>>;
 import { validateCronSecret } from "@/lib/cron-auth";
 import { requireRateLimit } from "@/lib/rate-limit";
 
@@ -21,8 +24,9 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  return withApiErrorHandling(async () => {
-    const result = await processScheduledCampaigns(100);
-    return Response.json({ ok: true, ...result });
-  });
+  // Runs through the scheduler: database lease (never overlaps another
+  // run of this job), persistent run record, timeout and failure report.
+  return withApiErrorHandling(async () =>
+    runJobForEndpoint<JobResult>("campaigns", (result) => Response.json({ ok: true, ...result }))
+  );
 }

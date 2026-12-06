@@ -15,9 +15,21 @@ function buildReminderBody(log: {
   );
 }
 
-export async function processPendingReminderLogs(limit = 50) {
+export async function processPendingReminderLogs(
+  limit = 50,
+  options: { maxItemAgeHours?: number | null } = {}
+) {
+  // maxItemAgeHours: reminders queued longer ago than this are left queued
+  // and never sent by this call. The scheduler always passes it, so starting
+  // (or restarting) the job cannot deliver a backlog of old reminders; what
+  // happens to those is a staff decision. Omitted = no age limit (the
+  // behaviour before the scheduler existed).
+  const cutoff =
+    options.maxItemAgeHours != null
+      ? new Date(Date.now() - options.maxItemAgeHours * 60 * 60 * 1000)
+      : null;
   const pending = await prisma.emailReminderLog.findMany({
-    where: { status: "QUEUED" },
+    where: { status: "QUEUED", ...(cutoff ? { createdAt: { gte: cutoff } } : {}) },
     include: { organization: true, member: true },
     orderBy: { createdAt: "asc" },
     take: limit,

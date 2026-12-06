@@ -1,7 +1,10 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { validateReportExportCronSecret } from "@/lib/cron-auth";
 import { requireRateLimit } from "@/lib/rate-limit";
-import { processQueuedReportExports } from "@/lib/reports";
+import { runJobForEndpoint } from "@/lib/scheduler";
+import type { processQueuedReportExports } from "@/lib/reports";
+
+type JobResult = Awaited<ReturnType<typeof processQueuedReportExports>>;
 
 /**
  * fix/report-export-queue-hardening: authenticates with
@@ -30,8 +33,6 @@ import { processQueuedReportExports } from "@/lib/reports";
  * volume before spending a timing-safe comparison on it; it is not the
  * route's actual security boundary.
  */
-const BATCH_SIZE = 10;
-const CLEANUP_BATCH_SIZE = 25;
 const RATE_LIMIT_SCOPE = "api:cron:reports";
 const RATE_LIMIT_MAX_REQUESTS = 30;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -49,15 +50,16 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  return withApiErrorHandling(async () => {
-    const result = await processQueuedReportExports(BATCH_SIZE, CLEANUP_BATCH_SIZE);
-    return Response.json({
+  // Runs through the scheduler: database lease (never overlaps another
+  // run of this job), persistent run record, timeout and failure report.
+  return withApiErrorHandling(async () =>
+    runJobForEndpoint<JobResult>("reports", (result) => Response.json({
       ok: true,
       processed: result.processed,
       cleanupChecked: result.cleanupChecked,
       cleanupDeleted: result.cleanupDeleted,
       artifactCleanupChecked: result.artifactCleanupChecked,
       artifactCleanupCleaned: result.artifactCleanupCleaned,
-    });
-  });
+    }))
+  );
 }

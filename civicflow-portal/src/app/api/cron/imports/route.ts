@@ -1,5 +1,8 @@
 import { withApiErrorHandling } from "@/lib/api-route";
-import { processImportQueue } from "@/lib/imports/engine";
+import { runJobForEndpoint } from "@/lib/scheduler";
+import type { processImportQueue } from "@/lib/imports/engine";
+
+type JobResult = Awaited<ReturnType<typeof processImportQueue>>;
 import { validateCronSecret } from "@/lib/cron-auth";
 import { requireRateLimit } from "@/lib/rate-limit";
 
@@ -23,8 +26,9 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  return withApiErrorHandling(async () => {
-    const result = await processImportQueue();
-    return Response.json({ ok: true, ...result });
-  });
+  // Runs through the scheduler: database lease (never overlaps another
+  // run of this job), persistent run record, timeout and failure report.
+  return withApiErrorHandling(async () =>
+    runJobForEndpoint<JobResult>("imports", (result) => Response.json({ ok: true, ...result }))
+  );
 }

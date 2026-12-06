@@ -8064,3 +8064,59 @@ model UnionCaseDeadlineReminderLog {
   @@unique([deadlineId, orgMemberId, reminderType, dueOffsetDays])
   @@index([organizationId])
 }
+
+/// Background job scheduler (src/lib/scheduler). One row per job in the
+/// registry. `enabled` lets the in-process timer start the job; it is false
+/// for every job until that job has been individually qualified. `paused`
+/// is a hard stop for every trigger, including the authenticated
+/// /api/cron/* endpoint. The lease columns are the overlap guard: a run may
+/// start only if it wins one conditional UPDATE on (leaseExpiresAt IS NULL
+/// OR leaseExpiresAt < now()), so two instances — or the old and the new
+/// instance during a deployment — can never run the same job together.
+model ScheduledJob {
+  key                 String    @id
+  enabled             Boolean   @default(false)
+  paused              Boolean   @default(false)
+  intervalSeconds     Int
+  timeoutSeconds      Int
+  maxAttempts         Int       @default(3)
+  /// Items older than this are never picked up automatically (jobs that
+  /// send communications). Null = the job has no age limit.
+  maxItemAgeHours     Int?
+  nextRunAt           DateTime?
+  leaseOwner          String?
+  leaseExpiresAt      DateTime?
+  lastStartedAt       DateTime?
+  lastFinishedAt      DateTime?
+  lastSuccessAt       DateTime?
+  lastStatus          String?
+  lastError           String?
+  consecutiveFailures Int       @default(0)
+  updatedByUserId     String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  runs ScheduledJobRun[]
+}
+
+/// Append-only execution history for ScheduledJob. `summary` holds counts
+/// only (what the job function returns), never message bodies, addresses or
+/// other member data; `error` is a truncated message.
+model ScheduledJobRun {
+  id         String    @id @default(cuid())
+  jobKey     String
+  trigger    String
+  status     String
+  attempt    Int       @default(1)
+  instanceId String
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  durationMs Int?
+  summary    Json?
+  error      String?
+
+  job ScheduledJob @relation(fields: [jobKey], references: [key], onDelete: Cascade)
+
+  @@index([jobKey, startedAt])
+  @@index([status])
+}

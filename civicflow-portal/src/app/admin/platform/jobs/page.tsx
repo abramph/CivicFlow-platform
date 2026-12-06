@@ -3,21 +3,27 @@ import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { formatDateTime } from "@/lib/formatting";
 import { listJobTypeSummaries } from "@/lib/platform-operations/jobs";
 import { Breadcrumbs, StatusPill } from "@/components/admin/OperationsUI";
+import { SchedulerPanel } from "@/components/admin/SchedulerPanel";
+import { getSchedulerStatus } from "@/lib/scheduler/admin";
 
 export default async function PlatformJobsPage() {
   await requireSuperAdmin();
 
-  const jobs = await listJobTypeSummaries();
+  const [jobs, scheduler] = await Promise.all([listJobTypeSummaries(), getSchedulerStatus()]);
 
   return (
     <main className="space-y-6">
       <Breadcrumbs items={[{ href: "/admin/platform", label: "Overview" }, { label: "Background Operations" }]} />
       <PageHeader
         title="Background Operations"
-        description="There is no durable job-run table in this schema. Each row below is inferred from the durable table that job type actually writes to as a side effect — read-only, no retry actions (none of these jobs currently expose a safe, idempotent retry entry point)."
+        description="Scheduled jobs: whether each is switched on, what is waiting for it, and its recorded runs. Every job is off until it has been individually qualified. Turning a job on, running it once or pausing it is recorded in the audit log."
       />
 
-      <SectionCard title={`${jobs.length} scheduled job type(s)`}>
+      <SectionCard title={`Scheduler — ${scheduler.jobs.length} jobs`}>
+        <SchedulerPanel status={scheduler} />
+      </SectionCard>
+
+      <SectionCard title="Activity inferred from each job's own records">
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-slate-700">

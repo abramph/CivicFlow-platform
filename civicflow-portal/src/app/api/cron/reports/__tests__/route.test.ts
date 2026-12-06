@@ -9,6 +9,18 @@ vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: (...a: unknown[]) => requ
 const processQueuedReportExports = vi.fn();
 vi.mock("@/lib/reports", () => ({ processQueuedReportExports: (...a: unknown[]) => processQueuedReportExports(...a) }));
 
+// The route runs its job through the scheduler (lease + run history), which
+// needs a database. Here the scheduler is replaced by a pass-through that
+// calls the real registered handler, so these tests still prove what the
+// route asks the queue to do and what it returns.
+vi.mock("@/lib/scheduler", async () => {
+  const { getJobDefinition } = await import("@/lib/scheduler/registry");
+  return {
+    runJobForEndpoint: async (key: string, respond: (result: unknown) => Response) =>
+      respond(await getJobDefinition(key)!.handler({ maxItemAgeHours: null, trigger: "ENDPOINT" })),
+  };
+});
+
 function request(auth: string | null) {
   const headers = new Headers();
   if (auth !== null) headers.set("authorization", auth);

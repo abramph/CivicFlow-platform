@@ -645,12 +645,29 @@ export async function sendCommunicationCampaign(input: {
  * exceeded RECIPIENT_BATCH_SIZE in one pass). Called by the cron/campaigns
  * route — mirrors processPendingReminderLogs' cross-organization pattern.
  */
-export async function processScheduledCampaigns(limit = 50) {
+export async function processScheduledCampaigns(
+  limit = 50,
+  options: { maxItemAgeHours?: number | null } = {}
+) {
+  // maxItemAgeHours: a scheduled campaign whose send time passed longer ago
+  // than this is not fired, and a partly sent campaign untouched for longer
+  // than this is not continued. The scheduler always passes it, so starting
+  // the job cannot send campaigns that were due weeks or months ago.
+  // Omitted = no age limit (the behaviour before the scheduler existed).
+  const now = new Date();
+  const cutoff =
+    options.maxItemAgeHours != null
+      ? new Date(now.getTime() - options.maxItemAgeHours * 60 * 60 * 1000)
+      : null;
   const due = await prisma.communicationCampaign.findMany({
     where: {
       OR: [
-        { status: "READY", scheduledFor: { lte: new Date() } },
-        { status: "SENDING", recipients: { some: { deliveryStatus: "PENDING" } } },
+        { status: "READY", scheduledFor: { lte: now, ...(cutoff ? { gte: cutoff } : {}) } },
+        {
+          status: "SENDING",
+          recipients: { some: { deliveryStatus: "PENDING" } },
+          ...(cutoff ? { updatedAt: { gte: cutoff } } : {}),
+        },
       ],
     },
     orderBy: { scheduledFor: "asc" },

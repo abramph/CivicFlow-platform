@@ -1,7 +1,10 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { validateCronSecret } from "@/lib/cron-auth";
 import { requireRateLimit } from "@/lib/rate-limit";
-import { processRetryableSmsMessages } from "@/lib/sms-queue";
+import { runJobForEndpoint } from "@/lib/scheduler";
+import type { processRetryableSmsMessages } from "@/lib/sms-queue";
+
+type JobResult = Awaited<ReturnType<typeof processRetryableSmsMessages>>;
 
 export async function POST(request: Request) {
   const limited = await requireRateLimit({
@@ -16,8 +19,9 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  return withApiErrorHandling(async () => {
-    const result = await processRetryableSmsMessages();
-    return Response.json({ ok: true, processed: result.processed, parked: result.parked });
-  });
+  // Runs through the scheduler: database lease (never overlaps another
+  // run of this job), persistent run record, timeout and failure report.
+  return withApiErrorHandling(async () =>
+    runJobForEndpoint<JobResult>("sms-queue", (result) => Response.json({ ok: true, processed: result.processed, parked: result.parked }))
+  );
 }
