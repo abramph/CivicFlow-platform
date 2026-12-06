@@ -188,6 +188,69 @@ describe("payment-reconciliation — PAYROLL_CHECKOFF (Union thin-vertical finan
       expect(campaignFindFirst).toHaveBeenCalledWith({ where: { id: "foreign-campaign", organizationId: "org-1" }, select: { id: true } });
       expect(contributionCreate).not.toHaveBeenCalled();
     });
+    it("rejects a foreign-organization event before claiming the item or creating a contribution", async () => {
+      paymentImportItemFindFirst.mockResolvedValueOnce(item);
+      orgMemberFindFirst.mockResolvedValueOnce({ id: "member-1", organizationId: "org-1" });
+      eventFindFirst.mockResolvedValueOnce(null);
+      await expect(postPaymentImportItem({ organizationId: "org-1", itemId: "item-1", postedAs: "CONTRIBUTION", eventId: "foreign-event" }))
+        .rejects.toThrow("Event not found in organization");
+      expect(eventFindFirst).toHaveBeenCalledWith({ where: { id: "foreign-event", organizationId: "org-1" }, select: { id: true } });
+      expect(paymentImportItemUpdateMany).not.toHaveBeenCalled();
+      expect(contributionCreate).not.toHaveBeenCalled();
+    });
+    it("validates a campaign previously stored on the item, not only one supplied in the request", async () => {
+      paymentImportItemFindFirst.mockResolvedValueOnce({ ...item, matchedCampaignId: "stored-foreign-campaign" });
+      orgMemberFindFirst.mockResolvedValueOnce({ id: "member-1", organizationId: "org-1" });
+      campaignFindFirst.mockResolvedValueOnce(null);
+      await expect(postPaymentImportItem({ organizationId: "org-1", itemId: "item-1", postedAs: "CONTRIBUTION" }))
+        .rejects.toThrow("Campaign not found in organization");
+      expect(contributionCreate).not.toHaveBeenCalled();
+    });
+    it("rejects a dues charge that is not this member's charge in the organization instead of posting unallocated", async () => {
+      paymentImportItemFindFirst.mockResolvedValueOnce(item);
+      orgMemberFindFirst.mockResolvedValueOnce({ id: "member-1", organizationId: "org-1" });
+      duesChargeFindFirst.mockResolvedValueOnce(null);
+      await expect(postPaymentImportItem({ organizationId: "org-1", itemId: "item-1", postedAs: "DUES_PAYMENT", duesChargeId: "foreign-charge" }))
+        .rejects.toThrow("Dues charge not found");
+      expect(duesChargeFindFirst).toHaveBeenCalledWith({ where: { id: "foreign-charge", organizationId: "org-1", memberId: "member-1" } });
+      expect(paymentImportItemUpdateMany).not.toHaveBeenCalled();
+      expect(duesPaymentCreate).not.toHaveBeenCalled();
+    });
+    it("claims the item conditionally (still VERIFIED, not yet posted, same organization) before creating the payment", async () => {
+      paymentImportItemFindFirst.mockResolvedValueOnce(item);
+      orgMemberFindFirst.mockResolvedValueOnce({ id: "member-1", organizationId: "org-1" });
+      duesPaymentCreate.mockResolvedValueOnce({ id: "payment-1", amount: 45, paymentDate: new Date() });
+      await postPaymentImportItem({ organizationId: "org-1", itemId: "item-1", postedAs: "DUES_PAYMENT" });
+      expect(paymentImportItemUpdateMany).toHaveBeenCalledWith({
+        where: { id: "item-1", organizationId: "org-1", verificationStatus: "VERIFIED", postedAs: null },
+        data: { verificationStatus: "POSTED", postedAs: "DUES_PAYMENT" },
+      });
+      expect(paymentImportItemUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(duesPaymentCreate.mock.invocationCallOrder[0]);
+    });
+    it("refuses a duplicate contribution post before creating a contribution", async () => {
+      paymentImportItemFindFirst.mockResolvedValueOnce(item);
+      orgMemberFindFirst.mockResolvedValueOnce({ id: "member-1", organizationId: "org-1" });
+      paymentImportItemUpdateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(postPaymentImportItem({ organizationId: "org-1", itemId: "item-1", postedAs: "CONTRIBUTION" }))
+        .rejects.toThrow("already been posted");
+      expect(contributionCreate).not.toHaveBeenCalled();
+    });
+    it("writes no timeline or audit event when the transaction fails", async () => {
+      const { createAuditEvent } = await import("@/lib/audit");
+      const { createMemberTimelineEvent } = await import("@/lib/member-timeline");
+      vi.mocked(createAuditEvent).mockClear();
+      vi.mocked(createMemberTimelineEvent).mockClear();
+      paymentImportItemFindFirst.mockResolvedValueOnce(item);
+      orgMemberFindFirst.mockResolvedValueOnce({ id: "member-1", organizationId: "org-1" });
+      duesChargeFindFirst.mockResolvedValueOnce({ id: "charge-1", duesAccountId: "account-1", amountPaid: 0, amountDue: 45 });
+      duesPaymentCreate.mockResolvedValueOnce({ id: "payment-1", amount: 45, paymentDate: new Date() });
+      duesChargeUpdate.mockReset().mockRejectedValueOnce(new Error("db failure"));
+      await expect(postPaymentImportItem({ organizationId: "org-1", itemId: "item-1", postedAs: "DUES_PAYMENT", duesChargeId: "charge-1" }))
+        .rejects.toThrow("db failure");
+      expect(paymentImportItemUpdate).not.toHaveBeenCalled();
+      expect(createMemberTimelineEvent).not.toHaveBeenCalled();
+      expect(createAuditEvent).not.toHaveBeenCalled();
+    });
   });
 
   describe("parsePaymentCsv — fictional payroll-checkoff remittance file", () => {

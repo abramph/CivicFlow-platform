@@ -178,6 +178,9 @@ export async function postPaymentImportItem(input: {
     const charge = input.duesChargeId
       ? await prisma.duesCharge.findFirst({ where: { id: input.duesChargeId, organizationId: input.organizationId, memberId } })
       : null;
+    // A requested charge that is not this member's charge in this organization
+    // must fail the post, not silently post the payment unallocated.
+    if (input.duesChargeId && !charge) throw new Error("Dues charge not found for this member in organization");
     const method = (methodBySource[item.sourceType] ?? "OTHER") as "ZELLE" | "CASH_APP" | "VENMO" | "PAYPAL" | "STRIPE" | "ACH" | "PAYROLL_CHECKOFF" | "OTHER";
     const payment = await prisma.$transaction(async (tx) => {
       // Claim the verified import item before creating any financial record.
