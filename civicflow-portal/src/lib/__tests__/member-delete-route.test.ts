@@ -6,6 +6,9 @@ const { getServerSession, getEffectivePermissions, db } = vi.hoisted(() => ({
   db: {
     orgMember: { findFirst: vi.fn(), delete: vi.fn() },
     auditEvent: { create: vi.fn() },
+    pendingPayment: { count: vi.fn() },
+    organizationMemberStripeCustomer: { count: vi.fn() },
+    attachment: { count: vi.fn() },
   },
 }));
 vi.mock("next-auth", () => ({ getServerSession }));
@@ -28,6 +31,7 @@ function remove(role: Role | null, { body = { confirmMemberId: "m1" } as unknown
 describe("DELETE /api/members/[id]", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    for (const table of [db.pendingPayment, db.organizationMemberStripeCustomer, db.attachment]) table.count.mockResolvedValue(0);
     db.orgMember.findFirst.mockResolvedValue({ id: "m1", email: "pat@x.example", userId: null, _count: { duesPayments: 0, timelineEvents: 2 } });
   });
 
@@ -61,6 +65,14 @@ describe("DELETE /api/members/[id]", () => {
   it("keeps members with records or an account", async () => {
     for (const member of [{ _count: { duesPayments: 1 } }, { _count: { attendanceRecords: 1 } }, { _count: { somethingNew: 1 } }, { _count: {}, userId: "u9" }]) {
       db.orgMember.findFirst.mockResolvedValue({ id: "m1", email: null, userId: null, ...member });
+      expect((await remove("ORG_OWNER")).status).toBe(409);
+    }
+    expect(db.orgMember.delete).not.toHaveBeenCalled();
+  });
+
+  it("keeps members with a payment under way, a saved payment method or a file", async () => {
+    for (const table of [db.pendingPayment, db.organizationMemberStripeCustomer, db.attachment]) {
+      table.count.mockResolvedValueOnce(1);
       expect((await remove("ORG_OWNER")).status).toBe(409);
     }
     expect(db.orgMember.delete).not.toHaveBeenCalled();

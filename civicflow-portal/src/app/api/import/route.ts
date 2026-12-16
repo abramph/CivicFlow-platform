@@ -15,7 +15,7 @@ import { listDatabaseTables, readDatabaseTable } from "@/lib/imports/desktop-dat
 
 export const runtime = "nodejs";
 
-// An upload takes about four times its size in memory on a 1 GB server.
+// An upload takes about four times its size in memory.
 const MAX_BYTES = 20 * 1024 * 1024;
 
 // ── helpers ───────────────────────────────────────────────────────────────────

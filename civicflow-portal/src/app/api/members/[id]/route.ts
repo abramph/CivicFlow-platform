@@ -73,7 +73,12 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
         // Deleting the member would take dues, payments and attendance along,
         // and leave other records without a name.
         const history = Object.entries(member._count).filter(([name, count]) => count > 0 && !NOT_HISTORY.has(name));
-        if (history.length > 0 || member.userId) {
+        // These name the member without a relation, so _count leaves them out.
+        const loose =
+          (await tx.pendingPayment.count({ where: { organizationId, memberId: id } })) +
+          (await tx.organizationMemberStripeCustomer.count({ where: { organizationId, memberId: id } })) +
+          (await tx.attachment.count({ where: { organizationId, entityType: "MEMBER", entityId: id } }));
+        if (history.length > 0 || loose > 0 || member.userId) {
           return Response.json(
             { ok: false, code: "MEMBER_HAS_HISTORY", error: "This member has records or an account, so they can't be deleted. End the membership instead; that keeps the records." },
             { status: 409 }

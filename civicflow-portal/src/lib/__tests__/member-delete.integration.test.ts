@@ -50,7 +50,11 @@ describe.skipIf(!RUN)("deleting a member, with a database", () => {
     await prisma.duesPayment.create({ data: { organizationId: orgA, memberId: paid.id, amount: 5, method: "CASH", paymentDate: new Date() } });
     const attended = await member();
     await prisma.attendanceRecord.create({ data: { organizationId: orgA, memberId: attended.id, meetingDate: new Date(), attendanceStatus: "PRESENT" } });
-    for (const { id } of [paid, attended]) {
+    const withFile = await member();
+    await prisma.attachment.create({
+      data: { organizationId: orgA, entityType: "MEMBER", entityId: withFile.id, fileName: "a.pdf", contentType: "application/pdf", byteSize: 1, objectKey: `${tag}.pdf` },
+    });
+    for (const { id } of [paid, attended, withFile]) {
       expect(await remove(id)).toBe(409);
       expect(await exists(id)).toBe(true);
     }
