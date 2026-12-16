@@ -37,7 +37,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const { id } = await params;
     const row = await prisma.attendanceRecord.findFirst({
       where: { id, organizationId },
-      include: { member: true, event: true, recordedBy: true },
+      include: { member: true, event: true, recordedBy: { select: { id: true, displayName: true } } },
     });
     if (!row) return Response.json({ ok: false, error: "Attendance record not found" }, { status: 404 });
     return Response.json({ ok: true, data: row });
