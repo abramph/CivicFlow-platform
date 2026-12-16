@@ -1,3 +1,4 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { prisma } from "@/lib/prisma";
@@ -7,6 +8,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { countMfaAttempt, tooManyAttemptsResponse } from "@/lib/auth-throttle";
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 
 export async function POST(req: Request) {
   return withApiErrorHandling(async () => {
@@ -43,7 +45,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = await req.json().catch(() => ({}));
+    const body = await readJson(req).catch(() => ({}));
     const code = String(body.code ?? "").trim().replace(/\s/g, "");
 
     if (!code) {
@@ -71,7 +73,7 @@ export async function POST(req: Request) {
     if (code.length === 8) {
       // Backup code attempt
       for (let i = 0; i < user.mfaBackupCodes.length; i++) {
-        const match = await bcrypt.compare(code.toUpperCase(), user.mfaBackupCodes[i]);
+        const match = await inPasswordTurn(() => bcrypt.compare(code.toUpperCase(), user.mfaBackupCodes[i]));
         if (match) {
           const remaining = [...user.mfaBackupCodes];
           remaining.splice(i, 1);

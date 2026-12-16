@@ -8,6 +8,13 @@
  */
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- CommonJS on purpose: it is started directly by node.
 const Database = require("better-sqlite3");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { Worker } = require("node:worker_threads");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { writeFileSync } = require("node:fs");
+
+/** Large real files need about 150 MB. It can be passed for a moment, by up to a half. */
+const MAX_PROCESS_BYTES = 256 * 1024 * 1024;
 
 const MAX_ROWS = 200_000;
 const MAX_PICKED_ROWS = 5_000;
@@ -15,7 +22,7 @@ const MAX_TABLES = 2_000;
 const MAX_COLUMNS = 200;
 const MAX_NAME = 200;
 const MAX_VALUE_BYTES = 256 * 1024;
-const MAX_TOTAL_CHARACTERS = 40 * 1024 * 1024;
+const MAX_TOTAL_CHARACTERS = 16 * 1024 * 1024;
 const TABLES = {
   members: ["id", "first_name", "last_name", "email", "phone", "address", "status", "join_date", "city", "state", "zip", "dob", "category_id"],
   categories: ["id", "name", "monthly_dues_cents"],
@@ -68,7 +75,7 @@ function collect(sql, max, cut) {
 /** Names of the real tables, not views. */
 function tables() {
   return collect(
-    `SELECT substr(name, 1, 200) AS name, substr(sql, 1, 200) AS sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'`,
+    `SELECT substr(name, 1, 200) AS name, substr(sql, 1, 200) AS sql, rootpage FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'`,
     MAX_TABLES
   );
 }
@@ -77,7 +84,7 @@ function tables() {
 function columnsOf(table) {
   const found = definitions.find((d) => d.name.toLowerCase() === table.toLowerCase());
   if (!found) return null;
-  if (/^\s*create\s+virtual/i.test(String(found.sql))) throw new Refused("virtual");
+  if (!found.rootpage || /^\s*create\s+virtual/i.test(String(found.sql))) throw new Refused("virtual");
   const columns = collect(`PRAGMA table_xinfo(${quote(found.name)})`, 10 * MAX_COLUMNS);
   if (columns.some((c) => c.name.length > MAX_NAME)) throw new Refused("columns");
   return columns;
@@ -107,30 +114,53 @@ function pickedTable(table) {
 }
 
 let definitions = [];
-let answer;
-try {
-  const [, , file, mode, table] = process.argv;
-  db = new Database(file, { readonly: true, fileMustExist: true });
-  db.pragma("trusted_schema = OFF");
-  db.pragma("cell_size_check = ON");
-  db.pragma("mmap_size = 0");
-  db.pragma("cache_size = -8000");
-  definitions = tables();
-  if (mode === "tables") {
-    answer = { ok: true, tables: definitions.map((d) => d.name) };
-  } else if (mode === "rows") {
-    answer = { ok: true, rows: pickedTable(String(table)) };
-  } else {
-    const result = {};
-    for (const [name, columns] of Object.entries(TABLES)) result[name] = exportTable(name, columns);
-    const hasStatus = columnsOf("financial_transactions")?.some((c) => c.name === "status");
-    result.financialTransactions = exportTable("financial_transactions", FINANCIAL, hasStatus ? "WHERE COALESCE(status,'POSTED')='POSTED'" : "");
-    answer = { ok: true, export: result };
+
+function read() {
+  let answer;
+  try {
+    const [, , file, mode, table] = process.argv;
+    db = new Database(file, { readonly: true, fileMustExist: true });
+    db.pragma("trusted_schema = OFF");
+    db.pragma("cell_size_check = ON");
+    db.pragma("mmap_size = 0");
+    db.pragma("cache_size = -8000");
+    definitions = tables();
+    if (mode === "tables") {
+      answer = { ok: true, tables: definitions.map((d) => d.name) };
+    } else if (mode === "rows") {
+      answer = { ok: true, rows: pickedTable(String(table)) };
+    } else {
+      const result = {};
+      for (const [name, columns] of Object.entries(TABLES)) result[name] = exportTable(name, columns);
+      const hasStatus = columnsOf("financial_transactions")?.some((c) => c.name === "status");
+      result.financialTransactions = exportTable("financial_transactions", FINANCIAL, hasStatus ? "WHERE COALESCE(status,'POSTED')='POSTED'" : "");
+      answer = { ok: true, export: result };
+    }
+  } catch (error) {
+    // Never the original text: it could quote the file.
+    answer = { ok: false, reason: error instanceof Refused ? error.message : "unreadable" };
+  } finally {
+    db?.close();
   }
-} catch (error) {
-  // Never the original text: it could quote the file.
-  answer = { ok: false, reason: error instanceof Refused ? error.message : "unreadable" };
-} finally {
-  db?.close();
+  process.stdout.write(JSON.stringify(answer), () => process.exit(0));
 }
-process.stdout.write(JSON.stringify(answer));
+
+// If the server runs short of memory, Linux should end this process, not the web server.
+try {
+  writeFileSync("/proc/self/oom_score_adj", "1000");
+} catch {
+  // Not Linux.
+}
+
+// SQLite's memory isn't covered by --max-old-space-size and its own limit is
+// compiled out. Its calls also block this thread, so another one keeps watch.
+const guard = new Worker(
+  `const { parentPort } = require("node:worker_threads");
+   setInterval(() => {
+     if (process.memoryUsage.rss() > ${MAX_PROCESS_BYTES}) process.kill(process.pid, "SIGKILL");
+   }, 10);
+   parentPort.postMessage("watching");`,
+  { eval: true, resourceLimits: { maxOldGenerationSizeMb: 16 } }
+);
+guard.once("message", read);
+guard.once("error", () => process.exit(1));

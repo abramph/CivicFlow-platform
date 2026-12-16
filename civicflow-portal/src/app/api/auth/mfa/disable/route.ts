@@ -1,8 +1,10 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { prisma } from "@/lib/prisma";
 import { withApiErrorHandling } from "@/lib/api-route";
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 
 export async function POST(req: Request) {
   return withApiErrorHandling(async () => {
@@ -11,7 +13,7 @@ export async function POST(req: Request) {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await req.json().catch(() => ({}));
+    const body = await readJson(req).catch(() => ({}));
     const password = String(body.password ?? "");
 
     if (!password) {
@@ -29,7 +31,7 @@ export async function POST(req: Request) {
       return Response.json({ error: "MFA is not enabled" }, { status: 400 });
     }
 
-    const valid = await bcrypt.compare(password, user.passwordHash);
+    const valid = await inPasswordTurn(() => bcrypt.compare(password, user.passwordHash), session.userId);
     if (!valid) {
       return Response.json({ error: "Incorrect password" }, { status: 400 });
     }

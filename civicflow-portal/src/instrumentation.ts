@@ -1,5 +1,7 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { installRequestGuard } = await import("./lib/request-guard");
+    installRequestGuard();
     await import("../sentry.server.config");
     // Background job timer. Does nothing unless SCHEDULER_TIMER_ENABLED is
     // "true", and then runs only jobs individually switched on in the

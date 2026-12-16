@@ -195,7 +195,7 @@ export function ImportPageClient({ capabilities }: { capabilities: Record<Capabi
               <div className="text-4xl mb-3">📂</div>
               <p className="font-semibold text-slate-700">Drop your file here or click to browse</p>
               <p id="import-format-help" className="mt-1 text-sm text-slate-500">
-                Supports CSV, Excel (.xlsx), and SQLite (.db) — max 50 MB. Legacy .xls files are no longer supported.
+                Supports CSV, Excel (.xlsx), and SQLite (.db) — max 20 MB. Legacy .xls files are no longer supported.
                 Open the file and save it as .xlsx or .csv before uploading.
               </p>
               {uploading && <p className="mt-3 text-sm text-emerald-600 animate-pulse">Parsing file…</p>}

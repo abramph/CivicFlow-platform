@@ -70,7 +70,8 @@ export function validateFieldValue(field: MemberIntakeFormField, raw: unknown): 
     }
     case "EMAIL": {
       const value = String(raw).trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) || value.length > MAX_TEXT_LENGTH) {
+      // The length first: the pattern is slow on a very long text.
+      if (value.length > MAX_TEXT_LENGTH || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
         throw new MemberIntakeError("MEMBER_INTAKE_VALIDATION_ERROR", `"${field.label}" must be a valid email address.`);
       }
       return value;

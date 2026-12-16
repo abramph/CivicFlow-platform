@@ -1,4 +1,5 @@
 import { hash } from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { requirePermission, roleRank } from "@/lib/auth-guards";
 import type { Role } from "@/lib/rbac";
 import { withApiErrorHandling } from "@/lib/api-route";
@@ -65,7 +66,7 @@ export async function POST(request: Request) {
         data: {
           email: input.email.trim().toLowerCase(),
           displayName: input.displayName.trim(),
-          passwordHash: await hash(input.temporaryPassword, 12),
+          passwordHash: await inPasswordTurn(() => hash(input.temporaryPassword, 12), session.userId),
           emailVerified: false,
           mfaBackupCodes: [],
         },

@@ -19,6 +19,11 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
   if (session?.userId) {
     redirect(redirectTo ?? "/select-organization");
   }
+  // The password was right but the code is still to come. Not once the code
+  // has expired: then this is where signing in starts again.
+  if (session?.mfaPending && session.mfaChallengeExpiresAt && new Date(session.mfaChallengeExpiresAt) > new Date()) {
+    redirect(redirectTo ? `/login/mfa?redirectTo=${encodeURIComponent(redirectTo)}` : "/login/mfa");
+  }
 
   const verified = params.verified === "1";
 

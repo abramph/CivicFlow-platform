@@ -1,14 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, renameSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import { parseSpreadsheetBufferIsolated, __testables } from "../spreadsheet-parser-worker-client";
 
 /**
  * Worker-isolation follow-up (Security Patch A deployment review).
  *
- * These tests spawn REAL worker_threads.Worker instances (no mocking of
- * node:worker_threads) -- the properties under test (OOM containment,
+ * These tests start REAL reader processes (no mocking of
+ * node:child_process) -- the properties under test (OOM containment,
  * hard-timeout enforcement, parent-process survival) are specifically
  * about real OS/V8-level isolation behavior that a mock cannot
  * demonstrate. Every workload here is a harmless, dynamically-generated,
@@ -80,6 +82,65 @@ describe("parseSpreadsheetBufferIsolated -- OOM/crash containment", () => {
     const validBuffer = await buildXlsx([["a", "b"], ["1", "2"]]);
     const result = await parseSpreadsheetBufferIsolated(validBuffer, "xlsx");
     expect(result.rows).toEqual([{ a: "1", b: "2" }]);
+  }, 20000);
+});
+
+describe("parseSpreadsheetBufferIsolated -- small files that grow when they are read", () => {
+  /** A normal workbook whose first sheet, or shared texts, are changed. */
+  async function changed(change: (zip: JSZip) => Promise<void>): Promise<Buffer> {
+    const zip = await JSZip.loadAsync(await buildXlsx([["First Name", "Status"], ["Pat", "Active"]]));
+    await change(zip);
+    return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  }
+  const edit = async (zip: JSZip, name: string, from: RegExp, to: string) => {
+    const xml = await zip.file(name)!.async("string");
+    expect(xml).toMatch(from);
+    zip.file(name, xml.replace(from, () => to));
+  };
+
+  it("imports a workbook with a drop-down list for whole columns", async () => {
+    const list = (range: string) => `<dataValidation type="list" sqref="${range}"><formula1>"Active,Inactive"</formula1></dataValidation>`;
+    const buffer = await changed((zip) =>
+      edit(zip, "xl/worksheets/sheet1.xml", /<\/sheetData>/, `</sheetData><dataValidations count="2">${list("B2:B1048576")}${list("A1:XFD1048576")}</dataValidations>`)
+    );
+    expect((await parseSpreadsheetBufferIsolated(buffer, "xlsx")).rows).toEqual([{ "First Name": "Pat", Status: "Active" }]);
+  }, 20000);
+
+  it("refuses one long text that is used in thousands of cells", async () => {
+    const buffer = await changed(async (zip) => {
+      await edit(zip, "xl/sharedStrings.xml", /<t>Pat<\/t>/, `<t>${"x".repeat(10_000)}</t>`);
+      const rows = Array.from({ length: 5_000 }, (_, i) => `<row r="${i + 3}"><c r="A${i + 3}" t="s"><v>2</v></c></row>`).join("");
+      await edit(zip, "xl/worksheets/sheet1.xml", /<\/sheetData>/, `${rows}</sheetData>`);
+    });
+    expect(buffer.length).toBeLessThan(200_000);
+    await expect(parseSpreadsheetBufferIsolated(buffer, "xlsx")).rejects.toMatchObject({ reason: "TOO_MANY_CELLS" });
+  }, 20000);
+
+  it("refuses long column names that repeat in every row", async () => {
+    const buffer = Buffer.from(`${"a".repeat(30_000)},b\n${"1,2\n".repeat(5_000)}`);
+    await expect(parseSpreadsheetBufferIsolated(buffer, "csv")).rejects.toMatchObject({ reason: "TOO_MANY_CELLS" });
+  }, 20000);
+
+  it("sends back only the first rows for a preview, and how many there are", async () => {
+    const csv = Buffer.from(`a,b\n${"1,2\n".repeat(40)}`);
+    const { rows, totalRows } = await parseSpreadsheetBufferIsolated(csv, "csv", { previewRows: 5 });
+    expect([rows.length, totalRows]).toEqual([5, 40]);
+    const whole = await parseSpreadsheetBufferIsolated(csv, "csv", { previewRows: 1, allIfSmall: true });
+    expect([whole.rows.length, whole.small]).toEqual([40, true]);
+    const large = await parseSpreadsheetBufferIsolated(Buffer.from(`a,b,c\n${"1,2,3\n".repeat(40_000)}`), "csv", { previewRows: 1, allIfSmall: true });
+    expect([large.rows.length, large.totalRows, large.small]).toEqual([1, 40_000, false]);
+    const isSmall = async (text: string) => (await parseSpreadsheetBufferIsolated(Buffer.from(text), "csv", { previewRows: 1 })).small;
+    expect(await isSmall("a,b\n1,2\n")).toBe(true);
+    const names = Array.from({ length: 45 }, (_, i) => `${i}${"n".repeat(9_000)}`).join(",");
+    expect(await isSmall(`${names}\n${`${"x".repeat(30_000)}\n`.repeat(60)}`)).toBe(false);
+    expect(await isSmall(`a,b,c\n${",,\n".repeat(40_000)}`)).toBe(false);
+    expect(await isSmall(`a,b\n${`1,${"x".repeat(9_000)}\n`.repeat(230)}`)).toBe(false);
+  }, 20000);
+
+  it("keeps the order and names of columns, also when they are numbers", async () => {
+    const csv = (text: string) => parseSpreadsheetBufferIsolated(Buffer.from(text), "csv");
+    expect((await csv("Name,2025,2024\nJosé,1,2\n")).rows).toEqual([{ Name: "José", "2025": "1", "2024": "2" }]);
+    await expect(csv("a,b\n")).rejects.toMatchObject({ reason: "NO_DATA_ROWS" });
   }, 20000);
 });
 
@@ -180,27 +241,27 @@ describe("parseSpreadsheetBufferIsolated -- exact ArrayBuffer transfer isolation
 });
 
 /**
- * Production-path follow-up -- fail-closed worker resolution. Manipulates
- * the REAL compiled artifact on disk (dist-workers/spreadsheet-parser-
- * worker-entry.js, produced by `npm run build-worker`/the build step)
- * rather than mocking fs, since the actual runtime existsSync() check
- * against the actual file is exactly the behavior under test. The
- * artifact is always restored, even if a test fails partway through.
+ * Fail-closed worker resolution. The "missing" cases load the module with an
+ * empty folder as the project folder, so the real existsSync() check runs
+ * without touching the compiled file, which other test files use meanwhile.
  */
 describe("parseSpreadsheetBufferIsolated -- fail-closed production worker resolution", () => {
   const artifactPath = join(process.cwd(), "dist-workers", "spreadsheet-parser-worker-entry.js");
-  const movedAsidePath = `${artifactPath}.test-moved-aside`;
   const originalNodeEnv = process.env.NODE_ENV;
+  let emptyFolder = "";
 
-  function moveArtifactAside() {
-    if (existsSync(artifactPath)) renameSync(artifactPath, movedAsidePath);
-  }
-  function restoreArtifact() {
-    if (existsSync(movedAsidePath)) renameSync(movedAsidePath, artifactPath);
+  async function withoutArtifact() {
+    emptyFolder = mkdtempSync(join(tmpdir(), "no-worker-"));
+    vi.resetModules();
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(emptyFolder);
+    const client = await import("../spreadsheet-parser-worker-client");
+    cwd.mockRestore();
+    return client.parseSpreadsheetBufferIsolated;
   }
 
   afterEach(() => {
-    restoreArtifact();
+    if (emptyFolder) rmSync(emptyFolder, { recursive: true, force: true });
+    emptyFolder = "";
     if (originalNodeEnv === undefined) delete (process.env as { NODE_ENV?: string }).NODE_ENV;
     else (process.env as { NODE_ENV?: string }).NODE_ENV = originalNodeEnv;
   });
@@ -213,25 +274,25 @@ describe("parseSpreadsheetBufferIsolated -- fail-closed production worker resolu
   }, 15000);
 
   it("fails closed with PARSER_UNAVAILABLE when the compiled artifact is missing under NODE_ENV=production -- no dev-runtime fallback, no worker created", async () => {
-    moveArtifactAside();
+    const parseWithout = await withoutArtifact();
     (process.env as { NODE_ENV?: string }).NODE_ENV = "production";
     const buffer = Buffer.from("a,b\n1,2\n", "utf-8");
-    await expect(parseSpreadsheetBufferIsolated(buffer, "csv")).rejects.toMatchObject({ reason: "PARSER_UNAVAILABLE" });
+    await expect(parseWithout(buffer, "csv")).rejects.toMatchObject({ reason: "PARSER_UNAVAILABLE" });
   }, 15000);
 
   it("still allows the source-file fallback when the compiled artifact is missing OUTSIDE production (e.g. NODE_ENV unset, matching real Vitest runs)", async () => {
-    moveArtifactAside();
+    const parseWithout = await withoutArtifact();
     delete (process.env as { NODE_ENV?: string }).NODE_ENV;
     const buffer = Buffer.from("a,b\n1,2\n", "utf-8");
-    const result = await parseSpreadsheetBufferIsolated(buffer, "csv");
+    const result = await parseWithout(buffer, "csv");
     expect(result.rows).toEqual([{ a: "1", b: "2" }]);
   }, 15000);
 
   it("still allows the source-file fallback under NODE_ENV=test (another explicitly non-production value)", async () => {
-    moveArtifactAside();
+    const parseWithout = await withoutArtifact();
     (process.env as { NODE_ENV?: string }).NODE_ENV = "test";
     const buffer = Buffer.from("a,b\n1,2\n", "utf-8");
-    const result = await parseSpreadsheetBufferIsolated(buffer, "csv");
+    const result = await parseWithout(buffer, "csv");
     expect(result.rows).toEqual([{ a: "1", b: "2" }]);
   }, 15000);
 });

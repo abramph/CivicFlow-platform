@@ -156,6 +156,12 @@ describe("payment-reconciliation — PAYROLL_CHECKOFF (Union thin-vertical finan
   });
 
   describe("parsePaymentCsv — fictional payroll-checkoff remittance file", () => {
+    it("refuses files with too many rows or columns", () => {
+      expect(parsePaymentCsv("amount\n" + "1\n".repeat(5000))).toHaveLength(5000);
+      expect(() => parsePaymentCsv("amount\n" + "1\n".repeat(5001))).toThrow("too many payments");
+      expect(() => parsePaymentCsv("a,".repeat(100) + "b\n1")).toThrow("too many columns");
+    });
+
     it("parses a realistic multi-row employer checkoff CSV into matchable rows", () => {
       const csv = [
         "Payer Email,Amount,Transaction ID,Memo",

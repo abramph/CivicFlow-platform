@@ -5,11 +5,16 @@ import { runMigrationImport, type DesktopExport } from "@/lib/migration-import";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 import { readDesktopDatabase } from "@/lib/imports/desktop-database";
+import { withImportTurn } from "@/lib/imports/import-turn";
+import { withMigrationTurn } from "@/lib/imports/migration-turn";
+import { readDesktopExportJson } from "@/lib/imports/desktop-export-json";
+import { requireRateLimit } from "@/lib/rate-limit";
+import { withUpload } from "@/lib/uploads/read-upload";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_BYTES = 20 * 1024 * 1024; // as on the import page
 
 // ── CSV / Excel → DesktopExport (members + contributions) ────────────────────
 
@@ -131,101 +136,77 @@ async function buildExportFromSpreadsheet(buffer: Buffer, extension: string, org
 
 // ── Route ─────────────────────────────────────────────────────────────────────
 
+async function migrate(organizationId: string, formData: FormData): Promise<Response> {
+  const file = formData.get("file");
+  if (!file || !(file instanceof File)) {
+    throw new ValidationError("No file provided");
+  }
+
+  const ext = file.name.toLowerCase().split(".").pop() ?? "";
+  const buffer = Buffer.from(await file.arrayBuffer());
+
+  let data: DesktopExport;
+
+  if (ext === "json") {
+    data = readDesktopExportJson(buffer);
+  } else if (ext === "db" || ext === "sqlite") {
+    try {
+      data = await readDesktopDatabase(organizationId, buffer);
+    } catch (err) {
+      if (err instanceof ParseAdmissionDeniedError) {
+        return Response.json(
+          { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
+          { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
+        );
+      }
+      if (err instanceof ValidationError) throw err;
+      throw new ValidationError("This database could not be read.");
+    }
+  } else if (ext === "csv" || ext === "xlsx") {
+    try {
+      data = await buildExportFromSpreadsheet(buffer, ext, organizationId);
+    } catch (err) {
+      if (err instanceof ParseAdmissionDeniedError) {
+        return Response.json(
+          { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
+          { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
+        );
+      }
+      if (err instanceof ValidationError) throw err;
+      if (err instanceof SpreadsheetValidationError) throw new ValidationError(err.message);
+      // Never surface a raw internal exception (String(err)) to the
+      // client or an audit event -- see docs/security/
+      // spreadsheet-import-hardening.md's error-sanitization note.
+      throw new ValidationError("Could not parse spreadsheet.");
+    }
+    // Legacy binary .xls is no longer accepted -- see the removal
+    // rationale in docs/security/spreadsheet-import-hardening.md.
+  } else if (ext === "xls") {
+    throw new ValidationError(LEGACY_XLS_MESSAGE);
+  } else {
+    throw new ValidationError("Unsupported file type. Upload a .json, .db, .csv, or .xlsx file.");
+  }
+
+  const counts = await runMigrationImport(organizationId, data);
+  return Response.json({ ok: true, counts, fileType: ext });
+}
+
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const { organizationId } = await requireRole("ORG_ADMIN", "throw");
 
-    // Malformed-request-behavior follow-up -- ValidationError's status is
-    // hardcoded to 400 (see validation.ts), so throwing it here silently
-    // downgraded what should be a 413 ("oversized declared request,
-    // rejected before body parsing") to a generic 400. Returned directly
-    // instead, matching /api/import and /api/imports' own 413 responses
-    // for the identical declared-Content-Length check.
-    const contentLength = Number(request.headers.get("content-length") ?? 0);
-    if (contentLength > MAX_BYTES) {
-      return Response.json({ ok: false, error: "File too large (max 100 MB)" }, { status: 413 });
-    }
+    const limited = await requireRateLimit({
+      scope: "api:migration:upload",
+      request,
+      limit: 20,
+      windowMs: 10 * 60_000,
+      key: organizationId,
+    });
+    if (limited) return limited;
 
-    // Auth-ordering follow-up -- content type checked before parsing,
-    // and a malformed multipart body now surfaces as a clean 400 instead
-    // of falling through to the generic unhandled-error path. This
-    // route's auth/content-length ordering was already correct (auth
-    // runs above, before this point) -- only these two checks were
-    // missing.
-    const contentType = request.headers.get("content-type") ?? "";
-    if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
-      return Response.json({ ok: false, error: "Unsupported content type. Expected a multipart/form-data file upload." }, { status: 415 });
-    }
-
-    let formData: FormData;
-    try {
-      formData = await request.formData();
-    } catch {
-      throw new ValidationError("Could not read the uploaded file. Please try again.");
-    }
-    const file = formData.get("file");
-    if (!file || !(file instanceof File)) {
-      throw new ValidationError("No file provided");
-    }
-    if (file.size > MAX_BYTES) {
-      return Response.json({ ok: false, error: "File too large (max 100 MB)" }, { status: 413 });
-    }
-
-    const ext = file.name.toLowerCase().split(".").pop() ?? "";
-    const buffer = Buffer.from(await file.arrayBuffer());
-
-    let data: DesktopExport;
-
-    if (ext === "json") {
-      try {
-        data = JSON.parse(buffer.toString("utf-8")) as DesktopExport;
-      } catch {
-        throw new ValidationError("Invalid JSON file");
-      }
-      if (data.schema !== "civicflow-desktop-export") {
-        throw new ValidationError(
-          "Unrecognized export format. Export the file from Unestra desktop (Settings → Export for Cloud Migration)."
-        );
-      }
-    } else if (ext === "db" || ext === "sqlite") {
-      try {
-        data = await readDesktopDatabase(organizationId, buffer);
-      } catch (err) {
-        if (err instanceof ParseAdmissionDeniedError) {
-          return Response.json(
-            { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
-            { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
-          );
-        }
-        if (err instanceof ValidationError) throw err;
-        throw new ValidationError("This database could not be read.");
-      }
-    } else if (ext === "csv" || ext === "xlsx") {
-      try {
-        data = await buildExportFromSpreadsheet(buffer, ext, organizationId);
-      } catch (err) {
-        if (err instanceof ParseAdmissionDeniedError) {
-          return Response.json(
-            { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
-            { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
-          );
-        }
-        if (err instanceof ValidationError) throw err;
-        if (err instanceof SpreadsheetValidationError) throw new ValidationError(err.message);
-        // Never surface a raw internal exception (String(err)) to the
-        // client or an audit event -- see docs/security/
-        // spreadsheet-import-hardening.md's error-sanitization note.
-        throw new ValidationError("Could not parse spreadsheet.");
-      }
-      // Legacy binary .xls is no longer accepted -- see the removal
-      // rationale in docs/security/spreadsheet-import-hardening.md.
-    } else if (ext === "xls") {
-      throw new ValidationError(LEGACY_XLS_MESSAGE);
-    } else {
-      throw new ValidationError("Unsupported file type. Upload a .json, .db, .csv, or .xlsx file.");
-    }
-
-    const counts = await runMigrationImport(organizationId, data);
-    return Response.json({ ok: true, counts, fileType: ext });
+    // Everything above runs before any of the body is read.
+    return withUpload(request, { maxFileBytes: MAX_BYTES, caller: organizationId }, (formData) =>
+      withMigrationTurn(() => withImportTurn(organizationId, () => migrate(organizationId, formData)))
+    );
   });
 }

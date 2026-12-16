@@ -1,3 +1,4 @@
+import { createInflateRaw } from "node:zlib";
 import ExcelJS from "exceljs";
 
 /**
@@ -203,6 +204,7 @@ interface ZipEntrySummary {
   compressedSize: number;
   compressionMethod: number;
   encrypted: boolean;
+  localHeaderOffset: number;
 }
 
 /** Walks the ZIP central directory (at the end of the file) to enumerate
@@ -275,7 +277,7 @@ function readZipCentralDirectory(buffer: Buffer): ZipEntrySummary[] {
     seenNames.add(name);
 
     totalUncompressed += uncompressedSize;
-    entries.push({ name, uncompressedSize, compressedSize, compressionMethod, encrypted });
+    entries.push({ name, uncompressedSize, compressedSize, compressionMethod, encrypted, localHeaderOffset: buffer.readUInt32LE(offset + 42) });
 
     offset = nameStart + nameLength + extraLength + commentLength;
   }
@@ -313,7 +315,7 @@ function readZipCentralDirectory(buffer: Buffer): ZipEntrySummary[] {
   return entries;
 }
 
-function preflightXlsxContainer(buffer: Buffer): void {
+function preflightXlsxContainer(buffer: Buffer): ZipEntrySummary[] {
   let entries: ZipEntrySummary[];
   try {
     entries = readZipCentralDirectory(buffer);
@@ -347,6 +349,76 @@ function preflightXlsxContainer(buffer: Buffer): void {
   const sheetEntryCount = entries.filter((e) => /^xl\/worksheets\/sheet\d+\.xml$/.test(e.name)).length;
   if (sheetEntryCount > SPREADSHEET_LIMITS.maxSheets) {
     throw new SpreadsheetValidationError("TOO_MANY_SHEETS", "This workbook has too many sheets and was rejected.");
+  }
+  return entries;
+}
+
+// ── Contents, counted before they are loaded ─────────────────────────────
+
+/** All values together. A CSV file can't hold more, since it is at most 20 MB. */
+const MAX_TEXT_CHARACTERS = 32 * 1024 * 1024;
+/** For all sheets together, since ExcelJS loads every one of them. */
+const MAX_WORKBOOK_ROWS = 2 * SPREADSHEET_LIMITS.maxRows;
+/** Styles, merged cells, links and other parts that aren't cells or text. */
+const MAX_OTHER_ELEMENTS = 400_000;
+const TEXT_ELEMENTS = new Set(["v", "t", "si", "is", "f"]);
+
+/**
+ * Reads through a workbook without keeping it. ExcelJS builds objects for
+ * everything in it before any limit can be checked, and the sizes in a ZIP
+ * directory are only claims.
+ */
+async function checkWorkbookContents(buffer: Buffer, entries: ZipEntrySummary[]): Promise<void> {
+  let bytes = 0;
+  let rows = 0;
+  let cells = 0;
+  let others = 0;
+
+  for (const entry of entries) {
+    const at = entry.localHeaderOffset;
+    if (at + 30 > buffer.length) throw new SpreadsheetValidationError("MALFORMED_ZIP", "This file is not a valid Excel workbook.");
+    const start = at + 30 + buffer.readUInt16LE(at + 26) + buffer.readUInt16LE(at + 28);
+    const data = buffer.subarray(start, start + entry.compressedSize);
+    const isXml = !/\.(png|jpe?g|gif|emf|wmf|bin)$/i.test(entry.name);
+    let name: string | null = null;
+
+    const count = (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > SPREADSHEET_LIMITS.maxUncompressedBytes) {
+        throw new SpreadsheetValidationError("UNCOMPRESSED_SIZE_BUDGET_EXCEEDED", "This file's contents are too large once decompressed and were rejected.");
+      }
+      if (!isXml) return;
+      for (let i = 0; i < chunk.length; i++) {
+        const byte = chunk[i];
+        if (byte === 0x3c) name = "";
+        else if (name !== null) {
+          if (byte > 0x3f && name.length < 8) name += String.fromCharCode(byte);
+          else {
+            if (name === "row") rows++;
+            else if (name === "c") cells++;
+            else if (name !== "" && !TEXT_ELEMENTS.has(name)) others++;
+            name = null;
+          }
+        }
+      }
+      if (rows > MAX_WORKBOOK_ROWS) throw new SpreadsheetValidationError("TOO_MANY_ROWS", "This file has too many rows and was rejected.");
+      if (cells > SPREADSHEET_LIMITS.maxCells || others > MAX_OTHER_ELEMENTS) {
+        throw new SpreadsheetValidationError("TOO_MANY_CELLS", "This file's total data volume is too large and was rejected.");
+      }
+    };
+
+    if (entry.compressionMethod === 0) {
+      count(data);
+      continue;
+    }
+    const inflate = createInflateRaw();
+    inflate.end(data);
+    try {
+      for await (const chunk of inflate) count(chunk as Buffer);
+    } catch (error) {
+      if (error instanceof SpreadsheetValidationError) throw error;
+      throw new SpreadsheetValidationError("MALFORMED_ZIP", "This file is not a valid Excel workbook.");
+    }
   }
 }
 
@@ -439,6 +511,22 @@ function cellToString(value: ExcelJS.CellValue): string {
   return String(value);
 }
 
+/**
+ * Refuses a small file that becomes a very large result: one long text can be
+ * used in every cell, and later steps repeat the column names in every row.
+ */
+function countText(): (header: string, value: string) => void {
+  let values = 0;
+  let all = 0;
+  return (header, value) => {
+    values += value.length;
+    all += value.length + header.length;
+    if (values > MAX_TEXT_CHARACTERS || all > 2 * MAX_TEXT_CHARACTERS) {
+      throw new SpreadsheetValidationError("TOO_MANY_CELLS", "This file holds too much text and was rejected. Split it into smaller files.");
+    }
+  };
+}
+
 function enforceCellLength(value: string): string {
   if (value.length > SPREADSHEET_LIMITS.maxCellLength) {
     throw new SpreadsheetValidationError("CELL_TOO_LONG", "This file contains a cell that exceeds the maximum allowed length and was rejected.");
@@ -459,9 +547,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 // ── XLSX parsing (streaming) ──────────────────────────────────────────────
 
 async function parseXlsxRows(buffer: Buffer): Promise<Record<string, string>[]> {
-  preflightXlsxContainer(buffer);
+  const entries = preflightXlsxContainer(buffer);
 
   const run = async (): Promise<Record<string, string>[]> => {
+    await checkWorkbookContents(buffer, entries);
     // Deliberately using the buffered `workbook.xlsx.load()` reader, not
     // ExcelJS's streaming WorkbookReader: testing the streaming reader
     // against a real multi-sheet workbook (an entirely ordinary, common
@@ -478,7 +567,10 @@ async function parseXlsxRows(buffer: Buffer): Promise<Record<string, string>[]> 
     let workbook: ExcelJS.Workbook;
     try {
       workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+      // A drop-down list for a whole column would become a million entries.
+      // Imports don't use them, nor colors that depend on a value.
+      const options = { ignoreNodes: ["dataValidations", "conditionalFormatting"] };
+      await workbook.xlsx.load(buffer as unknown as ArrayBuffer, options as unknown as Partial<ExcelJS.XlsxReadOptions>);
     } catch (error) {
       if (error instanceof SpreadsheetValidationError) throw error;
       throw new SpreadsheetValidationError("MALFORMED_WORKBOOK", "This file could not be read as a valid Excel workbook.");
@@ -495,6 +587,7 @@ async function parseXlsxRows(buffer: Buffer): Promise<Record<string, string>[]> 
     let headers: string[] | null = null;
     const rows: Record<string, string>[] = [];
     let totalCells = 0;
+    const addText = countText();
 
     worksheet.eachRow((row, rowNumber) => {
       const values = (row.values as ExcelJS.CellValue[]).slice(1); // index 0 is always empty in ExcelJS
@@ -516,6 +609,7 @@ async function parseXlsxRows(buffer: Buffer): Promise<Record<string, string>[]> 
       const record = createSafeRow();
       headers!.forEach((header, i) => {
         record[header] = enforceCellLength(cellToString(values[i]));
+        addText(header, record[header]);
       });
       rows.push(record);
     });
@@ -550,58 +644,63 @@ function parseCsvText(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
+  let cells = 0;
   let inQuotes = false;
   let i = 0;
   const len = text.length;
+  // The limits hold while reading: a small file can have very many cells.
+  const endField = () => {
+    row.push(enforceCellLength(field));
+    field = "";
+    if (rows.length === 0 && row.length > SPREADSHEET_LIMITS.maxColumns) {
+      throw new SpreadsheetValidationError("TOO_MANY_COLUMNS", "This file has too many columns and was rejected.");
+    }
+    if (rows.length > 0 && ++cells > SPREADSHEET_LIMITS.maxCells) {
+      throw new SpreadsheetValidationError("TOO_MANY_CELLS", "This file's total data volume is too large and was rejected.");
+    }
+  };
+  const endRow = () => {
+    endField();
+    rows.push(row);
+    row = [];
+    // One more than allowed, for the header, and one for a blank last line.
+    if (rows.length > SPREADSHEET_LIMITS.maxRows + 2) {
+      throw new SpreadsheetValidationError("TOO_MANY_ROWS", "This file has too many rows and was rejected.");
+    }
+  };
 
   while (i < len) {
-    const ch = text[i];
+    // Everything up to the next character that means something, in one go.
+    const from = i;
     if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i += 2;
-          continue;
-        }
-        inQuotes = false;
-        i += 1;
-        continue;
-      }
-      field += ch;
-      i += 1;
+      while (i < len && text[i] !== '"') i += 1;
+    } else {
+      while (i < len && text[i] !== '"' && text[i] !== "," && text[i] !== "\r" && text[i] !== "\n") i += 1;
+    }
+    if (i > from) {
+      field += text.slice(from, i);
+      enforceCellLength(field);
       continue;
     }
-    if (ch === '"') {
-      inQuotes = true;
-      i += 1;
-      continue;
-    }
-    if (ch === ",") {
-      row.push(field);
-      field = "";
-      i += 1;
-      continue;
-    }
-    if (ch === "\r") {
-      i += 1;
-      continue;
-    }
-    if (ch === "\n") {
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-      i += 1;
-      continue;
-    }
-    field += ch;
+    const ch = text[i];
     i += 1;
+    if (inQuotes) {
+      if (text[i] === '"') {
+        field += '"';
+        i += 1;
+      } else {
+        inQuotes = false;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      endField();
+    } else if (ch === "\n") {
+      endRow();
+    }
   }
   // Final field/row if the file doesn't end with a newline.
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
+  if (field.length > 0 || row.length > 0) endRow();
   // Drop a single fully-blank trailing row (trailing newline at EOF).
   if (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === "") {
     rows.pop();
@@ -638,6 +737,7 @@ async function parseCsvRows(buffer: Buffer): Promise<Record<string, string>[]> {
 
     const rows: Record<string, string>[] = [];
     let totalCells = 0;
+    const addText = countText();
     for (let r = 1; r < rawRows.length; r++) {
       const values = rawRows[r];
       totalCells += values.length;
@@ -647,6 +747,7 @@ async function parseCsvRows(buffer: Buffer): Promise<Record<string, string>[]> {
       const record = createSafeRow();
       headers.forEach((header, i) => {
         record[header] = enforceCellLength(values[i] ?? "");
+        addText(header, record[header]);
       });
       rows.push(record);
     }
@@ -661,6 +762,10 @@ async function parseCsvRows(buffer: Buffer): Promise<Record<string, string>[]> {
 export interface ParsedSpreadsheet {
   format: SpreadsheetFormat;
   rows: Record<string, string>[];
+  /** All rows in the file, when `rows` holds only the first few. */
+  totalRows?: number;
+  /** Whether the whole file takes little memory. Unset means unknown. */
+  small?: boolean;
 }
 
 /**

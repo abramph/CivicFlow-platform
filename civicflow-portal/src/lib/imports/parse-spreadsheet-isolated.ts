@@ -27,6 +27,15 @@ export async function parseUploadedSpreadsheet(
   return withParseAdmission(organizationId, () => parseSpreadsheetBufferIsolated(buffer, claimedExtension, options));
 }
 
+/**
+ * All the rows when the file is small, so it is read only once and can skip the
+ * turn in import-turn.ts. Null when it is large: read it again in its turn.
+ */
+export async function readIfSmall(buffer: Buffer, claimedExtension: string, organizationId: string): Promise<ParsedSpreadsheet | null> {
+  const parsed = await parseUploadedSpreadsheet(buffer, claimedExtension, organizationId, { previewRows: 1, allIfSmall: true });
+  return parsed.small ? parsed : null;
+}
+
 export { ParseAdmissionDeniedError } from "./parse-admission";
 export { SpreadsheetValidationError } from "./spreadsheet-parser";
 export type { ParsedSpreadsheet } from "./spreadsheet-parser";

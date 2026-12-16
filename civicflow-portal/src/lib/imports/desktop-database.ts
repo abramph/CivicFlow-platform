@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopExport } from "@/lib/migration-import";
 import { withParseAdmission } from "@/lib/imports/parse-admission";
+import { checkSqliteSchema } from "@/lib/imports/sqlite-schema-check";
 import { ValidationError } from "@/lib/validation";
 
 /** A real desktop database is read in well under a second. */
 const TIME_LIMIT_MS = 20_000;
-const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 const SQLITE_HEADER = Buffer.from("SQLite format 3\0");
 
 type Answer = { ok: boolean; reason?: string; export?: Partial<DesktopExport>; tables?: string[]; rows?: Record<string, unknown>[] };
@@ -22,6 +23,9 @@ async function ask(organizationId: string, buffer: Buffer, request: string[], op
   if (!buffer.subarray(0, SQLITE_HEADER.length).equals(SQLITE_HEADER)) {
     throw new ValidationError("This isn't a SQLite database.");
   }
+  // Before anything is written to disk or started.
+  const verdict = checkSqliteSchema(buffer);
+  if (verdict !== "ok") throw problem({ ok: false, reason: verdict === "damaged" ? "unreadable" : "size" });
   return withParseAdmission(organizationId, async () => {
     // A folder of its own, because SQLite may put files beside the database.
     const folder = await mkdtemp(join(tmpdir(), "unestra-database-"));
@@ -48,7 +52,8 @@ function run(args: string[], options: ReadOptions): Promise<string> {
       },
       (error, stdout) => {
         if (!error) return resolve(stdout);
-        const limit = error.killed || (error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        // SIGKILL also comes from the reader's own memory guard.
+        const limit = error.killed || error.signal === "SIGKILL" || (error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
         reject(new ValidationError(limit ? "This database took too long to read or is too large, so it was not imported." : "This database could not be read."));
       }
     );

@@ -1,4 +1,6 @@
 import sharp, { type Metadata } from "sharp";
+import { oneAtATime } from "@/lib/one-at-a-time";
+import { ValidationError } from "@/lib/validation";
 import { PtaError } from "./errors";
 
 /**
@@ -21,7 +23,13 @@ import { PtaError } from "./errors";
 
 export const MAX_DECLARED_BYTES = 15 * 1024 * 1024; // matches maxAttachmentBytes in attachments.ts
 const MAX_DECODED_PIXELS = 40_000_000; // sharp's own decompression-bomb guard (default limit, stated explicitly)
+/** Enough for 40 million pixels with transparency. Some formats use twice as much per pixel. */
+const MAX_DECODED_BYTES = 160_000_000;
+const BYTES_PER_VALUE: Record<string, number> = { uchar: 1, char: 1, ushort: 2, short: 2 };
 const MAIN_MAX_DIMENSION = 1600;
+
+/** A small file can need hundreds of megabytes once it is opened. */
+const inPhotoTurn = oneAtATime(8, "Other photos are being processed right now. Please try again in a moment.");
 
 const MAGIC_BYTES: { contentType: string; check: (buffer: Buffer) => boolean }[] = [
   { contentType: "image/jpeg", check: (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
@@ -95,6 +103,10 @@ export async function processPhotoUpload(buffer: Buffer, declaredContentType: st
   } catch {
     throw new PtaError("PTA_VALIDATION_ERROR", "This photo could not be read. It may be corrupted — try a different file.");
   }
+  const bytesPerValue = BYTES_PER_VALUE[metadata.depth ?? ""] ?? 8;
+  if ((metadata.width ?? 0) * (metadata.height ?? 0) * (metadata.channels ?? 4) * bytesPerValue > MAX_DECODED_BYTES) {
+    throw new PtaError("PTA_VALIDATION_ERROR", "This photo is too large. Please save it as a JPEG or make it smaller, and try again.");
+  }
   if (!metadata.width || !metadata.height) {
     throw new PtaError("PTA_VALIDATION_ERROR", "This photo could not be read. It may be corrupted — try a different file.");
   }
@@ -111,9 +123,10 @@ export async function processPhotoUpload(buffer: Buffer, declaredContentType: st
       .rotate() // auto-orient from EXIF, then the orientation tag is gone
       .resize({ width: MAIN_MAX_DIMENSION, height: MAIN_MAX_DIMENSION, fit: "inside", withoutEnlargement: true })
       .jpeg({ quality: 85 }); // re-encode -- .withMetadata() is never called, so EXIF/GPS/ICC/IPTC are dropped by construction
-    const result = await pipeline.toBuffer({ resolveWithObject: true });
+    const result = await inPhotoTurn(() => pipeline.toBuffer({ resolveWithObject: true }));
     return { buffer: result.data, width: result.info.width, height: result.info.height };
-  } catch {
+  } catch (error) {
+    if (error instanceof ValidationError) throw error;
     throw new PtaError("PTA_VALIDATION_ERROR", "This photo could not be processed. It may be corrupted — try a different file.");
   }
 }

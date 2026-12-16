@@ -1,3 +1,6 @@
+import { redirect } from "next/navigation";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/authOptions";
 import { MfaChallengeContent } from "@/components/MfaChallengeContent";
 
 type SearchParams = Promise<{ redirectTo?: string }>;
@@ -21,6 +24,13 @@ function safeRedirectTo(raw: string | undefined): string | null {
 export default async function MfaChallengePage({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams;
   const redirectTo = safeRedirectTo(params.redirectTo);
+
+  // This page is only for the moment between the password and the code.
+  const session = await getServerSession(authOptions);
+  if (session?.userId) redirect(redirectTo ?? "/select-organization");
+  if (!session?.mfaPending) {
+    redirect(redirectTo ? `/login?redirectTo=${encodeURIComponent(redirectTo)}` : "/login");
+  }
 
   return <MfaChallengeContent redirectTo={redirectTo} />;
 }

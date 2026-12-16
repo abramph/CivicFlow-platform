@@ -8,12 +8,16 @@ import { requireHoaPropertyWrite, requireHoaResidentWrite } from "@/lib/hoa/guar
 import { PERMISSIONS } from "@/lib/rbac";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
-import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
+import { withImportTurn } from "@/lib/imports/import-turn";
+import { readIfSmall, parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
+import { withUpload } from "@/lib/uploads/read-upload";
+import { readMapping } from "@/lib/imports/column-mapping";
 import { listDatabaseTables, readDatabaseTable } from "@/lib/imports/desktop-database";
 
 export const runtime = "nodejs";
 
-const MAX_BYTES = 50 * 1024 * 1024; // 50 MB (db files can be larger)
+// An upload takes about four times its size in memory.
+const MAX_BYTES = 20 * 1024 * 1024;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -23,16 +27,37 @@ const MAX_BYTES = 50 * 1024 * 1024; // 50 MB (db files can be larger)
  * thread behind organization-scoped admission control, rather than
  * directly in this request's own event loop. Rejections surface as the
  * caller's existing plain-message convention. */
-async function parseSpreadsheet(buffer: Buffer, extension: string, organizationId: string): Promise<Record<string, string>[]> {
-  const { rows } = await parseUploadedSpreadsheet(buffer, extension, organizationId);
-  return rows;
+async function parseSpreadsheet(buffer: Buffer, extension: string, organizationId: string, previewRows: number): Promise<ParsedFile> {
+  const { rows, totalRows } = await parseUploadedSpreadsheet(buffer, extension, organizationId, { previewRows });
+  return { rows, totalRows: totalRows ?? rows.length };
 }
 
-async function parseFile(buffer: Buffer, filename: string, organizationId: string, table?: string): Promise<Record<string, string>[]> {
+/** The answer for a file that could not be read. */
+function readFailure(err: unknown): Response {
+  if (err instanceof ParseAdmissionDeniedError) {
+    return Response.json(
+      { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
+      { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
+    );
+  }
+  if (err instanceof SpreadsheetValidationError) {
+    return Response.json({ error: err.message }, { status: 400 });
+  }
+  if (String(err).includes("table_required")) {
+    return Response.json({ error: "Please select a table from the SQLite file." }, { status: 400 });
+  }
+  throw err;
+}
+
+const PREVIEW_ROWS = 5;
+type ParsedFile = { rows: Record<string, string>[]; totalRows: number };
+
+async function parseFile(buffer: Buffer, filename: string, organizationId: string, previewRows: number, table?: string): Promise<ParsedFile> {
   const ext = filename.toLowerCase().split(".").pop() ?? "";
   if (ext === "db" || ext === "sqlite") {
     if (!table) throw new Error("table_required");
-    return readDatabaseTable(organizationId, buffer, table);
+    const rows = await readDatabaseTable(organizationId, buffer, table);
+    return { rows, totalRows: rows.length };
   }
   // Security Patch A -- previously any extension other than .db/.sqlite
   // fell through to the spreadsheet parser unconditionally (a file named
@@ -49,7 +74,7 @@ async function parseFile(buffer: Buffer, filename: string, organizationId: strin
   if (ext !== "csv" && ext !== "xlsx") {
     throw new SpreadsheetValidationError("UNSUPPORTED_FORMAT", "Unsupported file type. Please upload a .csv or .xlsx file (or a .db/.sqlite export).");
   }
-  return parseSpreadsheet(buffer, ext, organizationId);
+  return parseSpreadsheet(buffer, ext, organizationId, previewRows);
 }
 
 function parseMoney(val: string): number | null {
@@ -200,102 +225,79 @@ export async function POST(request: Request) {
     });
     if (limited) return limited;
 
-    // Declared Content-Length, when present, is checked before touching
-    // the body -- this cannot stop the hosting proxy from having already
-    // received the bytes over the wire, but it does stop THIS route from
-    // ever materializing them into a multipart FormData structure for an
-    // oversized declared request.
-    const contentLength = Number(request.headers.get("content-length") ?? 0);
-    if (contentLength > MAX_BYTES) {
-      return Response.json({ error: "File too large (max 50 MB)" }, { status: 413 });
-    }
+    // Everything above runs before any of the body is read.
+    return withUpload(request, { maxFileBytes: MAX_BYTES, caller: organizationId }, async (form) => {
+      const file = form.get("file") as File | null;
+      const mappingRaw = String(form.get("mapping") ?? "{}");
+      const preview = form.get("preview") === "1";
+      const table = form.get("table") ? String(form.get("table")) : undefined;
+      const listTables = form.get("listTables") === "1";
 
-    // Content-Type checked before parsing -- this route only ever
-    // accepts a real file upload, never JSON/urlencoded/anything else.
-    const contentType = request.headers.get("content-type") ?? "";
-    if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
-      return Response.json({ ok: false, error: "Unsupported content type. Expected a multipart/form-data file upload." }, { status: 415 });
-    }
+      if (!file) return Response.json({ error: "No file uploaded" }, { status: 400 });
 
-    // Only now -- after auth, rate limiting, declared-length, and
-    // content-type have all already passed -- is the body actually
-    // parsed. A malformed multipart body throws here rather than
-    // anywhere upstream; caught explicitly so it surfaces as a clean,
-    // sanitized 400 instead of falling through to the generic unhandled-
-    // error path (which would still be safe, but would answer 500 for
-    // what is really a client error).
-    let form: FormData;
-    try {
-      form = await request.formData();
-    } catch {
-      return Response.json({ error: "Could not read the uploaded file. Please try again." }, { status: 400 });
-    }
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const ext = file.name.toLowerCase().split(".").pop();
+      const isSqlite = ext === "db" || ext === "sqlite";
+      let ready: ParsedFile | null = null;
+      const work = async (): Promise<Response> => {
+        let rows: Record<string, string>[];
+        let totalRows: number;
+        try {
+          // SQLite: list available tables before requiring a type selection
+          if (isSqlite && listTables) {
+            return Response.json({ ok: true, tables: await listDatabaseTables(organizationId, buffer) });
+          }
+          ({ rows, totalRows } = ready ?? await parseFile(buffer, file.name, organizationId, preview ? PREVIEW_ROWS : 0, table));
+        } catch (err) {
+          return readFailure(err);
+        }
 
-    const file = form.get("file") as File | null;
-    const mappingRaw = String(form.get("mapping") ?? "{}");
-    const preview = form.get("preview") === "1";
-    const table = form.get("table") ? String(form.get("table")) : undefined;
-    const listTables = form.get("listTables") === "1";
+        if (rows.length === 0) {
+          return Response.json({ error: "File is empty or has no data rows" }, { status: 400 });
+        }
 
-    if (!file) return Response.json({ error: "No file uploaded" }, { status: 400 });
+        const mapping = readMapping(mappingRaw);
+        if (!mapping) return Response.json({ error: "The column choices could not be read. Please try again." }, { status: 400 });
+        const headers = Object.keys(rows[0]);
 
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const ext = file.name.toLowerCase().split(".").pop();
-    const isSqlite = ext === "db" || ext === "sqlite";
+        if (preview) {
+          return Response.json({
+            ok: true,
+            headers,
+            preview: rows.slice(0, PREVIEW_ROWS),
+            totalRows,
+          });
+        }
 
-    let rows: Record<string, string>[];
-    try {
-      // SQLite: list available tables before requiring a type selection
-      if (isSqlite && listTables) {
-        return Response.json({ ok: true, tables: await listDatabaseTables(organizationId, buffer) });
+        let results;
+        if (importType === "members") {
+          results = await importMembers(rows, mapping, organizationId, false);
+        } else if (importType === "contributions") {
+          results = await importContributions(rows, mapping, organizationId, false);
+        } else if (importType === "pta-households") {
+          results = await importPtaHouseholds(rows, mapping, organizationId, actorUserId, actorEmail, false);
+        } else {
+          results = await importHoaProperties(rows, mapping, organizationId, actorUserId, actorEmail, false);
+        }
+
+        const imported = results.filter((r) => r.status === "ok").length;
+        const errors = results.filter((r) => r.status === "error");
+
+        return Response.json({ ok: true, imported, errors, total: rows.length });
+      };
+      const isSpreadsheet = ext === "csv" || ext === "xlsx";
+      // A list of tables exists only for a database, and other kinds of files
+      // are refused without being read.
+      if (preview || (isSqlite ? listTables : !isSpreadsheet)) return work();
+      if (isSpreadsheet) {
+        try {
+          const parsed = await readIfSmall(buffer, ext, organizationId);
+          if (parsed) ready = { rows: parsed.rows, totalRows: parsed.rows.length };
+        } catch (err) {
+          return readFailure(err);
+        }
       }
-      rows = await parseFile(buffer, file.name, organizationId, table);
-    } catch (err) {
-      if (err instanceof ParseAdmissionDeniedError) {
-        return Response.json(
-          { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
-          { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
-        );
-      }
-      if (err instanceof SpreadsheetValidationError) {
-        return Response.json({ error: err.message }, { status: 400 });
-      }
-      if (String(err).includes("table_required")) {
-        return Response.json({ error: "Please select a table from the SQLite file." }, { status: 400 });
-      }
-      throw err;
-    }
-
-    if (rows.length === 0) {
-      return Response.json({ error: "File is empty or has no data rows" }, { status: 400 });
-    }
-
-    const mapping: Record<string, string> = JSON.parse(mappingRaw);
-    const headers = Object.keys(rows[0]);
-
-    if (preview) {
-      return Response.json({
-        ok: true,
-        headers,
-        preview: rows.slice(0, 5),
-        totalRows: rows.length,
-      });
-    }
-
-    let results;
-    if (importType === "members") {
-      results = await importMembers(rows, mapping, organizationId, false);
-    } else if (importType === "contributions") {
-      results = await importContributions(rows, mapping, organizationId, false);
-    } else if (importType === "pta-households") {
-      results = await importPtaHouseholds(rows, mapping, organizationId, actorUserId, actorEmail, false);
-    } else {
-      results = await importHoaProperties(rows, mapping, organizationId, actorUserId, actorEmail, false);
-    }
-
-    const imported = results.filter((r) => r.status === "ok").length;
-    const errors = results.filter((r) => r.status === "error");
-
-    return Response.json({ ok: true, imported, errors, total: rows.length });
+      return withImportTurn(organizationId, work, ready !== null);
+    });
   });
 }

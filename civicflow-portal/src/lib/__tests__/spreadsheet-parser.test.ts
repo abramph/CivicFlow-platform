@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { deflateRawSync } from "node:zlib";
+import { describe, expect, it, vi } from "vitest";
 import ExcelJS from "exceljs";
 import { parseSpreadsheetBuffer, SpreadsheetValidationError, SPREADSHEET_LIMITS, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 
@@ -39,6 +40,54 @@ describe("parseSpreadsheetBuffer -- valid input", () => {
       { firstName: "Jane", lastName: "Doe", email: "jane@example.com" },
       { firstName: "John", lastName: "Smith", email: "john@example.com" },
     ]);
+  });
+
+  it("refuses a workbook with too much in it before loading it", async () => {
+    const load = vi.spyOn(ExcelJS, "Workbook");
+    const refusal = (buffer: Buffer) => parseSpreadsheetBuffer(buffer, "xlsx").then(() => "read", (error) => error.reason);
+    /** A ZIP with one sheet in it, and the size it claims to have. */
+    const sheet = (xml: string, claimed = Buffer.byteLength(xml)) => {
+      const name = Buffer.from("xl/worksheets/sheet1.xml");
+      const data = deflateRawSync(xml);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(8, 8);
+      local.writeUInt32LE(data.length, 18);
+      local.writeUInt32LE(claimed, 22);
+      local.writeUInt16LE(name.length, 26);
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(8, 10);
+      central.writeUInt32LE(data.length, 20);
+      central.writeUInt32LE(claimed, 24);
+      central.writeUInt16LE(name.length, 28);
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50, 0);
+      end.writeUInt16LE(1, 8);
+      end.writeUInt16LE(1, 10);
+      end.writeUInt32LE(central.length + name.length, 12);
+      end.writeUInt32LE(local.length + name.length + data.length, 16);
+      return Buffer.concat([local, name, data, central, name, end]);
+    };
+    // Cells and rows that differ, so that the compression ratio isn't what refuses them.
+    const many = (count: number, part: (i: number) => string) => Array.from({ length: count }, (_, i) => part(i)).join("");
+    expect(await refusal(sheet(many(100_001, (i) => `<row r="${i}"/>`)))).toBe("TOO_MANY_ROWS");
+    expect(await refusal(sheet(many(1_000_001, (i) => `<c r="${i}"/>`)))).toBe("TOO_MANY_CELLS");
+    expect(await refusal(sheet(many(400_001, (i) => `<mergeCell ref="${i}"/>`)))).toBe("TOO_MANY_CELLS");
+    // A directory that understates the real size.
+    expect(await refusal(sheet("<v>" + many(3_000_000, (i) => `text ${i} `) + " ".repeat(80_000_000), 1000))).toBe("UNCOMPRESSED_SIZE_BUDGET_EXCEEDED");
+    expect(load).not.toHaveBeenCalled();
+    load.mockRestore();
+    expect(await refusal(await buildXlsx([["a", "b"], ["1", 2]]))).toBe("read");
+  }, 30_000);
+
+  it("stops reading a .csv file as soon as it passes a limit", async () => {
+    const refusal = (text: string) => parseSpreadsheetBuffer(buildCsv(text), "csv").then(() => "read", (error) => error.reason);
+    expect(await refusal("a\n" + "1\n".repeat(50_000))).toBe("read");
+    expect(await refusal("a\n" + "1\n".repeat(5_000_000))).toBe("TOO_MANY_ROWS");
+    expect(await refusal("a,".repeat(5_000_000))).toBe("TOO_MANY_COLUMNS");
+    expect(await refusal("a\n" + ",".repeat(5_000_000))).toBe("TOO_MANY_CELLS");
+    expect(await refusal('a\n"' + "x".repeat(5_000_000))).toBe("CELL_TOO_LONG");
   });
 
   it("parses a valid .csv file into rows keyed by header", async () => {
