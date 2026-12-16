@@ -31,7 +31,7 @@ export async function POST(req: Request) {
       return Response.json({ error: "MFA is not enabled" }, { status: 400 });
     }
 
-    const valid = await inPasswordTurn(() => bcrypt.compare(password, user.passwordHash));
+    const valid = await inPasswordTurn(() => bcrypt.compare(password, user.passwordHash), session.userId);
     if (!valid) {
       return Response.json({ error: "Incorrect password" }, { status: 400 });
     }

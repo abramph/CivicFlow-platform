@@ -9,7 +9,7 @@ import { PERMISSIONS } from "@/lib/rbac";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { withImportTurn } from "@/lib/imports/import-turn";
-import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
+import { isSmallSpreadsheet, parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 import { withUpload } from "@/lib/uploads/read-upload";
 import { readMapping } from "@/lib/imports/column-mapping";
 import { listDatabaseTables, readDatabaseTable } from "@/lib/imports/desktop-database";
@@ -218,11 +218,10 @@ export async function POST(request: Request) {
 
       if (!file) return Response.json({ error: "No file uploaded" }, { status: 400 });
 
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const ext = file.name.toLowerCase().split(".").pop();
+      const isSqlite = ext === "db" || ext === "sqlite";
       const work = async (): Promise<Response> => {
-        const buffer = Buffer.from(await file.arrayBuffer());
-        const ext = file.name.toLowerCase().split(".").pop();
-        const isSqlite = ext === "db" || ext === "sqlite";
-
         let rows: Record<string, string>[];
         let totalRows: number;
         try {
@@ -280,7 +279,10 @@ export async function POST(request: Request) {
 
         return Response.json({ ok: true, imported, errors, total: rows.length });
       };
-      return preview || listTables ? work() : withImportTurn(organizationId, work);
+      // A list of tables exists only for a database; other files are imported.
+      if (preview || (isSqlite && listTables)) return work();
+      const small = !isSqlite && (await isSmallSpreadsheet(buffer, ext ?? "", organizationId));
+      return withImportTurn(organizationId, work, small);
     });
   });
 }

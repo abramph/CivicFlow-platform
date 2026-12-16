@@ -13,7 +13,7 @@ import { withUpload } from "@/lib/uploads/read-upload";
 import { readMapping } from "@/lib/imports/column-mapping";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { withImportTurn } from "@/lib/imports/import-turn";
-import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
+import { isSmallSpreadsheet, parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 
 export const runtime = "nodejs";
 
@@ -133,8 +133,9 @@ export async function POST(request: Request) {
       if (!columnMapping) throw new ImportError("IMPORT_INVALID_MAPPING", "Column mapping must be valid JSON.");
       validateMapping(importKind, new Set(Object.values(columnMapping)));
 
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const small = await isSmallSpreadsheet(buffer, claimedExt, organizationId);
       return withImportTurn(organizationId, async () => {
-        const buffer = Buffer.from(await file.arrayBuffer());
         const fileHash = hashFileBuffer(buffer);
 
         if (!forceNewAnalysis) {
@@ -182,7 +183,7 @@ export async function POST(request: Request) {
         await analyzeBatch(updated.id, organizationId).catch(() => null);
 
         return Response.json({ ok: true, data: { batchId: updated.id } }, { status: 201 });
-      });
+      }, small);
     });
   });
 }

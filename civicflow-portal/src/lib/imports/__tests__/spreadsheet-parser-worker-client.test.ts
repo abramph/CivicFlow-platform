@@ -125,6 +125,10 @@ describe("parseSpreadsheetBufferIsolated -- small files that grow when they are 
     const csv = Buffer.from(`a,b\n${"1,2\n".repeat(40)}`);
     const { rows, totalRows } = await parseSpreadsheetBufferIsolated(csv, "csv", { previewRows: 5 });
     expect([rows.length, totalRows]).toEqual([5, 40]);
+    const isSmall = async (text: string) => (await parseSpreadsheetBufferIsolated(Buffer.from(text), "csv", { previewRows: 1 })).small;
+    expect(await isSmall("a,b\n1,2\n")).toBe(true);
+    expect(await isSmall(`a,b,c\n${",,\n".repeat(40_000)}`)).toBe(false);
+    expect(await isSmall(`a,b\n${`1,${"x".repeat(9_000)}\n`.repeat(230)}`)).toBe(false);
   }, 20000);
 
   it("keeps the order and names of columns, also when they are numbers", async () => {

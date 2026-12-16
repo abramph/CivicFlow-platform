@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { holdImport, importWaitForTests, withImportTurn } from "@/lib/imports/import-turn";
 import { processPhotoUpload } from "@/lib/labs/pta/photo-pipeline";
 import { oneAtATime } from "@/lib/one-at-a-time";
-import { hasTooManyQueryValues, installRequestGuard } from "@/lib/request-guard";
+import { hasTooManyValues, installRequestGuard } from "@/lib/request-guard";
 
 describe("heavy work", () => {
   it("runs one piece at a time, in order, also after a failure", async () => {
@@ -23,6 +23,14 @@ describe("heavy work", () => {
     expect(all.map((r) => r.status)).toEqual(["rejected", "fulfilled", "fulfilled", "rejected"]);
     expect((all[3] as PromiseRejectedResult).reason).toMatchObject({ message: "busy", status: 429 });
     expect(await run(piece("e"))).toBe("e");
+  });
+
+  it("gives one caller two places at most", async () => {
+    const run = oneAtATime(9, "busy");
+    const piece = () => new Promise<string>((resolve) => setTimeout(resolve, 5, "done"));
+    const all = await Promise.allSettled([run(piece, "a"), run(piece, "a"), run(piece, "a"), run(piece, "b"), run(piece), run(piece), run(piece)]);
+    expect(all.map((r) => r.status === "fulfilled")).toEqual([true, true, false, true, true, true, true]);
+    expect(await run(piece, "a")).toBe("done");
   });
 
   it("can leave room for others between two pieces", async () => {
@@ -52,6 +60,16 @@ describe("heavy work", () => {
     expect((await withImportTurn("c", ok)).status).toBe(200);
   });
 
+  it("lets small imports pass a large one", async () => {
+    const large = holdImport("a")!;
+    const small = [holdImport("a", true)!, holdImport("b", true)!, holdImport("b", true)!];
+    expect(holdImport("b", true)).toBeNull();
+    expect((await withImportTurn("c", async () => Response.json({ ok: true }), true)).status).toBe(200);
+    expect(holdImport("c")).toBeNull();
+    for (const release of [large, ...small]) release();
+    holdImport("c")!();
+  });
+
   it("refuses a small photo that becomes very large, and keeps ordinary ones", async () => {
     const image = (width: number, height: number) => sharp({ create: { width, height, channels: 4, background: "#fff8" } });
     const dense = await image(5000, 5000).toColourspace("rgb16").png().toBuffer();
@@ -63,9 +81,11 @@ describe("heavy work", () => {
 
 describe("addresses with very many values", () => {
   it("are told apart from ordinary ones", () => {
-    expect(hasTooManyQueryValues("/members?" + "a=1&".repeat(100))).toBe(false);
-    expect(hasTooManyQueryValues("/members?" + "a&".repeat(101))).toBe(true);
-    expect(hasTooManyQueryValues("/")).toBe(false);
+    expect(hasTooManyValues("/members?" + "a=1&".repeat(100))).toBe(false);
+    expect(hasTooManyValues("/members?" + "a&".repeat(101))).toBe(true);
+    expect(hasTooManyValues("/")).toBe(false);
+    expect(hasTooManyValues("/", "a=1; ".repeat(150))).toBe(false);
+    expect(hasTooManyValues("/", "a;".repeat(151))).toBe(true);
   });
 
   it("are refused before the application sees them", async () => {
@@ -79,6 +99,7 @@ describe("addresses with very many values", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
     expect((await fetch(`${base}?${"a&".repeat(7000)}`)).status).toBe(400);
+    expect((await fetch(base, { headers: { cookie: "a;".repeat(3000) } })).status).toBe(400);
     expect(seen).toBe(0);
     expect(await (await fetch(`${base}?a=1&b=2`)).text()).toBe("ok");
     expect(seen).toBe(1);

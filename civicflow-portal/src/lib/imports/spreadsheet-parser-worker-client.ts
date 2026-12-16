@@ -85,6 +85,7 @@ interface WorkerSuccessResponse {
   columns: string[];
   rows: string[][];
   totalRows: number;
+  small: boolean;
 }
 interface WorkerFailureResponse {
   ok: false;
@@ -288,7 +289,7 @@ export async function parseSpreadsheetBufferIsolated(
   }
   if (answer.rows.length > WORKER_RESULT_LIMITS.maxRows) throw invalidResult();
   if (!Number.isSafeInteger(answer.totalRows) || answer.totalRows < answer.rows.length) throw invalidResult();
-  return { format: extension === "csv" ? "csv" : "xlsx", rows: validateAndRebuildRows(nameColumns(answer)), totalRows: answer.totalRows };
+  return { format: extension === "csv" ? "csv" : "xlsx", rows: validateAndRebuildRows(nameColumns(answer)), totalRows: answer.totalRows, small: answer.small === true };
 }
 
 /** Test-only access to this module's internal validation helpers -- the

@@ -66,7 +66,7 @@ export async function POST(request: Request) {
         data: {
           email: input.email.trim().toLowerCase(),
           displayName: input.displayName.trim(),
-          passwordHash: await inPasswordTurn(() => hash(input.temporaryPassword, 12)),
+          passwordHash: await inPasswordTurn(() => hash(input.temporaryPassword, 12), session.userId),
           emailVerified: false,
           mfaBackupCodes: [],
         },

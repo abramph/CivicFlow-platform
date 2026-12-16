@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     });
     if (!user) return Response.json({ ok: false, error: "Account not found." }, { status: 404 });
 
-    const validPassword = await inPasswordTurn(() => bcrypt.compare(input.password, user.passwordHash));
+    const validPassword = await inPasswordTurn(() => bcrypt.compare(input.password, user.passwordHash), session.userId);
     if (!validPassword) {
       throw new ValidationError("Incorrect password.");
     }

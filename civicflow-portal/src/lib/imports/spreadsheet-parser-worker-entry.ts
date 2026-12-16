@@ -12,7 +12,7 @@ import { parseSpreadsheetBuffer, SpreadsheetValidationError } from "./spreadshee
  *
  * In:  the file on stdin; its extension and, for a preview, how many rows to
  *      send back, as arguments.
- * Out: { ok: true, columns: string[], rows: string[][], totalRows: number }
+ * Out: { ok: true, columns: string[], rows: string[][], totalRows: number, small: boolean }
  *      { ok: false, reason: string, message: string }
  */
 
@@ -30,8 +30,11 @@ async function run(): Promise<void> {
     const { rows } = await parseSpreadsheetBuffer(await readInput(), process.argv[2] ?? "");
     const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
     // Column names are sent once, not with every row.
+    let text = 0;
+    for (const row of rows) for (const column of columns) text += row[column].length;
+    const small = rows.length * columns.length <= 100_000 && text <= 2_000_000;
     const wanted = Number(process.argv[3]) || rows.length;
-    answer = JSON.stringify({ ok: true, totalRows: rows.length, columns, rows: rows.slice(0, wanted).map((row) => columns.map((column) => row[column])) });
+    answer = JSON.stringify({ ok: true, totalRows: rows.length, small, columns, rows: rows.slice(0, wanted).map((row) => columns.map((column) => row[column])) });
   } catch (error) {
     // Never the original text of another error: it could quote the file.
     answer = JSON.stringify(

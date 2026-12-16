@@ -764,6 +764,8 @@ export interface ParsedSpreadsheet {
   rows: Record<string, string>[];
   /** All rows in the file, when `rows` holds only the first few. */
   totalRows?: number;
+  /** Whether the whole file takes little memory. Unset means unknown. */
+  small?: boolean;
 }
 
 /**

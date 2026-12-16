@@ -13,13 +13,12 @@ const resetSchema = z.object({
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const input = await parseJsonBody(request, resetSchema);
-    const result = await consumeToken(input.token, "password_reset");
-
-    if (!result.ok) {
-      throw new ValidationError(result.error);
-    }
-
-    const passwordHash = await inPasswordTurn(() => bcrypt.hash(input.password, 12));
+    // The link is used up only once it is this request's turn.
+    const { result, passwordHash } = await inPasswordTurn(async () => {
+      const result = await consumeToken(input.token, "password_reset");
+      if (!result.ok) throw new ValidationError(result.error);
+      return { result, passwordHash: await bcrypt.hash(input.password, 12) };
+    });
     await prisma.user.update({
       where: { id: result.userId },
       // Also revokes every outstanding mobile session — a password reset is

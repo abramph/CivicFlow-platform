@@ -27,6 +27,16 @@ export async function parseUploadedSpreadsheet(
   return withParseAdmission(organizationId, () => parseSpreadsheetBufferIsolated(buffer, claimedExtension, options));
 }
 
+/** Whether an import can skip the turn in import-turn.ts. The file itself doesn't tell. */
+export async function isSmallSpreadsheet(buffer: Buffer, claimedExtension: string, organizationId: string): Promise<boolean> {
+  try {
+    return (await parseUploadedSpreadsheet(buffer, claimedExtension, organizationId, { previewRows: 1 })).small === true;
+  } catch {
+    // The import itself reports what is wrong.
+    return false;
+  }
+}
+
 export { ParseAdmissionDeniedError } from "./parse-admission";
 export { SpreadsheetValidationError } from "./spreadsheet-parser";
 export type { ParsedSpreadsheet } from "./spreadsheet-parser";
