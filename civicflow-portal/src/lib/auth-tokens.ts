@@ -57,18 +57,24 @@ export async function createAccountDeletionToken(userId: string): Promise<string
   return token;
 }
 
-export async function consumeToken(
-  token: string,
-  type: "email_verification" | "password_reset" | "account_deletion"
-): Promise<{ ok: true; userId: string } | { ok: false; error: string }> {
+type TokenType = "email_verification" | "password_reset" | "account_deletion";
+
+/** Whether the link would work now. Doesn't use it up. */
+export async function checkToken(token: string, type: TokenType): Promise<{ ok: true; id: string; userId: string } | { ok: false; error: string }> {
   const record = await prisma.accountVerificationToken.findUnique({ where: { token } });
   if (!record || record.type !== type) return { ok: false, error: "Invalid or expired link." };
   if (record.usedAt) return { ok: false, error: "This link has already been used." };
   if (record.expiresAt < new Date()) return { ok: false, error: "This link has expired. Request a new one." };
+  return { ok: true, id: record.id, userId: record.userId };
+}
+
+export async function consumeToken(token: string, type: TokenType): Promise<{ ok: true; userId: string } | { ok: false; error: string }> {
+  const link = await checkToken(token, type);
+  if (!link.ok) return link;
 
   await prisma.accountVerificationToken.update({
-    where: { id: record.id },
+    where: { id: link.id },
     data: { usedAt: new Date() },
   });
-  return { ok: true, userId: record.userId };
+  return { ok: true, userId: link.userId };
 }

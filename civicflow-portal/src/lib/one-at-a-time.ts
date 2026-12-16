@@ -6,7 +6,8 @@ const MAX_PER_CALLER = 2;
 /**
  * Runs heavy work one piece at a time in this process, in order of arrival.
  * When `maxWaiting` pieces are already waiting, the next is refused with 429.
- * The same goes for one `caller` with two pieces already here. With `rest`, each piece is followed by a pause as long as the piece itself.
+ * The same goes for one `caller` with two pieces already here. With `rest`,
+ * each piece is followed by a pause as long as the piece itself.
  */
 export function oneAtATime(maxWaiting: number, busyMessage: string, { rest = false } = {}) {
   let last: Promise<unknown> = Promise.resolve();

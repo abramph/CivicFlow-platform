@@ -30,7 +30,7 @@ async function run(): Promise<void> {
     const { rows } = await parseSpreadsheetBuffer(await readInput(), process.argv[2] ?? "");
     const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
     // Column names are sent once, not with every row.
-    let text = 0;
+    let text = columns.join("").length;
     for (const row of rows) for (const column of columns) text += row[column].length;
     const small = rows.length * columns.length <= 100_000 && text <= 2_000_000;
     const wanted = (small && process.argv[4] === "1") || !Number(process.argv[3]) ? rows.length : Number(process.argv[3]);

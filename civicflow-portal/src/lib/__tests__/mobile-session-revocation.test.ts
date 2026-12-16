@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const deleteManyDeviceToken = vi.fn().mockResolvedValue({ count: 0 });
 const updateUser = vi.fn().mockResolvedValue({ id: "user-1" });
 const consumeToken = vi.fn();
+const checkToken = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -21,6 +22,7 @@ vi.mock("@/lib/mobile-auth", async (importOriginal) => {
 
 vi.mock("@/lib/auth-tokens", () => ({
   consumeToken: (...args: unknown[]) => consumeToken(...args),
+  checkToken: (...args: unknown[]) => checkToken(...args),
 }));
 
 import { POST as logoutPOST } from "@/app/api/mobile/auth/logout/route";
@@ -67,6 +69,26 @@ describe("POST /api/auth/reset-password", () => {
     deleteManyDeviceToken.mockClear();
     consumeToken.mockReset();
     consumeToken.mockResolvedValue({ ok: true, userId: "user-1" });
+    checkToken.mockReset();
+    checkToken.mockResolvedValue({ ok: true, id: "link-1", userId: "user-1" });
+  });
+
+  it("refuses a wrong link before it takes a place in the line, and limits each address", async () => {
+    checkToken.mockResolvedValue({ ok: false, error: "Invalid or expired link." });
+    const statuses: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      const response = await resetPasswordPOST(
+        new Request("https://portal.test/api/auth/reset-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-forwarded-for": "203.0.113.77" },
+          body: JSON.stringify({ token: "wrong", password: "a-new-strong-password" }),
+        })
+      );
+      statuses.push(response.status);
+    }
+    expect(statuses).toEqual([...Array(8).fill(400), 429]);
+    expect(consumeToken).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalled();
   });
 
   it("bumps mobileTokenVersion alongside the password change", async () => {
