@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { signIn } from "next-auth/react";
+import { getSession, signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 
@@ -53,6 +53,14 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
       if (!result || result.error) {
         setError("Invalid email or password");
         setSubmitting(false);
+        return;
+      }
+
+      // With two-step sign-in the password opens nothing yet, except the page
+      // that asks for the code.
+      const session = await getSession();
+      if (session?.mfaPending) {
+        router.push(redirectTo ? `/login/mfa?redirectTo=${encodeURIComponent(redirectTo)}` : "/login/mfa");
         return;
       }
 

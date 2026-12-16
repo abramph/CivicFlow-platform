@@ -23,7 +23,13 @@ export async function POST(request: Request) {
       where: { id: result.userId },
       // Also revokes every outstanding mobile session — a password reset is
       // exactly the scenario where existing tokens should not survive.
-      data: { passwordHash, emailVerified: true, mobileTokenVersion: { increment: 1 } },
+      // And every sign-in still waiting for its code: it began with the old password.
+      data: {
+        passwordHash,
+        emailVerified: true,
+        mobileTokenVersion: { increment: 1 },
+        mfaChallengeTokens: { deleteMany: { type: { in: ["pending", "completion"] } } },
+      },
     });
 
     // Those sessions are gone, so their devices must stop receiving this
