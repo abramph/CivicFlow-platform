@@ -4,7 +4,6 @@ import { cookies } from "next/headers";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { prisma } from "@/lib/prisma";
-import { getAnalytics } from "@/lib/apiClient";
 import type { Permission, Role } from "@/lib/rbac";
 import { getEffectivePermissions } from "@/lib/role-permissions";
 import { setupBannerDismissCookieName } from "@/lib/dashboard-setup";
@@ -139,10 +138,9 @@ function StatCard({
 export default async function DashboardPage() {
   const session = await getServerSession(authOptions);
 
-  const hasLegacySession = Boolean(session?.org_id && session?.api_key);
   const hasSaasSession = Boolean(session?.userId && session?.organizationId);
 
-  if (!hasLegacySession && !hasSaasSession) {
+  if (!hasSaasSession) {
     if (session?.userId) redirect("/onboarding/organization");
     redirect("/login");
   }
@@ -164,34 +162,6 @@ export default async function DashboardPage() {
     if (landingRoute !== "/dashboard") redirect(landingRoute);
   }
 
-  // ── Legacy API path ────────────────────────────────────────────────────────
-  if (hasLegacySession) {
-    const analytics = await getAnalytics({
-      org_id: String(session?.org_id || ""),
-      api_key: String(session?.api_key || ""),
-      api_base: String(session?.api_base || process.env.NEXT_PUBLIC_API_BASE || "https://api.civicflowapp.com/api"),
-    });
-    return (
-      <div className="space-y-6">
-        <div>
-          <h2 className="text-2xl font-bold">Dashboard</h2>
-          <p className="mt-1 text-sm text-slate-600">Organization analytics snapshot</p>
-        </div>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">Total Revenue</p>
-            <p className="mt-2 text-3xl font-semibold">{toCurrencyDecimal(analytics.total_amount)}</p>
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">Total Payments</p>
-            <p className="mt-2 text-3xl font-semibold">{analytics.total_payments}</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // ── SaaS path ──────────────────────────────────────────────────────────────
   const orgId = String(session?.organizationId || "");
   const role = (session?.role ?? "READ_ONLY") as Role;
   const permissions = await getEffectivePermissions(orgId, role);

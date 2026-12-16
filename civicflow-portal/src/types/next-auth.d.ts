@@ -5,11 +5,6 @@ import type { OrgRole, OrganizationVertical, PlatformRole } from "@prisma/client
 declare module "next-auth" {
   interface User {
     id: string;
-    // Legacy portal API-key auth (preserved)
-    org_id?: string;
-    api_key?: string;
-    api_base?: string;
-    // SaaS auth
     email?: string;
     displayName?: string | null;
     organizationId?: string | null;
@@ -21,11 +16,6 @@ declare module "next-auth" {
   }
 
   interface Session {
-    // Legacy portal API-key auth (preserved)
-    org_id: string;
-    api_key: string;
-    api_base: string;
-    // SaaS auth
     userId?: string;
     organizationId?: string | null;
     orgName?: string | null;
@@ -103,11 +93,6 @@ declare module "next-auth" {
 
 declare module "next-auth/jwt" {
   interface JWT {
-    // Legacy
-    org_id?: string;
-    api_key?: string;
-    api_base?: string;
-    // SaaS
     userId?: string;
     organizationId?: string | null;
     orgName?: string | null;

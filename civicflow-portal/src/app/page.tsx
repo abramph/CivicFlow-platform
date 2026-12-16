@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/authOptions";
 
 export default async function Home() {
   const session = await getServerSession(authOptions);
-  if (session?.api_key || session?.userId) {
+  if (session?.userId) {
     redirect("/dashboard");
   }
   redirect("/login");

@@ -54,7 +54,7 @@ const sessionCallback = authOptions.callbacks!.session! as unknown as (args: {
 }) => Promise<Session>;
 
 function emptySession(): Session {
-  return { org_id: "", api_key: "", api_base: "" } as Session;
+  return {} as Session;
 }
 
 describe("authOptions session callback — platform access is independent of active organization", () => {
@@ -159,10 +159,9 @@ describe("authOptions session callback — platform access is independent of act
     expect(keys).not.toContain("revokedById");
   });
 
-  it("sets hasPlatformAccess: false and platformRoles: [] on the legacy/no-userId session branch", async () => {
+  it("sets hasPlatformAccess: false and platformRoles: [] for a session without a user", async () => {
     const result = await sessionCallback({
       session: emptySession(),
-      // No token.userId — the legacy org-api-key branch.
       token: { org_id: "legacy-org", api_key: "key" } as never,
       user: undefined as never,
       trigger: undefined,
@@ -171,5 +170,10 @@ describe("authOptions session callback — platform access is independent of act
     expect(result.hasPlatformAccess).toBe(false);
     expect(result.platformRoles).toEqual([]);
     expect(getPlatformAccessForUser).not.toHaveBeenCalled();
+  });
+
+  it("offers the two expected sign-in steps", () => {
+    const ids = authOptions.providers.map((p) => (p as unknown as { options: { id: string } }).options.id);
+    expect(ids.sort()).toEqual(["mfa-complete", "saas-credentials"]);
   });
 });

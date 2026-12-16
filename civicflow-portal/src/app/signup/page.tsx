@@ -5,7 +5,7 @@ import { SignupForm } from "@/components/SignupForm";
 
 export default async function SignupPage() {
   const session = await getServerSession(authOptions);
-  if (session?.userId || session?.api_key) {
+  if (session?.userId) {
     redirect("/dashboard");
   }
 

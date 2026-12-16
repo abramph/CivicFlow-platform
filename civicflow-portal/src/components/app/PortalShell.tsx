@@ -101,9 +101,8 @@ export function PortalShell({ children }: { children: ReactNode }) {
   }
 
   const hasSaasSession = Boolean(session?.userId);
-  const hasLegacySession = Boolean(session?.api_key && session?.org_id && !session?.userId);
 
-  if (!hasSaasSession && !hasLegacySession) {
+  if (!hasSaasSession) {
     return <>{children}</>;
   }
 
@@ -114,17 +113,11 @@ export function PortalShell({ children }: { children: ReactNode }) {
     return <>{children}</>;
   }
 
-  const legacyNav = [
-    { href: "/dashboard", label: "Dashboard" },
-    { href: "/payments", label: "Payments" },
-    { href: "/settings", label: "Settings" },
-  ];
-
   // Global platform access (PlatformAccess), independent of the active
   // organization's role — deliberately NOT session?.role, so switching
   // organizations never hides or reveals this link.
   const canSeePlatformAdmin =
-    hasSaasSession && Boolean(session?.hasPlatformAccess);
+    Boolean(session?.hasPlatformAccess);
   const can = (permission: string) => (session?.permissions ?? []).includes(permission);
   const roleAtLeast = (minRole: Role) => (session?.role ? roleRank(session.role) >= roleRank(minRole) : false);
 
@@ -132,18 +125,15 @@ export function PortalShell({ children }: { children: ReactNode }) {
   // — a PTA organization sees only PTA-flavored items, never the Community
   // list with a PTA section bolted on (see getNavigationProfile).
   const verticalNavItems = getNavigationProfile(session?.primaryVertical ?? "COMMUNITY", session?.enabledLabFeatures ?? []);
-  const navItems = hasSaasSession ? verticalNavItems : legacyNav;
 
-  const visibleNavItems = hasSaasSession
-    ? verticalNavItems.filter((item) => {
+  const visibleNavItems = verticalNavItems.filter((item) => {
         if (item.permission && !can(item.permission)) return false;
         if (item.minRole && !roleAtLeast(item.minRole)) return false;
         return true;
-      })
-    : navItems;
+      });
 
   const orgLabel =
-    session?.orgName || session?.org_id || "(setup required)";
+    session?.orgName || "(setup required)";
   const activeVertical = session?.primaryVertical ?? "COMMUNITY";
   const landingPage = getLandingRoute(activeVertical);
   const verticalTerminology = getVerticalTerminology(activeVertical);

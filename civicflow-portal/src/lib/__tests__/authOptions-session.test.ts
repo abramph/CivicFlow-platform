@@ -59,11 +59,7 @@ const sessionCallback = authOptions.callbacks!.session! as unknown as (args: {
 }) => Promise<Session>;
 
 function emptySession(): Session {
-  return {
-    org_id: "",
-    api_key: "",
-    api_base: "",
-  } as Session;
+  return {} as Session;
 }
 
 describe("authOptions session callback — multi-org resolution", () => {
