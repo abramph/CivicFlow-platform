@@ -8,8 +8,10 @@ import {
   verifyAttachmentEntity,
   verifyAttachmentOwnership,
 } from "@/lib/attachments";
-import { requirePermission, withForbiddenHandler } from "@/lib/auth-guards";
+import { withApiErrorHandling } from "@/lib/api-route";
+import { requireOrganization, requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
+import { withUpload } from "@/lib/uploads/read-upload";
 import { buildSafeObjectKey, uploadBufferToSpaces } from "@/lib/storage";
 
 function textValue(value: FormDataEntryValue | null) {
@@ -17,7 +19,7 @@ function textValue(value: FormDataEntryValue | null) {
 }
 
 export async function GET(request: Request) {
-  return withForbiddenHandler(async () => {
+  return withApiErrorHandling(async () => {
     const { searchParams } = new URL(request.url);
     const entityType = searchParams.get("entityType");
     const entityId = searchParams.get("entityId") ?? "";
@@ -49,86 +51,89 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  return withForbiddenHandler(async () => {
-    const formData = await request.formData();
-    const entityType = textValue(formData.get("entityType"));
-    const entityId = textValue(formData.get("entityId"));
-    const purpose = textValue(formData.get("purpose")) || null;
-    const title = textValue(formData.get("title")) || null;
-    const description = textValue(formData.get("description")) || null;
-    const file = formData.get("file");
+  return withApiErrorHandling(async () => {
+    // Which permission is needed depends on the form, but nobody signed out gets it read.
+    const { organizationId: caller } = await requireOrganization("throw");
+    return withUpload(request, { maxFileBytes: maxAttachmentBytes, caller }, async (formData) => {
+      const entityType = textValue(formData.get("entityType"));
+      const entityId = textValue(formData.get("entityId"));
+      const purpose = textValue(formData.get("purpose")) || null;
+      const title = textValue(formData.get("title")) || null;
+      const description = textValue(formData.get("description")) || null;
+      const file = formData.get("file");
 
-    if (!isAttachmentEntityType(entityType)) {
-      return Response.json({ ok: false, error: "Invalid attachment entity type." }, { status: 400 });
-    }
-    if (!(file instanceof File)) {
-      return Response.json({ ok: false, error: "Choose a file to upload." }, { status: 400 });
-    }
-    if (file.size <= 0) {
-      return Response.json({ ok: false, error: "The selected file is empty." }, { status: 400 });
-    }
-    if (file.size > maxAttachmentBytes) {
-      return Response.json({ ok: false, error: "Attachment exceeds the 15 MB upload limit." }, { status: 413 });
-    }
-    if (!isAllowedAttachmentContentType(entityType, file.type || "application/octet-stream")) {
-      return Response.json({ ok: false, error: "That file type isn't accepted here. Upload a PDF, JPEG, PNG, or HEIC/HEIF file." }, { status: 415 });
-    }
+      if (!isAttachmentEntityType(entityType)) {
+        return Response.json({ ok: false, error: "Invalid attachment entity type." }, { status: 400 });
+      }
+      if (!(file instanceof File)) {
+        return Response.json({ ok: false, error: "Choose a file to upload." }, { status: 400 });
+      }
+      if (file.size <= 0) {
+        return Response.json({ ok: false, error: "The selected file is empty." }, { status: 400 });
+      }
+      if (file.size > maxAttachmentBytes) {
+        return Response.json({ ok: false, error: "Attachment exceeds the 15 MB upload limit." }, { status: 413 });
+      }
+      if (!isAllowedAttachmentContentType(entityType, file.type || "application/octet-stream")) {
+        return Response.json({ ok: false, error: "That file type isn't accepted here. Upload a PDF, JPEG, PNG, or HEIC/HEIF file." }, { status: 415 });
+      }
 
-    const { session, organizationId, can } = await requirePermission(attachmentPermission(entityType, "write"), "throw");
-    if (!(await verifyAttachmentEntity(organizationId, entityType, entityId))) {
-      return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
-    }
-    if (!(await verifyAttachmentOwnership(organizationId, entityType, entityId, { userId: session.userId, canManage: can("reimbursements:manage") }))) {
-      return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
-    }
+      const { session, organizationId, can } = await requirePermission(attachmentPermission(entityType, "write"), "throw");
+      if (!(await verifyAttachmentEntity(organizationId, entityType, entityId))) {
+        return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
+      }
+      if (!(await verifyAttachmentOwnership(organizationId, entityType, entityId, { userId: session.userId, canManage: can("reimbursements:manage") }))) {
+        return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
+      }
 
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const objectKey = buildSafeObjectKey(attachmentPrefix(organizationId, entityType, entityId), file.name);
-    await uploadBufferToSpaces({
-      key: objectKey,
-      buffer,
-      contentType: file.type || "application/octet-stream",
-      metadata: {
-        organizationId,
-        entityType,
-        entityId,
-        uploadedByUserId: session.userId,
-      },
-    });
-
-    const row = await prisma.attachment.create({
-      data: {
-        organizationId,
-        entityType,
-        entityId,
-        purpose,
-        fileName: file.name,
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const objectKey = buildSafeObjectKey(attachmentPrefix(organizationId, entityType, entityId), file.name);
+      await uploadBufferToSpaces({
+        key: objectKey,
+        buffer,
         contentType: file.type || "application/octet-stream",
-        byteSize: file.size,
-        objectKey,
-        title,
-        description,
-        uploadedByUserId: session.userId,
-      },
-    });
-
-    if (entityType === "ORGANIZATION" && purpose === "LOGO") {
-      await prisma.organization.update({
-        where: { id: organizationId },
-        data: { logoUrl: `/api/attachments/${row.id}/download` },
+        metadata: {
+          organizationId,
+          entityType,
+          entityId,
+          uploadedByUserId: session.userId,
+        },
       });
-    }
 
-    await createAuditEvent({
-      organizationId,
-      actorUserId: session.userId,
-      actorEmail: session.userEmail,
-      action: "attachment.create",
-      entityType: "attachment",
-      entityId: row.id,
-      metadata: { attachmentEntityType: entityType, attachmentEntityId: entityId, fileName: row.fileName, byteSize: row.byteSize, purpose },
+      const row = await prisma.attachment.create({
+        data: {
+          organizationId,
+          entityType,
+          entityId,
+          purpose,
+          fileName: file.name,
+          contentType: file.type || "application/octet-stream",
+          byteSize: file.size,
+          objectKey,
+          title,
+          description,
+          uploadedByUserId: session.userId,
+        },
+      });
+
+      if (entityType === "ORGANIZATION" && purpose === "LOGO") {
+        await prisma.organization.update({
+          where: { id: organizationId },
+          data: { logoUrl: `/api/attachments/${row.id}/download` },
+        });
+      }
+
+      await createAuditEvent({
+        organizationId,
+        actorUserId: session.userId,
+        actorEmail: session.userEmail,
+        action: "attachment.create",
+        entityType: "attachment",
+        entityId: row.id,
+        metadata: { attachmentEntityType: entityType, attachmentEntityId: entityId, fileName: row.fileName, byteSize: row.byteSize, purpose },
+      });
+
+      return Response.json({ ok: true, data: row }, { status: 201 });
     });
-
-    return Response.json({ ok: true, data: row }, { status: 201 });
   });
 }

@@ -1,5 +1,7 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { maxAttachmentBytes } from "@/lib/attachments";
+import { withUpload } from "@/lib/uploads/read-upload";
 import {
   GOVERNANCE_DOC_TYPES,
   GovernanceDocumentError,
@@ -33,39 +35,40 @@ function dateValue(value: FormDataEntryValue | null): Date | null {
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const { session, organizationId } = await requirePermission("governance:write", "throw");
-    const formData = await request.formData();
+    return withUpload(request, { maxFileBytes: maxAttachmentBytes, caller: organizationId }, async (formData) => {
 
-    const title = textValue(formData.get("title"));
-    if (!title) throw new GovernanceDocumentError("Document title is required.");
-    const docTypeRaw = textValue(formData.get("docType")) ?? "OTHER";
-    if (!GOVERNANCE_DOC_TYPES.includes(docTypeRaw as GovernanceDocumentType)) {
-      throw new GovernanceDocumentError("Unknown document type.");
-    }
+      const title = textValue(formData.get("title"));
+      if (!title) throw new GovernanceDocumentError("Document title is required.");
+      const docTypeRaw = textValue(formData.get("docType")) ?? "OTHER";
+      if (!GOVERNANCE_DOC_TYPES.includes(docTypeRaw as GovernanceDocumentType)) {
+        throw new GovernanceDocumentError("Unknown document type.");
+      }
 
-    const fileEntry = formData.get("file");
-    let file: { fileName: string; contentType: string; buffer: Buffer } | null = null;
-    if (fileEntry instanceof File && fileEntry.size > 0) {
-      file = {
-        fileName: fileEntry.name,
-        contentType: fileEntry.type || "application/octet-stream",
-        buffer: Buffer.from(await fileEntry.arrayBuffer()),
-      };
-    }
+      const fileEntry = formData.get("file");
+      let file: { fileName: string; contentType: string; buffer: Buffer } | null = null;
+      if (fileEntry instanceof File && fileEntry.size > 0) {
+        file = {
+          fileName: fileEntry.name,
+          contentType: fileEntry.type || "application/octet-stream",
+          buffer: Buffer.from(await fileEntry.arrayBuffer()),
+        };
+      }
 
-    const document = await createGovernanceDocument({
-      organizationId,
-      title,
-      docType: docTypeRaw as GovernanceDocumentType,
-      rootDocumentId: textValue(formData.get("rootDocumentId")),
-      effectiveDate: dateValue(formData.get("effectiveDate")),
-      approvedDate: dateValue(formData.get("approvedDate")),
-      reviewDate: dateValue(formData.get("reviewDate")),
-      notes: textValue(formData.get("notes")),
-      file,
-      makeCurrent: textValue(formData.get("makeCurrent")) === "true",
-      actorUserId: session.userId,
-      actorEmail: session.userEmail,
+      const document = await createGovernanceDocument({
+        organizationId,
+        title,
+        docType: docTypeRaw as GovernanceDocumentType,
+        rootDocumentId: textValue(formData.get("rootDocumentId")),
+        effectiveDate: dateValue(formData.get("effectiveDate")),
+        approvedDate: dateValue(formData.get("approvedDate")),
+        reviewDate: dateValue(formData.get("reviewDate")),
+        notes: textValue(formData.get("notes")),
+        file,
+        makeCurrent: textValue(formData.get("makeCurrent")) === "true",
+        actorUserId: session.userId,
+        actorEmail: session.userEmail,
+      });
+      return Response.json({ ok: true, data: document }, { status: 201 });
     });
-    return Response.json({ ok: true, data: document }, { status: 201 });
   });
 }

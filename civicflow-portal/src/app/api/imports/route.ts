@@ -9,6 +9,7 @@ import { buildImportSourceObjectKey, computeImportRetentionDate, uploadImportSou
 import { analyzeBatch } from "@/lib/imports/engine";
 import { ImportError } from "@/lib/imports/errors";
 import { IMPORT_KINDS, authorizeImportKind } from "@/lib/imports/authorization";
+import { withUpload } from "@/lib/uploads/read-upload";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 
@@ -71,143 +72,123 @@ export async function POST(request: Request) {
 
     const { organizationId, session, can } = await requirePermission("imports:create", "throw");
 
-    // Auth-ordering follow-up -- content type checked before parsing,
-    // and a malformed multipart body now surfaces as a clean 400 instead
-    // of falling through to the generic unhandled-error path (safe
-    // either way, but that path answers 500 for what is really a client
-    // error). This route's auth/rate-limit/content-length ordering was
-    // already correct (all run above, before this point) -- only these
-    // two checks were missing.
-    const contentType = request.headers.get("content-type") ?? "";
-    if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
-      return Response.json({ ok: false, error: "Unsupported content type. Expected a multipart/form-data file upload.", code: "IMPORT_VALIDATION_ERROR" }, { status: 415 });
-    }
+    return withUpload(request, { maxFileBytes: MAX_BYTES, caller: organizationId }, async (form) => {
+      const file = form.get("file") as File | null;
+      const mappingRaw = String(form.get("mapping") ?? "{}");
+      const forceNewAnalysis = form.get("forceNewAnalysis") === "1";
+      const preview = form.get("preview") === "1";
+      const kindRaw = String(form.get("kind") ?? "COMMUNITY_MEMBERS");
+      if (!IMPORT_KINDS.includes(kindRaw as ImportKind)) {
+        throw new ImportError("IMPORT_VALIDATION_ERROR", "Unrecognized import kind.");
+      }
+      const importKind = kindRaw as ImportKind;
 
-    let form: FormData;
-    try {
-      form = await request.formData();
-    } catch {
-      return Response.json({ ok: false, error: "Could not read the uploaded file. Please try again.", code: "IMPORT_VALIDATION_ERROR" }, { status: 400 });
-    }
+      await authorizeImportKind(importKind, organizationId, can);
 
-    const file = form.get("file") as File | null;
-    const mappingRaw = String(form.get("mapping") ?? "{}");
-    const forceNewAnalysis = form.get("forceNewAnalysis") === "1";
-    const preview = form.get("preview") === "1";
-    const kindRaw = String(form.get("kind") ?? "COMMUNITY_MEMBERS");
-    if (!IMPORT_KINDS.includes(kindRaw as ImportKind)) {
-      throw new ImportError("IMPORT_VALIDATION_ERROR", "Unrecognized import kind.");
-    }
-    const importKind = kindRaw as ImportKind;
+      if (!file) {
+        throw new ImportError("IMPORT_VALIDATION_ERROR", "No file uploaded.");
+      }
 
-    await authorizeImportKind(importKind, organizationId, can);
+      // Auth-ordering follow-up (.xls message unification) -- unlike preview
+      // mode below, the non-preview path used to have no synchronous format
+      // check at all: a .xls upload would reach prisma.importBatch.create()
+      // and uploadImportSourceFile() and only fail later, asynchronously,
+      // inside analyzeBatch() (whose result this route doesn't even wait for
+      // -- see the .catch(() => null) a few lines down). That meant a
+      // rejected .xls request still left a real ImportBatch + stored file
+      // behind. This is a cheap, extension-only check (no parse, no worker)
+      // so the happy path's parse cost is unchanged; it intentionally does
+      // NOT replace analyzeBatch()'s deeper magic-byte/spoofed-extension
+      // detection, which still runs (and still safely fails the batch
+      // asynchronously) for every other malformed-content case.
+      const claimedExt = file.name.toLowerCase().split(".").pop() ?? "";
+      if (claimedExt === "xls") {
+        return Response.json({ ok: false, error: LEGACY_XLS_MESSAGE, code: "IMPORT_VALIDATION_ERROR" }, { status: 400 });
+      }
 
-    if (!file) {
-      throw new ImportError("IMPORT_VALIDATION_ERROR", "No file uploaded.");
-    }
-    if (file.size > MAX_BYTES) {
-      return Response.json({ ok: false, error: "File too large (max 50 MB)", code: "IMPORT_VALIDATION_ERROR" }, { status: 413 });
-    }
+      // Security Patch A -- lets the upload form get headers/a preview for
+      // its column-mapping step through the same hardened server-side
+      // parser used for the real import, instead of parsing the file with a
+      // library in the user's browser at all (mirrors the existing preview
+      // convention on /api/import). Nothing is stored or persisted for a
+      // preview request.
+      if (preview) {
+        const previewExt = file.name.toLowerCase().split(".").pop() ?? "";
+        try {
+          const previewBuffer = Buffer.from(await file.arrayBuffer());
+          const { rows } = await parseUploadedSpreadsheet(previewBuffer, previewExt, organizationId);
+          return Response.json({ ok: true, data: { headers: Object.keys(rows[0]), preview: rows.slice(0, 5), totalRows: rows.length } });
+        } catch (error) {
+          if (error instanceof ParseAdmissionDeniedError) {
+            return Response.json(
+              { ok: false, error: error.message, retryAfterSeconds: error.retryAfterSeconds },
+              { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } }
+            );
+          }
+          if (error instanceof SpreadsheetValidationError) {
+            throw new ImportError("IMPORT_VALIDATION_ERROR", error.message);
+          }
+          throw error;
+        }
+      }
 
-    // Auth-ordering follow-up (.xls message unification) -- unlike preview
-    // mode below, the non-preview path used to have no synchronous format
-    // check at all: a .xls upload would reach prisma.importBatch.create()
-    // and uploadImportSourceFile() and only fail later, asynchronously,
-    // inside analyzeBatch() (whose result this route doesn't even wait for
-    // -- see the .catch(() => null) a few lines down). That meant a
-    // rejected .xls request still left a real ImportBatch + stored file
-    // behind. This is a cheap, extension-only check (no parse, no worker)
-    // so the happy path's parse cost is unchanged; it intentionally does
-    // NOT replace analyzeBatch()'s deeper magic-byte/spoofed-extension
-    // detection, which still runs (and still safely fails the batch
-    // asynchronously) for every other malformed-content case.
-    const claimedExt = file.name.toLowerCase().split(".").pop() ?? "";
-    if (claimedExt === "xls") {
-      return Response.json({ ok: false, error: LEGACY_XLS_MESSAGE, code: "IMPORT_VALIDATION_ERROR" }, { status: 400 });
-    }
-
-    // Security Patch A -- lets the upload form get headers/a preview for
-    // its column-mapping step through the same hardened server-side
-    // parser used for the real import, instead of parsing the file with a
-    // library in the user's browser at all (mirrors the existing preview
-    // convention on /api/import). Nothing is stored or persisted for a
-    // preview request.
-    if (preview) {
-      const previewExt = file.name.toLowerCase().split(".").pop() ?? "";
+      let columnMapping: Record<string, string>;
       try {
-        const previewBuffer = Buffer.from(await file.arrayBuffer());
-        const { rows } = await parseUploadedSpreadsheet(previewBuffer, previewExt, organizationId);
-        return Response.json({ ok: true, data: { headers: Object.keys(rows[0]), preview: rows.slice(0, 5), totalRows: rows.length } });
-      } catch (error) {
-        if (error instanceof ParseAdmissionDeniedError) {
-          return Response.json(
-            { ok: false, error: error.message, retryAfterSeconds: error.retryAfterSeconds },
-            { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } }
-          );
-        }
-        if (error instanceof SpreadsheetValidationError) {
-          throw new ImportError("IMPORT_VALIDATION_ERROR", error.message);
-        }
-        throw error;
+        columnMapping = JSON.parse(mappingRaw);
+      } catch {
+        throw new ImportError("IMPORT_INVALID_MAPPING", "Column mapping must be valid JSON.");
       }
-    }
+      validateMapping(importKind, new Set(Object.values(columnMapping)));
 
-    let columnMapping: Record<string, string>;
-    try {
-      columnMapping = JSON.parse(mappingRaw);
-    } catch {
-      throw new ImportError("IMPORT_INVALID_MAPPING", "Column mapping must be valid JSON.");
-    }
-    validateMapping(importKind, new Set(Object.values(columnMapping)));
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const fileHash = hashFileBuffer(buffer);
 
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const fileHash = hashFileBuffer(buffer);
-
-    if (!forceNewAnalysis) {
-      const existing = await findExistingBatchByHash(organizationId, importKind, fileHash);
-      if (existing) {
-        return Response.json({ ok: true, data: { matchedExistingBatch: existing } }, { status: 200 });
+      if (!forceNewAnalysis) {
+        const existing = await findExistingBatchByHash(organizationId, importKind, fileHash);
+        if (existing) {
+          return Response.json({ ok: true, data: { matchedExistingBatch: existing } }, { status: 200 });
+        }
       }
-    }
 
-    const batch = await prisma.importBatch.create({
-      data: {
+      const batch = await prisma.importBatch.create({
+        data: {
+          organizationId,
+          importKind,
+          fileName: file.name,
+          fileHash,
+          fileSizeBytes: buffer.byteLength,
+          columnMapping,
+          uploadedByUserId: session.userId,
+        },
+      });
+
+      const objectKey = buildImportSourceObjectKey(organizationId, batch.id, file.type || "text/csv");
+      await uploadImportSourceFile({ key: objectKey, buffer, contentType: file.type || "text/csv" });
+      const retentionExpiresAt = computeImportRetentionDate(batch.uploadedAt);
+
+      const updated = await prisma.importBatch.update({
+        where: { id: batch.id },
+        data: { storageObjectKey: objectKey, retentionExpiresAt },
+      });
+
+      await createAuditEvent({
         organizationId,
-        importKind,
-        fileName: file.name,
-        fileHash,
-        fileSizeBytes: buffer.byteLength,
-        columnMapping,
-        uploadedByUserId: session.userId,
-      },
+        actorUserId: session.userId,
+        actorEmail: session.userEmail,
+        action: "import_batch.create",
+        entityType: "import_batch",
+        entityId: batch.id,
+        metadata: { importKind, fileName: file.name, fileSizeBytes: buffer.byteLength },
+      });
+
+      // Immediate first analysis pass so the administrator isn't staring at
+      // "Uploaded" for up to a minute waiting on the next cron tick — the
+      // cron worker (src/app/api/cron/imports/route.ts) remains the mechanism
+      // that resumes/retries this if it was interrupted (crash, timeout).
+      await analyzeBatch(updated.id, organizationId).catch(() => null);
+
+      return Response.json({ ok: true, data: { batchId: updated.id } }, { status: 201 });
     });
-
-    const objectKey = buildImportSourceObjectKey(organizationId, batch.id, file.type || "text/csv");
-    await uploadImportSourceFile({ key: objectKey, buffer, contentType: file.type || "text/csv" });
-    const retentionExpiresAt = computeImportRetentionDate(batch.uploadedAt);
-
-    const updated = await prisma.importBatch.update({
-      where: { id: batch.id },
-      data: { storageObjectKey: objectKey, retentionExpiresAt },
-    });
-
-    await createAuditEvent({
-      organizationId,
-      actorUserId: session.userId,
-      actorEmail: session.userEmail,
-      action: "import_batch.create",
-      entityType: "import_batch",
-      entityId: batch.id,
-      metadata: { importKind, fileName: file.name, fileSizeBytes: buffer.byteLength },
-    });
-
-    // Immediate first analysis pass so the administrator isn't staring at
-    // "Uploaded" for up to a minute waiting on the next cron tick — the
-    // cron worker (src/app/api/cron/imports/route.ts) remains the mechanism
-    // that resumes/retries this if it was interrupted (crash, timeout).
-    await analyzeBatch(updated.id, organizationId).catch(() => null);
-
-    return Response.json({ ok: true, data: { batchId: updated.id } }, { status: 201 });
   });
 }
 
