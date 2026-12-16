@@ -9,11 +9,7 @@ import { PERMISSIONS } from "@/lib/rbac";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
-import Database from "better-sqlite3";
-import { writeFileSync, unlinkSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
-import { randomBytes } from "crypto";
+import { listDatabaseTables, readDatabaseTable } from "@/lib/imports/desktop-database";
 
 export const runtime = "nodejs";
 
@@ -32,51 +28,11 @@ async function parseSpreadsheet(buffer: Buffer, extension: string, organizationI
   return rows;
 }
 
-function parseSqliteDb(buffer: Buffer, table: string): Record<string, string>[] {
-  const tmp = join(tmpdir(), `civicflow-import-${randomBytes(8).toString("hex")}.db`);
-  try {
-    writeFileSync(tmp, buffer);
-    const db = new Database(tmp, { readonly: true });
-    // SQLite doesn't support parameter binding for identifiers (table names),
-    // so the table must be validated against the file's own actual table
-    // list before being string-interpolated into the query.
-    const actualTables = db
-      .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
-      .all() as { name: string }[];
-    if (!actualTables.some((t) => t.name === table)) {
-      db.close();
-      throw new Error("table_not_found");
-    }
-    const rows = db.prepare(`SELECT * FROM "${table}" LIMIT 5000`).all() as Record<string, unknown>[];
-    db.close();
-    return rows.map((r) =>
-      Object.fromEntries(Object.entries(r).map(([k, v]) => [k, String(v ?? "")]))
-    );
-  } finally {
-    try { unlinkSync(tmp); } catch {}
-  }
-}
-
-function getDbTables(buffer: Buffer): string[] {
-  const tmp = join(tmpdir(), `civicflow-import-${randomBytes(8).toString("hex")}.db`);
-  try {
-    writeFileSync(tmp, buffer);
-    const db = new Database(tmp, { readonly: true });
-    const tables = db
-      .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
-      .all() as { name: string }[];
-    db.close();
-    return tables.map((t) => t.name);
-  } finally {
-    try { unlinkSync(tmp); } catch {}
-  }
-}
-
 async function parseFile(buffer: Buffer, filename: string, organizationId: string, table?: string): Promise<Record<string, string>[]> {
   const ext = filename.toLowerCase().split(".").pop() ?? "";
   if (ext === "db" || ext === "sqlite") {
     if (!table) throw new Error("table_required");
-    return parseSqliteDb(buffer, table);
+    return readDatabaseTable(organizationId, buffer, table);
   }
   // Security Patch A -- previously any extension other than .db/.sqlite
   // fell through to the spreadsheet parser unconditionally (a file named
@@ -287,14 +243,12 @@ export async function POST(request: Request) {
     const ext = file.name.toLowerCase().split(".").pop();
     const isSqlite = ext === "db" || ext === "sqlite";
 
-    // SQLite: list available tables before requiring a type selection
-    if (isSqlite && listTables) {
-      const tables = getDbTables(buffer);
-      return Response.json({ ok: true, tables });
-    }
-
     let rows: Record<string, string>[];
     try {
+      // SQLite: list available tables before requiring a type selection
+      if (isSqlite && listTables) {
+        return Response.json({ ok: true, tables: await listDatabaseTables(organizationId, buffer) });
+      }
       rows = await parseFile(buffer, file.name, organizationId, table);
     } catch (err) {
       if (err instanceof ParseAdmissionDeniedError) {
@@ -308,9 +262,6 @@ export async function POST(request: Request) {
       }
       if (String(err).includes("table_required")) {
         return Response.json({ error: "Please select a table from the SQLite file." }, { status: 400 });
-      }
-      if (String(err).includes("table_not_found")) {
-        return Response.json({ error: "That table doesn't exist in the uploaded file." }, { status: 400 });
       }
       throw err;
     }

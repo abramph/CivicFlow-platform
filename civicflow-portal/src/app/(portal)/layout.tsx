@@ -32,16 +32,15 @@ async function TrialBanner({ organizationId }: { organizationId: string }) {
 
 export default async function PortalLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession(authOptions);
-  const hasLegacySession = Boolean(session?.org_id && session?.api_key);
   const hasSaasSession = Boolean(session?.userId);
 
-  if (!hasLegacySession && !hasSaasSession) {
+  if (!hasSaasSession) {
     redirect("/login");
   }
 
   const organizationId = session?.organizationId ?? null;
 
-  // LAUNCH-BLOCKER subscription gate: dashboard/analytics/payments (this
+  // LAUNCH-BLOCKER subscription gate: dashboard/settings (this
   // route group) read the session directly rather than calling
   // requireOrganization()/requirePermission(), so they don't get the gate
   // that auth-guards.ts applies everywhere else — this is their only

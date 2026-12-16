@@ -4,95 +4,12 @@ import { ValidationError } from "@/lib/validation";
 import { runMigrationImport, type DesktopExport } from "@/lib/migration-import";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
-import Database from "better-sqlite3";
-import { writeFileSync, unlinkSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
-import { randomBytes } from "crypto";
+import { readDesktopDatabase } from "@/lib/imports/desktop-database";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 100 * 1024 * 1024; // 100 MB
-
-// ── SQLite .db → DesktopExport ────────────────────────────────────────────────
-
-function readTable<T>(db: Database.Database, table: string, query: string): T[] {
-  try {
-    return db.prepare(query).all() as T[];
-  } catch {
-    return [];
-  }
-}
-
-function buildExportFromSqlite(buffer: Buffer): DesktopExport {
-  const tmp = join(tmpdir(), `cf-migration-${randomBytes(8).toString("hex")}.db`);
-  try {
-    writeFileSync(tmp, buffer);
-    const db = new Database(tmp, { readonly: true });
-
-    const members = readTable<NonNullable<DesktopExport["members"]>[number]>(
-      db, "members",
-      "SELECT id, first_name, last_name, email, phone, address, status, join_date, city, state, zip, dob, category_id FROM members"
-    );
-    const categories = readTable<NonNullable<DesktopExport["categories"]>[number]>(
-      db, "categories",
-      "SELECT id, name, monthly_dues_cents FROM categories"
-    );
-    const events = readTable<NonNullable<DesktopExport["events"]>[number]>(
-      db, "events",
-      "SELECT id, name, date, location, notes FROM events"
-    );
-    const campaigns = readTable<NonNullable<DesktopExport["campaigns"]>[number]>(
-      db, "campaigns",
-      "SELECT id, name, start_date, end_date, goal_amount_cents, notes FROM campaigns"
-    );
-    const meetings = readTable<NonNullable<DesktopExport["meetings"]>[number]>(
-      db, "meetings",
-      "SELECT id, title, meeting_date FROM meetings"
-    );
-    const attendance = readTable<NonNullable<DesktopExport["attendance"]>[number]>(
-      db, "attendance",
-      "SELECT member_id, meeting_id, attended FROM attendance"
-    );
-    const transactions = readTable<NonNullable<DesktopExport["transactions"]>[number]>(
-      db, "transactions",
-      "SELECT id, type, amount_cents, occurred_on, member_id, campaign_id, event_id, note, contributor_name, is_deleted FROM transactions"
-    );
-    const expenditures = readTable<NonNullable<DesktopExport["expenditures"]>[number]>(
-      db, "expenditures",
-      "SELECT id, date, amount, category, description, payment_method FROM expenditures"
-    );
-
-    const financialTransactions = (() => {
-      try {
-        const ftCols = (db.prepare("PRAGMA table_info(financial_transactions)").all() as { name: string }[]).map(c => c.name);
-        const pick = ["id","member_id","membership_period_id","txn_type","amount","txn_date","reference","notes","campaign_id","event_id"].filter(c => ftCols.includes(c));
-        const statusWhere = ftCols.includes("status") ? "WHERE COALESCE(status,'POSTED')='POSTED'" : "";
-        return db.prepare(`SELECT ${pick.join(",")} FROM financial_transactions ${statusWhere}`).all() as NonNullable<DesktopExport["financialTransactions"]>;
-      } catch { return []; }
-    })();
-
-    db.close();
-
-    return {
-      version: 1,
-      schema: "civicflow-desktop-export",
-      exportedAt: new Date().toISOString(),
-      members,
-      categories,
-      events,
-      campaigns,
-      meetings,
-      attendance,
-      transactions,
-      financialTransactions,
-      expenditures,
-    };
-  } finally {
-    try { unlinkSync(tmp); } catch {}
-  }
-}
 
 // ── CSV / Excel → DesktopExport (members + contributions) ────────────────────
 
@@ -272,9 +189,16 @@ export async function POST(request: Request) {
       }
     } else if (ext === "db" || ext === "sqlite") {
       try {
-        data = buildExportFromSqlite(buffer);
+        data = await readDesktopDatabase(organizationId, buffer);
       } catch (err) {
-        throw new ValidationError(`Could not read SQLite file: ${String(err)}`);
+        if (err instanceof ParseAdmissionDeniedError) {
+          return Response.json(
+            { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
+            { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
+          );
+        }
+        if (err instanceof ValidationError) throw err;
+        throw new ValidationError("This database could not be read.");
       }
     } else if (ext === "csv" || ext === "xlsx") {
       try {

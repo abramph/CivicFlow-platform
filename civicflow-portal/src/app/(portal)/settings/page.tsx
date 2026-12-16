@@ -10,10 +10,9 @@ import { getEffectivePermissions } from "@/lib/role-permissions";
 export default async function SettingsPage() {
   const session = await getServerSession(authOptions);
 
-  const hasLegacySession = Boolean(session?.org_id && session?.api_key && !session?.userId);
   const hasSaasSession = Boolean(session?.userId && session?.organizationId && session?.role);
 
-  if (!hasLegacySession && !hasSaasSession) {
+  if (!hasSaasSession) {
     redirect("/login");
   }
 
@@ -23,35 +22,6 @@ export default async function SettingsPage() {
   // (no OrgMember record at all) — /m/dues has nothing to show them.
   if (hasSaasSession && session?.role === "MEMBER") {
     redirect(session.memberId ? "/m/dues" : "/m/my-household");
-  }
-
-  if (hasLegacySession) {
-    return (
-      <div className="space-y-6">
-        <PageHeader
-          title="Settings"
-          description="Legacy cloud payments connection profile."
-          actions={[{ href: "/dashboard", label: "Back to Dashboard" }]}
-        />
-
-        <SectionCard title="Connection Profile" description="Legacy API-key session details preserved for the cloud payments workflow.">
-          <dl className="space-y-4 text-sm">
-            <div>
-              <dt className="font-medium text-slate-700">Organization ID</dt>
-              <dd className="mt-1 rounded-md bg-slate-50 px-3 py-2 font-mono text-slate-900">{session?.org_id}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-700">API Base URL</dt>
-              <dd className="mt-1 rounded-md bg-slate-50 px-3 py-2 font-mono text-slate-900">{session?.api_base}</dd>
-            </div>
-            <div>
-              <dt className="font-medium text-slate-700">API Key</dt>
-              <dd className="mt-1 rounded-md bg-slate-50 px-3 py-2 font-mono text-slate-900">Configured in session</dd>
-            </div>
-          </dl>
-        </SectionCard>
-      </div>
-    );
   }
 
   const organizationId = String(session?.organizationId ?? "");

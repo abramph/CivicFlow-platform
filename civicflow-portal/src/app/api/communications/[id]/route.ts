@@ -36,7 +36,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const { id } = await params;
     const row = await prisma.communicationLog.findFirst({
       where: { id, organizationId },
-      include: { member: true, campaign: true, event: true, createdBy: true },
+      include: { member: true, campaign: true, event: true, createdBy: { select: { id: true, displayName: true } } },
     });
     if (!row) return Response.json({ ok: false, error: "Communication not found" }, { status: 404 });
     return Response.json({ ok: true, data: row });

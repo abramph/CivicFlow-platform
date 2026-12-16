@@ -9,8 +9,6 @@ import { getPlatformAccessForUser } from "@/lib/platform-access";
 import { resolveImpersonationOverlay } from "@/lib/impersonation";
 import { resolveEffectiveVertical } from "@/lib/organization-experience";
 
-const defaultApiBase = process.env.NEXT_PUBLIC_API_BASE || "https://api.civicflowapp.com/api";
-
 /**
  * Resolves every identity-dependent session field for a given userId.
  * Extracted so the session() callback can call it once for the real user
@@ -179,24 +177,6 @@ export const authOptions: NextAuthOptions = {
         };
       },
     }),
-
-    // ── Legacy: Organization API Key ──
-    CredentialsProvider({
-      id: "org-api-key",
-      name: "Organization API Key",
-      credentials: {
-        org_id:   { label: "Organization ID", type: "text"     },
-        api_key:  { label: "API Key",         type: "password" },
-        api_base: { label: "API Base",        type: "text"     },
-      },
-      async authorize(credentials) {
-        const orgId   = String(credentials?.org_id   || "").trim();
-        const apiKey  = String(credentials?.api_key  || "").trim();
-        const apiBase = String(credentials?.api_base || defaultApiBase).replace(/\/+$/, "");
-        if (!orgId || !apiKey) return null;
-        return { id: orgId, name: orgId, org_id: orgId, api_key: apiKey, api_base: apiBase };
-      },
-    }),
   ],
   callbacks: {
     async jwt({ token, user }) {
@@ -207,9 +187,6 @@ export const authOptions: NextAuthOptions = {
           mfaTokenId?: string;
           organizationId?: string | null;
           role?: string | null;
-          org_id?: string;
-          api_key?: string;
-          api_base?: string;
         };
 
         if (u.mfaPending) {
@@ -237,11 +214,6 @@ export const authOptions: NextAuthOptions = {
           token.organizationId = u.organizationId ?? null;
           token.role           = u.role as typeof token.role ?? null;
         }
-        if (u.org_id) {
-          token.org_id   = String(u.org_id   || "");
-          token.api_key  = String(u.api_key  || "");
-          token.api_base = String(u.api_base || defaultApiBase);
-        }
       }
       return token;
     },
@@ -251,9 +223,6 @@ export const authOptions: NextAuthOptions = {
         session.mfaPending = true;
         session.mfaUserId  = token.mfaUserId;
         session.mfaTokenId = token.mfaTokenId;
-        session.org_id  = "";
-        session.api_key = "";
-        session.api_base = defaultApiBase;
 
         // Lets the MFA page show a countdown and proactively detect expiry,
         // instead of the user only finding out via a failed Verify/Text-me
@@ -296,9 +265,6 @@ export const authOptions: NextAuthOptions = {
           session.permissions = [];
           session.enabledLabFeatures = [];
           session.impersonation = undefined;
-          session.org_id = String(token.org_id || "");
-          session.api_key = String(token.api_key || "");
-          session.api_base = String(token.api_base || defaultApiBase);
           return session;
         }
 
@@ -347,9 +313,6 @@ export const authOptions: NextAuthOptions = {
         session.impersonation = undefined;
       }
 
-      session.org_id   = String(token.org_id  || "");
-      session.api_key  = String(token.api_key || "");
-      session.api_base = String(token.api_base || defaultApiBase);
       return session;
     },
   },

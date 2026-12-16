@@ -19,9 +19,6 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
   if (session?.userId) {
     redirect(redirectTo ?? "/select-organization");
   }
-  if (session?.api_key) {
-    redirect("/dashboard");
-  }
 
   const verified = params.verified === "1";
 
