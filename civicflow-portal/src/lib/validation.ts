@@ -24,7 +24,9 @@ export async function parseJsonBody<T>(
 
   const result = schema.safeParse(payload);
   if (!result.success) {
-    throw new ValidationError("Validation failed", result.error.flatten());
+    // A long list can have an error for each value in it.
+    const first = new z.ZodError(result.error.issues.slice(0, 50));
+    throw new ValidationError("Validation failed", first.flatten());
   }
 
   return result.data;

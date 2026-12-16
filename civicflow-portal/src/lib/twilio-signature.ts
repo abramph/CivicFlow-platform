@@ -37,7 +37,7 @@ export async function verifyTwilioWebhookRequest(
   const signatureHeader = request.headers.get("X-Twilio-Signature");
   if (!authToken || !signatureHeader) return null;
 
-  const rawBody = await readText(request);
+  const rawBody = await readText(request, 64 * 1024);
   const params = new URLSearchParams(rawBody);
   const paramsObject: Record<string, string> = {};
   for (const [key, value] of params.entries()) paramsObject[key] = value;

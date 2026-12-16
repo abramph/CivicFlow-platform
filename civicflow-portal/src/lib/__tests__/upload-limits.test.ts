@@ -7,6 +7,7 @@ import { MAX_JSON_PARTS, readDesktopExportJson } from "@/lib/imports/desktop-exp
 import { readDesktopDatabase } from "@/lib/imports/desktop-database";
 import { checkSqliteSchema, MAX_SCHEMA_ENTRIES } from "@/lib/imports/sqlite-schema-check";
 import { bodyTimesForTests, readJson } from "@/lib/uploads/bounded-body";
+import { parseJsonBody, z } from "@/lib/validation";
 import { heldBytesForTests, withUpload } from "@/lib/uploads/read-upload";
 import { readMapping } from "@/lib/imports/column-mapping";
 import { withMigrationTurn } from "@/lib/imports/migration-turn";
@@ -223,6 +224,27 @@ describe("ordinary requests", () => {
     const endless = stream(times(1000, piece), "application/json");
     await expect(readJson(endless.request)).rejects.toMatchObject({ status: 413 });
     expect(endless.sent()).toBeLessThan(5);
+  });
+
+  it("can't be sent as very many tiny pieces", async () => {
+    const tiny = stream(times(1_000_000, new Uint8Array([32])), "application/json");
+    await expect(readJson(tiny.request)).rejects.toMatchObject({ status: 400 });
+    expect(tiny.sent()).toBeLessThan(4100);
+    const form = stream(times(20_000_000, new Uint8Array([32])));
+    expect((await withUpload(form.request, { maxFileBytes: 20 * MB, caller: "a" }, async () => Response.json({}))).status).toBe(400);
+    // Pieces of an ordinary size, cut anywhere, are put together again.
+    const body = Buffer.from(JSON.stringify({ text: "Zoë, [1] {2} ".repeat(50_000) }));
+    const cut = Array.from({ length: Math.ceil(body.length / 701) }, (_, i) => body.subarray(i * 701, (i + 1) * 701));
+    expect(await readJson(stream(cut, "application/json").request)).toEqual(JSON.parse(body.toString()));
+  });
+
+  it("can't hold very many values, and get a short answer when they are wrong", async () => {
+    const post = (value: unknown) => new Request("https://portal.test/", { method: "POST", body: JSON.stringify(value) });
+    const schema = z.object({ list: z.array(z.string()) });
+    await expect(parseJsonBody(post({ list: Array(60_000).fill(0) }), schema)).rejects.toThrow("too many values");
+    expect((await parseJsonBody(post({ list: Array(40_000).fill('a,"[{') }), schema)).list).toHaveLength(40_000);
+    const error = await parseJsonBody(post({ list: Array(40_000).fill(0) }), schema).catch((e) => e);
+    expect(JSON.stringify(error.details).length).toBeLessThan(5000);
   });
 });
 
