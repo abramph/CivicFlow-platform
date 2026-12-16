@@ -1,3 +1,4 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { prisma } from "@/lib/prisma";
@@ -43,7 +44,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = await req.json().catch(() => ({}));
+    const body = await readJson(req).catch(() => ({}));
     const code = String(body.code ?? "").trim().replace(/\s/g, "");
 
     if (!code) {

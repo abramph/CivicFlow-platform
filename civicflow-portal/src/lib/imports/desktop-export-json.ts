@@ -3,7 +3,7 @@ import { ValidationError } from "@/lib/validation";
 
 /** Parsing blocks the server and can take many times the file's size in memory. */
 export const MAX_JSON_BYTES = 10 * 1024 * 1024;
-export const MAX_JSON_PARTS = 1_000_000;
+export const MAX_JSON_PARTS = 600_000;
 
 const LISTS = ["members", "categories", "events", "campaigns", "meetings", "attendance", "transactions", "financialTransactions", "expenditures"] as const;
 const TOO_LARGE = "This export is too large to import here. Contact support for help.";

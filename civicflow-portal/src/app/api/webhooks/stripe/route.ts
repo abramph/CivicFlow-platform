@@ -1,3 +1,4 @@
+import { readText } from "@/lib/uploads/bounded-body";
 import Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
 import { getServerEnv } from "@/lib/env";
@@ -173,7 +174,7 @@ export async function POST(request: Request) {
     return Response.json({ ok: false, error: "Missing Stripe signature" }, { status: 400 });
   }
 
-  const rawBody = await request.text();
+  const rawBody = await readText(request);
 
   let event: Stripe.Event;
   try {

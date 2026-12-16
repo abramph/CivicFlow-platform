@@ -1,3 +1,4 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { prisma } from "@/lib/prisma";
@@ -21,7 +22,7 @@ export async function POST(request: Request) {
     });
     if (rateLimited) return rateLimited;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await readJson(request).catch(() => ({}));
     const code = String(body.code ?? "").trim().replace(/\s/g, "");
     if (!code) {
       return Response.json({ error: "Code is required" }, { status: 400 });

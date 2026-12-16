@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BodyError, readJson } from "@/lib/uploads/bounded-body";
 
 export class ValidationError extends Error {
   readonly status = 400;
@@ -10,12 +11,14 @@ export class ValidationError extends Error {
 
 export async function parseJsonBody<T>(
   request: Request,
-  schema: z.ZodSchema<T>
+  schema: z.ZodSchema<T>,
+  maxBytes?: number
 ): Promise<T> {
   let payload: unknown;
   try {
-    payload = await request.json();
-  } catch {
+    payload = await readJson(request, maxBytes);
+  } catch (error) {
+    if (error instanceof BodyError) throw new ValidationError(error.message);
     throw new ValidationError("Invalid JSON body");
   }
 

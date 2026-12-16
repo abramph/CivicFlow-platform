@@ -10,12 +10,13 @@ import { analyzeBatch } from "@/lib/imports/engine";
 import { ImportError } from "@/lib/imports/errors";
 import { IMPORT_KINDS, authorizeImportKind } from "@/lib/imports/authorization";
 import { withUpload } from "@/lib/uploads/read-upload";
+import { readMapping } from "@/lib/imports/column-mapping";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 
 export const runtime = "nodejs";
 
-const MAX_BYTES = 50 * 1024 * 1024; // 50 MB — same cap as the existing /api/import
+const MAX_BYTES = 20 * 1024 * 1024; // as on /api/import
 
 /** Kind-specific required-mapping checks — same "at least the identity
  * fields must be mapped" spirit as Community's original check, extended per
@@ -65,14 +66,9 @@ export async function POST(request: Request) {
   if (limited) return limited;
 
   return withApiErrorHandling(async () => {
-    const contentLength = Number(request.headers.get("content-length") ?? 0);
-    if (contentLength > MAX_BYTES) {
-      return Response.json({ ok: false, error: "File too large (max 50 MB)", code: "IMPORT_VALIDATION_ERROR" }, { status: 413 });
-    }
-
     const { organizationId, session, can } = await requirePermission("imports:create", "throw");
 
-    return withUpload(request, { maxFileBytes: MAX_BYTES, caller: organizationId }, async (form) => {
+    return withUpload(request, { maxFileBytes: MAX_BYTES, caller: organizationId, code: "IMPORT_VALIDATION_ERROR" }, async (form) => {
       const file = form.get("file") as File | null;
       const mappingRaw = String(form.get("mapping") ?? "{}");
       const forceNewAnalysis = form.get("forceNewAnalysis") === "1";
@@ -132,12 +128,8 @@ export async function POST(request: Request) {
         }
       }
 
-      let columnMapping: Record<string, string>;
-      try {
-        columnMapping = JSON.parse(mappingRaw);
-      } catch {
-        throw new ImportError("IMPORT_INVALID_MAPPING", "Column mapping must be valid JSON.");
-      }
+      const columnMapping = readMapping(mappingRaw);
+      if (!columnMapping) throw new ImportError("IMPORT_INVALID_MAPPING", "Column mapping must be valid JSON.");
       validateMapping(importKind, new Set(Object.values(columnMapping)));
 
       const buffer = Buffer.from(await file.arrayBuffer());

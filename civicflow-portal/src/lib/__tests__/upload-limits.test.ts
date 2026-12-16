@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MAX_JSON_PARTS, readDesktopExportJson } from "@/lib/imports/desktop-export-json";
 import { readDesktopDatabase } from "@/lib/imports/desktop-database";
 import { checkSqliteSchema, MAX_SCHEMA_ENTRIES } from "@/lib/imports/sqlite-schema-check";
-import { reservedBytesForTests, uploadLimitsForTests, withUpload } from "@/lib/uploads/read-upload";
+import { bodyTimesForTests, readJson } from "@/lib/uploads/bounded-body";
+import { heldBytesForTests, withUpload } from "@/lib/uploads/read-upload";
+import { readMapping } from "@/lib/imports/column-mapping";
+import { withMigrationTurn } from "@/lib/imports/migration-turn";
 
 const MB = 1024 * 1024;
 
@@ -95,37 +98,48 @@ describe("the desktop app's JSON export", () => {
   });
 });
 
+/** A body that says nothing about its size, sent a piece at a time. */
+function stream(pieces: Iterable<Uint8Array | number>, type = "multipart/form-data; boundary=x") {
+  let sent = 0;
+  let cancelled = false;
+  const list = pieces[Symbol.iterator]();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = list.next();
+      if (done) return controller.close();
+      if (typeof value === "number") return void (await new Promise((resolve) => setTimeout(resolve, value)), controller.enqueue(new Uint8Array(1)));
+      sent++;
+      controller.enqueue(value);
+    },
+    cancel: () => void (cancelled = true),
+  });
+  const init = { method: "POST", body, duplex: "half", headers: { "content-type": type } };
+  return { request: new Request("https://portal.test/", init as RequestInit), sent: () => sent, cancelled: () => cancelled };
+}
+function* times(count: number, piece: Uint8Array | number) {
+  for (let i = 0; i < count; i++) yield piece;
+}
+const piece = new Uint8Array(MB);
+
 describe("reading an upload", () => {
-  const original = { ...uploadLimitsForTests };
+  const original = { ...bodyTimesForTests };
   afterEach(() => {
-    Object.assign(uploadLimitsForTests, original);
-    expect(reservedBytesForTests()).toBe(0);
+    Object.assign(bodyTimesForTests, original);
+    expect(heldBytesForTests()).toBe(0);
   });
   const ok = async () => Response.json({ ok: true });
-  function upload(bytes: number, headers: Record<string, string> = {}): Request {
+  function upload(bytes: number, headers: Record<string, string> = {}, extra: Record<string, string> = {}): Request {
     const form = new FormData();
+    for (const [name, value] of Object.entries(extra)) form.set(name, value);
     form.set("file", new File([new Uint8Array(bytes)], "a.db"));
     return new Request("https://portal.test/", { method: "POST", body: form, headers });
   }
-  /** A body that says nothing about its size, sent a piece at a time. */
-  function stream(pieces: number, wait = 0) {
-    let sent = 0;
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-        if (sent++ < pieces) controller.enqueue(new Uint8Array(MB));
-        else controller.close();
-      },
-    });
-    const init = { method: "POST", body, duplex: "half", headers: { "content-type": "multipart/form-data; boundary=x" } };
-    return { request: new Request("https://portal.test/", init as RequestInit), sent: () => sent };
-  }
 
   it("hands over the form, and frees the memory afterwards, also after an error", async () => {
-    const response = await withUpload(upload(1000), { maxFileBytes: MB, caller: "a" }, async (form) =>
-      Response.json({ size: (form.get("file") as File).size, reserved: reservedBytesForTests() })
+    const response = await withUpload(upload(1000, {}, { mapping: "{}" }), { maxFileBytes: MB, caller: "a" }, async (form) =>
+      Response.json({ size: (form.get("file") as File).size, mapping: form.get("mapping"), held: heldBytesForTests() > 1000 })
     );
-    expect(await response.json()).toMatchObject({ size: 1000, reserved: MB + 256 * 1024 });
+    expect(await response.json()).toEqual({ size: 1000, mapping: "{}", held: true });
     await expect(withUpload(upload(10), { maxFileBytes: MB, caller: "a" }, () => Promise.reject(new Error("x")))).rejects.toThrow("x");
   });
 
@@ -133,35 +147,98 @@ describe("reading an upload", () => {
     let used = false;
     const use = async () => ((used = true), ok());
     expect((await withUpload(upload(10, { "content-length": String(90 * MB) }), { maxFileBytes: MB, caller: "a" }, use)).status).toBe(413);
-    expect((await withUpload(upload(MB + 1), { maxFileBytes: MB, caller: "a" }, use)).status).toBe(413);
-    const endless = stream(1000);
+    expect((await withUpload(upload(MB + 1), { maxFileBytes: MB, caller: "a", code: "X" }, use)).status).toBe(413);
+    const endless = stream(times(1000, piece));
     expect((await withUpload(endless.request, { maxFileBytes: 3 * MB, caller: "a" }, use)).status).toBe(413);
-    expect(endless.sent()).toBeLessThan(10); // it stopped reading
+    expect(endless.sent()).toBeLessThan(10);
+    expect(endless.cancelled()).toBe(true);
     const other = new Request("https://portal.test/", { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
     expect((await withUpload(other, { maxFileBytes: MB, caller: "a" }, use)).status).toBe(415);
     expect(used).toBe(false);
   });
 
-  it("gives up on an upload that doesn't finish", async () => {
-    uploadLimitsForTests.timeMs = 50;
-    expect((await withUpload(stream(1000, 20).request, { maxFileBytes: 50 * MB, caller: "a" }, ok)).status).toBe(408);
+  it("refuses a form with many parts, however they are cut, and long texts", async () => {
+    const part = '--x\r\nContent-Disposition: form-data; name="a"; filename="b"\r\n\r\n\r\n';
+    const whole = Buffer.from(part.repeat(100_000) + "--x--\r\n");
+    const inOne = stream([whole]);
+    expect((await withUpload(inOne.request, { maxFileBytes: 20 * MB, caller: "a" }, ok)).status).toBe(400);
+    const small = stream(Array.from(whole.subarray(0, 8000), (byte) => new Uint8Array([byte])));
+    expect((await withUpload(small.request, { maxFileBytes: 20 * MB, caller: "a" }, ok)).status).toBe(400);
+    expect(small.sent()).toBeLessThan(41.5 * part.length);
+    expect((await withUpload(upload(10, {}, { mapping: "x".repeat(300_000) }), { maxFileBytes: MB, caller: "a" }, ok)).status).toBe(400);
+    const strange = stream([whole], 'multipart/form-data; boundary="a b"');
+    expect((await withUpload(strange.request, { maxFileBytes: MB, caller: "a" }, ok)).status).toBe(400);
+  });
+
+  it("gives up on a sender that goes quiet, but not on a slow one", async () => {
+    bodyTimesForTests.idleMs = 60;
+    expect((await withUpload(stream([piece, 5000]).request, { maxFileBytes: 20 * MB, caller: "a" }, ok)).status).toBe(408);
+    const slow = stream(times(12, 20)); // longer than the quiet limit in all
+    expect((await withUpload(slow.request, { maxFileBytes: 20 * MB, caller: "a" }, ok)).status).toBe(400); // read to the end; not a form
+    bodyTimesForTests.totalMs = 60;
+    expect((await withUpload(stream(times(100, 20)).request, { maxFileBytes: 20 * MB, caller: "a" }, ok)).status).toBe(408);
   });
 
   it("limits what one organization, and all of them, can hold at once", async () => {
     let finish = () => {};
     const held = new Promise<void>((resolve) => (finish = resolve));
-    const hold = async () => (await held, ok());
-    const options = (caller: string) => ({ maxFileBytes: 50 * MB, caller });
-    const declared = (size: number) => upload(10, { "content-length": String(size) });
-    const first = withUpload(declared(50 * MB), options("a"), hold);
-    const same = await withUpload(declared(10 * MB), options("a"), ok);
+    const started: Promise<Response>[] = [];
+    const begin = (caller: string, size: number) =>
+      new Promise<void>((resolve) => {
+        started.push(withUpload(upload(size), { maxFileBytes: 20 * MB, caller }, async () => (resolve(), await held, ok())));
+      });
+    await begin("a", 18 * MB);
+    const same = await withUpload(upload(6 * MB), { maxFileBytes: 20 * MB, caller: "a" }, ok);
     expect(same.status).toBe(429);
     expect(same.headers.get("retry-after")).toBe("10");
-    expect((await withUpload(declared(40 * MB), options("b"), ok)).status).toBe(429);
-    expect((await withUpload(declared(10 * MB), options("b"), ok)).status).toBe(200);
+    await begin("b", 18 * MB);
+    expect((await withUpload(upload(10 * MB), { maxFileBytes: 20 * MB, caller: "c" }, ok)).status).toBe(429);
+    expect((await withUpload(stream(times(20, piece)).request, { maxFileBytes: 20 * MB, caller: "c" }, ok)).status).toBe(429);
+    expect((await withUpload(upload(2 * MB), { maxFileBytes: 20 * MB, caller: "c" }, ok)).status).toBe(200);
+    expect((await withUpload(upload(10), { maxFileBytes: 150 * MB, caller: "c" }, ok)).status).toBe(429); // only alone
+    finish();
+    for (const response of await Promise.all(started)) expect(response.status).toBe(200);
+    expect((await withUpload(upload(25 * MB), { maxFileBytes: 150 * MB, caller: "c" }, ok)).status).toBe(200);
+  });
+
+  it("isn't blocked by connections that promise a file and send nothing", async () => {
+    const silent = [1, 2, 3].map((i) => {
+      const { request } = stream([5000]);
+      request.headers.set("content-length", String(20 * MB));
+      return withUpload(request, { maxFileBytes: 20 * MB, caller: `s${i}` }, ok);
+    });
+    expect((await withUpload(upload(18 * MB), { maxFileBytes: 20 * MB, caller: "a" }, ok)).status).toBe(200);
+    bodyTimesForTests.idleMs = 1;
+    await Promise.all(silent);
+  }, 20_000);
+});
+
+describe("ordinary requests", () => {
+  it("are read up to a limit, whether or not they admit their size", async () => {
+    const post = (body: string) => new Request("https://portal.test/", { method: "POST", body });
+    expect(await readJson(post('{"name":"Zoë"}'))).toEqual({ name: "Zoë" });
+    await expect(readJson(post("{"))).rejects.toThrow(SyntaxError);
+    await expect(readJson(new Request("https://portal.test/", { method: "POST" }))).rejects.toThrow(SyntaxError);
+    await expect(readJson(post(" ".repeat(MB + 1)))).rejects.toMatchObject({ status: 413 });
+    const endless = stream(times(1000, piece), "application/json");
+    await expect(readJson(endless.request)).rejects.toMatchObject({ status: 413 });
+    expect(endless.sent()).toBeLessThan(5);
+  });
+});
+
+describe("imports", () => {
+  it("accept column choices only as a small object", () => {
+    expect(readMapping('{"First":"firstName"}')).toEqual({ First: "firstName" });
+    for (const raw of ["null", "[]", "{", "3", `{"a":"${"x".repeat(70_000)}"}`]) expect(readMapping(raw)).toBeNull();
+  });
+  it("run one migration at a time, also after a failure", async () => {
+    let finish = () => {};
+    const first = withMigrationTurn(() => new Promise((resolve) => (finish = () => resolve(Response.json({})))));
+    expect((await withMigrationTurn(async () => Response.json({}))).status).toBe(429);
     finish();
     expect((await first).status).toBe(200);
-    expect((await withUpload(declared(50 * MB), options("b"), ok)).status).toBe(200);
+    await expect(withMigrationTurn(() => Promise.reject(new Error("x")))).rejects.toThrow("x");
+    expect((await withMigrationTurn(async () => Response.json({}))).status).toBe(200);
   });
 });
 

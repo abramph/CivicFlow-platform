@@ -550,58 +550,63 @@ function parseCsvText(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
+  let cells = 0;
   let inQuotes = false;
   let i = 0;
   const len = text.length;
+  // The limits hold while reading: a small file can have very many cells.
+  const endField = () => {
+    row.push(enforceCellLength(field));
+    field = "";
+    if (rows.length === 0 && row.length > SPREADSHEET_LIMITS.maxColumns) {
+      throw new SpreadsheetValidationError("TOO_MANY_COLUMNS", "This file has too many columns and was rejected.");
+    }
+    if (rows.length > 0 && ++cells > SPREADSHEET_LIMITS.maxCells) {
+      throw new SpreadsheetValidationError("TOO_MANY_CELLS", "This file's total data volume is too large and was rejected.");
+    }
+  };
+  const endRow = () => {
+    endField();
+    rows.push(row);
+    row = [];
+    // One more than allowed, for the header, and one for a blank last line.
+    if (rows.length > SPREADSHEET_LIMITS.maxRows + 2) {
+      throw new SpreadsheetValidationError("TOO_MANY_ROWS", "This file has too many rows and was rejected.");
+    }
+  };
 
   while (i < len) {
-    const ch = text[i];
+    // Everything up to the next character that means something, in one go.
+    const from = i;
     if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i += 2;
-          continue;
-        }
-        inQuotes = false;
-        i += 1;
-        continue;
-      }
-      field += ch;
-      i += 1;
+      while (i < len && text[i] !== '"') i += 1;
+    } else {
+      while (i < len && text[i] !== '"' && text[i] !== "," && text[i] !== "\r" && text[i] !== "\n") i += 1;
+    }
+    if (i > from) {
+      field += text.slice(from, i);
+      enforceCellLength(field);
       continue;
     }
-    if (ch === '"') {
-      inQuotes = true;
-      i += 1;
-      continue;
-    }
-    if (ch === ",") {
-      row.push(field);
-      field = "";
-      i += 1;
-      continue;
-    }
-    if (ch === "\r") {
-      i += 1;
-      continue;
-    }
-    if (ch === "\n") {
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-      i += 1;
-      continue;
-    }
-    field += ch;
+    const ch = text[i];
     i += 1;
+    if (inQuotes) {
+      if (text[i] === '"') {
+        field += '"';
+        i += 1;
+      } else {
+        inQuotes = false;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      endField();
+    } else if (ch === "\n") {
+      endRow();
+    }
   }
   // Final field/row if the file doesn't end with a newline.
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
+  if (field.length > 0 || row.length > 0) endRow();
   // Drop a single fully-blank trailing row (trailing newline at EOF).
   if (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === "") {
     rows.pop();

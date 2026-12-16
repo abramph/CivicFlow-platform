@@ -1,3 +1,4 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { createAuditEvent } from "@/lib/audit";
 import { attachmentPermission, verifyAttachmentOwnership } from "@/lib/attachments";
 import { requirePermission, withForbiddenHandler } from "@/lib/auth-guards";
@@ -16,7 +17,7 @@ const REIMBURSEMENT_EVIDENCE_STATUSES = new Set(["PAID", "VOIDED", "REVERSED"]);
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   return withForbiddenHandler(async () => {
     const { id } = await params;
-    const body = (await request.json().catch(() => null)) as { memberVisible?: unknown } | null;
+    const body = (await readJson(request).catch(() => null)) as { memberVisible?: unknown } | null;
     if (!body || typeof body.memberVisible !== "boolean") {
       return Response.json({ ok: false, error: "memberVisible (boolean) is required." }, { status: 400 });
     }

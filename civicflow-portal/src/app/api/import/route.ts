@@ -10,11 +10,13 @@ import { requireRateLimit } from "@/lib/rate-limit";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 import { withUpload } from "@/lib/uploads/read-upload";
+import { readMapping } from "@/lib/imports/column-mapping";
 import { listDatabaseTables, readDatabaseTable } from "@/lib/imports/desktop-database";
 
 export const runtime = "nodejs";
 
-const MAX_BYTES = 50 * 1024 * 1024; // 50 MB (db files can be larger)
+// An upload takes about four times its size in memory on a 1 GB server.
+const MAX_BYTES = 20 * 1024 * 1024;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -51,16 +53,6 @@ async function parseFile(buffer: Buffer, filename: string, organizationId: strin
     throw new SpreadsheetValidationError("UNSUPPORTED_FORMAT", "Unsupported file type. Please upload a .csv or .xlsx file (or a .db/.sqlite export).");
   }
   return parseSpreadsheet(buffer, ext, organizationId);
-}
-
-function readMapping(raw: string): Record<string, string> | null {
-  if (raw.length > 64 * 1024) return null;
-  try {
-    const value: unknown = JSON.parse(raw);
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, string>) : null;
-  } catch {
-    return null;
-  }
 }
 
 function parseMoney(val: string): number | null {

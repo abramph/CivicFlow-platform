@@ -1,111 +1,115 @@
+import { BodyError, boundedStream, declaredLength } from "@/lib/uploads/bounded-body";
+
 /**
- * Reads a multipart upload with limits that hold whatever the request says
- * about itself. The body is kept in memory while it is parsed, so the size of
- * one upload and of all uploads together has to be bounded.
+ * Reads a multipart upload. It is kept in memory while it is parsed, in several
+ * copies, so the size of one upload and of all uploads together is bounded.
  *
  * The totals belong to this process, like those in parse-admission.ts.
  */
 const MEGABYTE = 1024 * 1024;
 /** Room for the parts of a form around the file itself. */
 const FORM_OVERHEAD = 256 * 1024;
+/** Our forms have ten fields at most. Each part costs far more memory than its bytes. */
+const MAX_PARTS = 40;
 
-const limits = { totalBytes: 80 * MEGABYTE, perCallerBytes: 52 * MEGABYTE, timeMs: 120_000 };
+/** Counted in received bytes. Memory in use is about four times as much. */
+export const uploadTotalsForTests = { allBytes: 44 * MEGABYTE, callerBytes: 22 * MEGABYTE };
 
-let reserved = 0;
-const reservedBy = new Map<string, number>();
+let held = 0;
+const heldBy = new Map<string, number>();
+export const heldBytesForTests = () => held;
 
-function refuse(status: number, error: string, retryAfterSeconds?: number): Response {
-  return Response.json(
-    { ok: false, error, ...(retryAfterSeconds ? { retryAfterSeconds } : {}) },
-    { status, headers: retryAfterSeconds ? { "Retry-After": String(retryAfterSeconds) } : undefined }
-  );
+const BUSY = "Other files are being uploaded right now. Please try again shortly.";
+
+function hold(caller: string, bytes: number): void {
+  held += bytes;
+  const mine = (heldBy.get(caller) ?? 0) + bytes;
+  if (mine > 0) heldBy.set(caller, mine);
+  else heldBy.delete(caller);
 }
 
-class TooLarge extends Error {}
-class TooSlow extends Error {}
+/** Whether `more` bytes fit. A file larger than the totals may only go alone. */
+function fits(caller: string, own: number, more: number, large: boolean): boolean {
+  if (large) return held === own;
+  return held + more <= uploadTotalsForTests.allBytes && (heldBy.get(caller) ?? 0) + more <= uploadTotalsForTests.callerBytes;
+}
 
-function bounded(body: ReadableStream<Uint8Array>, max: number): ReadableStream<Uint8Array> {
-  const reader = body.getReader();
-  let seen = 0;
-  let timer: ReturnType<typeof setTimeout>;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TooSlow()), limits.timeMs);
-  });
-  late.catch(() => {});
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await Promise.race([reader.read(), late]);
-        if (done) {
-          clearTimeout(timer);
-          return controller.close();
-        }
-        seen += value.byteLength;
-        if (seen > max) throw new TooLarge();
-        controller.enqueue(value);
-      } catch (error) {
-        clearTimeout(timer);
-        void reader.cancel().catch(() => {});
-        controller.error(error);
-      }
-    },
-    cancel(reason) {
-      clearTimeout(timer);
-      return reader.cancel(reason);
-    },
-  });
+/** Counts the separators in a body that arrives in pieces. */
+function partCounter(boundary: string): (chunk: Uint8Array) => void {
+  const separator = Buffer.from(`--${boundary}`);
+  let tail = Buffer.alloc(0);
+  let parts = 0;
+  return (chunk) => {
+    const text = Buffer.concat([tail, chunk]);
+    let at = text.indexOf(separator);
+    while (at !== -1) {
+      if (++parts > MAX_PARTS + 1) throw new BodyError(400, "This form has too many parts.");
+      at = text.indexOf(separator, at + separator.length);
+    }
+    // Too short to hold a whole separator, so nothing is counted twice.
+    tail = Buffer.from(text.subarray(Math.max(0, text.length - separator.length + 1)));
+  };
 }
 
 /**
- * Runs `handle` with the form of `request`. `caller` is the organization, or the
- * address when nobody has signed in yet. The memory counts as used until `handle`
- * has finished.
+ * Runs `handle` with the form of `request`. `caller` is the organization, or
+ * the user where that isn't known yet. The memory counts as used until
+ * `handle` has finished. `code` is added to refusals for clients that expect it.
  */
 export async function withUpload(
   request: Request,
-  { maxFileBytes, caller }: { maxFileBytes: number; caller: string },
+  { maxFileBytes, caller, code }: { maxFileBytes: number; caller: string; code?: string },
   handle: (form: FormData) => Promise<Response>
 ): Promise<Response> {
+  const refuse = (status: number, error: string) =>
+    Response.json(
+      { ok: false, error, ...(code ? { code } : {}), ...(status === 429 ? { retryAfterSeconds: 10 } : {}) },
+      { status, headers: status === 429 ? { "Retry-After": "10" } : undefined }
+    );
   const tooLarge = () => refuse(413, `File too large (max ${Math.floor(maxFileBytes / MEGABYTE)} MB)`);
-  const max = maxFileBytes + FORM_OVERHEAD;
+  const unreadable = () => refuse(400, "Could not read the uploaded file. Please try again.");
 
   const type = request.headers.get("content-type") ?? "";
   if (!type.toLowerCase().startsWith("multipart/form-data")) {
     return refuse(415, "Unsupported content type. Expected a multipart/form-data file upload.");
   }
-  const header = request.headers.get("content-length");
-  const declared = header && /^\d+$/.test(header) ? Number(header) : null;
-  if (declared !== null && declared > max) return tooLarge();
-  if (!request.body) return refuse(400, "Could not read the uploaded file. Please try again.");
+  const max = maxFileBytes + FORM_OVERHEAD;
+  const declared = declaredLength(request);
+  if (declared !== null && declared > maxFileBytes) return tooLarge();
+  const found = /;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+  const boundary = found?.[1] ?? found?.[2] ?? "";
+  if (!/^[0-9A-Za-z'()+_,./:=?-]{1,70}$/.test(boundary) || !request.body) return unreadable();
 
-  const size = declared ?? max;
-  const mine = reservedBy.get(caller) ?? 0;
-  if (reserved + size > limits.totalBytes || mine + size > limits.perCallerBytes) {
-    return refuse(429, "Other files are being uploaded right now. Please try again shortly.", 10);
-  }
-  reserved += size;
-  reservedBy.set(caller, mine + size);
+  const large = max > uploadTotalsForTests.callerBytes;
+  if (!fits(caller, 0, declared ?? 0, large)) return refuse(429, BUSY);
+
+  let mine = 0;
+  const count = partCounter(boundary);
+  const body = boundedStream(request.body, max, (chunk) => {
+    count(chunk);
+    // Counted as it arrives: a silent connection takes nothing from the others.
+    if (!fits(caller, mine, chunk.byteLength, large)) throw new BodyError(429, BUSY);
+    mine += chunk.byteLength;
+    hold(caller, chunk.byteLength);
+  });
   try {
     let form: FormData;
     try {
-      form = await new Response(bounded(request.body, size), { headers: { "content-type": type } }).formData();
+      // The boundary that was counted is the one that is used.
+      form = await new Response(body, { headers: { "content-type": `multipart/form-data; boundary="${boundary}"` } }).formData();
     } catch (error) {
       const cause = error instanceof Error && error.cause ? error.cause : error;
-      if (cause instanceof TooLarge) return tooLarge();
-      if (cause instanceof TooSlow) return refuse(408, "The upload took too long. Please try again.");
-      return refuse(400, "Could not read the uploaded file. Please try again.");
+      if (cause instanceof BodyError) return cause.status === 413 ? tooLarge() : refuse(cause.status, cause.message);
+      return unreadable();
     }
+    let text = 0;
     for (const value of form.values()) {
-      if (value instanceof File && value.size > maxFileBytes) return tooLarge();
+      if (typeof value === "string") text += value.length;
+      else if (value.size > maxFileBytes) return tooLarge();
     }
+    if (text > FORM_OVERHEAD) return refuse(400, "The text in this form is too long.");
     return await handle(form);
   } finally {
-    reserved -= size;
-    const left = (reservedBy.get(caller) ?? 0) - size;
-    if (left > 0) reservedBy.set(caller, left);
-    else reservedBy.delete(caller);
+    hold(caller, -mine);
   }
 }
-
-export const uploadLimitsForTests = limits;
-export const reservedBytesForTests = () => reserved;

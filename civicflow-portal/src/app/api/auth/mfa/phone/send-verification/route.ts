@@ -1,3 +1,4 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { prisma } from "@/lib/prisma";
@@ -27,7 +28,7 @@ export async function POST(request: Request) {
     });
     if (rateLimited) return rateLimited;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await readJson(request).catch(() => ({}));
     const phone = String(body.phone ?? "").trim();
 
     if (!isValidE164Phone(phone)) {

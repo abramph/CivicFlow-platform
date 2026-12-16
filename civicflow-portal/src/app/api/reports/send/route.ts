@@ -1,3 +1,4 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { z } from "zod";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const { session, organizationId, role } = await requirePermission("reports:export", "throw");
     await requirePermission("communications:write", "throw");
-    const payload = sendReportSchema.safeParse(await request.json());
+    const payload = sendReportSchema.safeParse(await readJson(request));
     if (!payload.success) {
       return Response.json({ error: payload.error.issues[0]?.message ?? "Invalid report send request." }, { status: 400 });
     }

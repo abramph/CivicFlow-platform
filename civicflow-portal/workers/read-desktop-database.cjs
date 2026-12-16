@@ -13,8 +13,8 @@ const { Worker } = require("node:worker_threads");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { writeFileSync } = require("node:fs");
 
-/** A normal import needs about a third of this. */
-const MAX_PROCESS_BYTES = 320 * 1024 * 1024;
+/** Large real files need about 150 MB. It can be passed for a moment, by up to a half. */
+const MAX_PROCESS_BYTES = 256 * 1024 * 1024;
 
 const MAX_ROWS = 200_000;
 const MAX_PICKED_ROWS = 5_000;
@@ -75,7 +75,7 @@ function collect(sql, max, cut) {
 /** Names of the real tables, not views. */
 function tables() {
   return collect(
-    `SELECT substr(name, 1, 200) AS name, substr(sql, 1, 200) AS sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'`,
+    `SELECT substr(name, 1, 200) AS name, substr(sql, 1, 200) AS sql, rootpage FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'`,
     MAX_TABLES
   );
 }
@@ -84,7 +84,7 @@ function tables() {
 function columnsOf(table) {
   const found = definitions.find((d) => d.name.toLowerCase() === table.toLowerCase());
   if (!found) return null;
-  if (/^\s*create\s+virtual/i.test(String(found.sql))) throw new Refused("virtual");
+  if (!found.rootpage || /^\s*create\s+virtual/i.test(String(found.sql))) throw new Refused("virtual");
   const columns = collect(`PRAGMA table_xinfo(${quote(found.name)})`, 10 * MAX_COLUMNS);
   if (columns.some((c) => c.name.length > MAX_NAME)) throw new Refused("columns");
   return columns;

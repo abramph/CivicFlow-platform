@@ -1,3 +1,4 @@
+import { withUpload } from "@/lib/uploads/read-upload";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireOrganization } from "@/lib/auth-guards";
 import { requirePtaAccess, requirePtaVertical } from "@/lib/labs/pta/guard";
@@ -60,41 +61,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ stu
     const { organizationId, session } = await requirePtaAccess("pta:students:manage");
     const { studentId } = await params;
 
-    const contentLength = Number(request.headers.get("content-length") ?? 0);
-    if (contentLength > MAX_BYTES) {
-      return Response.json({ ok: false, error: "Photo exceeds the 15 MB upload limit." }, { status: 413 });
-    }
+    return withUpload(request, { maxFileBytes: MAX_BYTES, caller: organizationId }, async (form) => {
+      const file = form.get("file") as File | null;
+      if (!file) {
+        return Response.json({ ok: false, error: "No photo uploaded." }, { status: 400 });
+      }
+      if (file.size > MAX_BYTES) {
+        return Response.json({ ok: false, error: "Photo exceeds the 15 MB upload limit." }, { status: 413 });
+      }
 
-    const contentType = request.headers.get("content-type") ?? "";
-    if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
-      return Response.json({ ok: false, error: "Unsupported content type. Expected a multipart/form-data file upload." }, { status: 415 });
-    }
-
-    let form: FormData;
-    try {
-      form = await request.formData();
-    } catch {
-      return Response.json({ ok: false, error: "Could not read the uploaded photo. Please try again." }, { status: 400 });
-    }
-
-    const file = form.get("file") as File | null;
-    if (!file) {
-      return Response.json({ ok: false, error: "No photo uploaded." }, { status: 400 });
-    }
-    if (file.size > MAX_BYTES) {
-      return Response.json({ ok: false, error: "Photo exceeds the 15 MB upload limit." }, { status: 413 });
-    }
-
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const result = await uploadStudentPhoto({
-      organizationId,
-      studentId,
-      buffer,
-      declaredContentType: file.type || "application/octet-stream",
-      actorUserId: session.userId,
-      actorEmail: session.userEmail,
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const result = await uploadStudentPhoto({
+        organizationId,
+        studentId,
+        buffer,
+        declaredContentType: file.type || "application/octet-stream",
+        actorUserId: session.userId,
+        actorEmail: session.userEmail,
+      });
+      return Response.json({ ok: true, data: result });
     });
-    return Response.json({ ok: true, data: result });
   });
 }
 

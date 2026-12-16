@@ -3,6 +3,7 @@ import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
 import { isValidEmail } from "@/lib/email";
+import { ValidationError } from "@/lib/validation";
 
 const methodBySource: Partial<Record<PaymentImportSourceType, string>> = {
   ZELLE: "ZELLE",
@@ -56,10 +57,19 @@ function findValue(row: Record<string, string>, names: string[]) {
   return "";
 }
 
+/** Every row is looked up in the database while the user waits. */
+const MAX_PAYMENT_ROWS = 5000;
+/** Each row becomes an object with every column. */
+const MAX_PAYMENT_COLUMNS = 100;
+
 export function parsePaymentCsv(csvText: string) {
   const lines = csvText.split(/\r?\n/).filter((line) => line.trim());
   if (lines.length < 2) return [];
+  if (lines.length > MAX_PAYMENT_ROWS + 1) {
+    throw new ValidationError("This file has too many payments (max 5,000). Please split it.");
+  }
   const headers = splitCsvLine(lines[0]);
+  if (headers.length > MAX_PAYMENT_COLUMNS) throw new ValidationError("This file has too many columns (max 100).");
   return lines.slice(1).map((line) => {
     const values = splitCsvLine(line);
     return Object.fromEntries(headers.map((header, index) => [header, values[index] ?? ""]));

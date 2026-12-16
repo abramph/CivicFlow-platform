@@ -1,3 +1,4 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { NextRequest, NextResponse } from "next/server";
 
 type ProductCode =
@@ -110,7 +111,7 @@ function jsonError(message: string, status: number) {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = await readJson(request);
     const rawProductCode = String(body?.productCode || "").trim();
     const productCode = isProductCode(rawProductCode) ? rawProductCode : null;
     const customerEmail = String(body?.customerEmail || "").trim();

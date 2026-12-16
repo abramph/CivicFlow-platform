@@ -1,3 +1,4 @@
+import { readJson } from "@/lib/uploads/bounded-body";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireMobilePtaHouseholdAccess } from "@/lib/mobile-auth";
 import { cancelPtaVolunteerSignup } from "@/lib/labs/pta/volunteers";
@@ -13,7 +14,7 @@ import { ValidationError } from "@/lib/validation";
  */
 export async function POST(request: Request, { params }: { params: Promise<{ slotId: string }> }) {
   return withApiErrorHandling(async () => {
-    const body = await request.json().catch(() => ({}));
+    const body = await readJson(request).catch(() => ({}));
     const organizationId = typeof body?.organizationId === "string" ? body.organizationId : null;
     if (!organizationId) throw new ValidationError("organizationId is required");
     const reason = typeof body?.reason === "string" ? body.reason : null;

@@ -41,6 +41,15 @@ describe("parseSpreadsheetBuffer -- valid input", () => {
     ]);
   });
 
+  it("stops reading a .csv file as soon as it passes a limit", async () => {
+    const refusal = (text: string) => parseSpreadsheetBuffer(buildCsv(text), "csv").then(() => "read", (error) => error.reason);
+    expect(await refusal("a\n" + "1\n".repeat(50_000))).toBe("read");
+    expect(await refusal("a\n" + "1\n".repeat(5_000_000))).toBe("TOO_MANY_ROWS");
+    expect(await refusal("a,".repeat(5_000_000))).toBe("TOO_MANY_COLUMNS");
+    expect(await refusal("a\n" + ",".repeat(5_000_000))).toBe("TOO_MANY_CELLS");
+    expect(await refusal('a\n"' + "x".repeat(5_000_000))).toBe("CELL_TOO_LONG");
+  });
+
   it("parses a valid .csv file into rows keyed by header", async () => {
     const result = await parseSpreadsheetBuffer(buildCsv(VALID_CSV_TEXT), "csv");
     expect(result.format).toBe("csv");

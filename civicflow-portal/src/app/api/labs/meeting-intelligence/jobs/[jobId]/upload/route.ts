@@ -1,3 +1,4 @@
+import { withUpload } from "@/lib/uploads/read-upload";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireMeetingIntelligenceAccess } from "@/lib/labs/meeting-intelligence/guard";
 import { uploadMeetingIntelligenceRecording } from "@/lib/labs/meeting-intelligence/jobs";
@@ -28,26 +29,28 @@ export async function POST(request: Request, { params }: { params: Promise<{ job
       return Response.json({ ok: false, error: `File exceeds the ${MAX_FILE_SIZE_BYTES / (1024 * 1024)} MB limit.`, code: "MEETING_INTELLIGENCE_FILE_TOO_LARGE" }, { status: 400 });
     }
 
-    const form = await request.formData();
-    const file = form.get("file") as File | null;
-    if (!file) throw new ValidationError("No file uploaded.");
+    // Larger than the total for other uploads, so it only runs when there are none.
+    return withUpload(request, { maxFileBytes: MAX_FILE_SIZE_BYTES, caller: organizationId }, async (form) => {
+      const file = form.get("file") as File | null;
+      if (!file) throw new ValidationError("No file uploaded.");
 
-    const buffer = Buffer.from(await file.arrayBuffer());
+      const buffer = Buffer.from(await file.arrayBuffer());
 
-    // Audio duration is not known from file size alone — no estimate is
-    // fabricated here. recordAudioMinutesUploaded() is called later, once
-    // the transcription provider reports the real duration (see worker.ts),
-    // using an accurate value rather than a guess derived from bytes.
-    const job = await uploadMeetingIntelligenceRecording({
-      organizationId,
-      jobId,
-      actorUserId: session.userId,
-      actorEmail: session.userEmail,
-      originalFilename: file.name,
-      mimeType: file.type,
-      buffer,
+      // Audio duration is not known from file size alone — no estimate is
+      // fabricated here. recordAudioMinutesUploaded() is called later, once
+      // the transcription provider reports the real duration (see worker.ts),
+      // using an accurate value rather than a guess derived from bytes.
+      const job = await uploadMeetingIntelligenceRecording({
+        organizationId,
+        jobId,
+        actorUserId: session.userId,
+        actorEmail: session.userEmail,
+        originalFilename: file.name,
+        mimeType: file.type,
+        buffer,
+      });
+
+      return Response.json({ ok: true, data: job });
     });
-
-    return Response.json({ ok: true, data: job });
   });
 }
