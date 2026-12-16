@@ -11,6 +11,8 @@ const MEGABYTE = 1024 * 1024;
 const FORM_OVERHEAD = 256 * 1024;
 /** Our forms have ten fields at most. Each part costs far more memory than its bytes. */
 const MAX_PARTS = 40;
+/** A part's name, file name and type. They are copied many times while parsing. */
+const MAX_PART_HEADERS = 16 * 1024;
 
 /** Counted in received bytes. Memory in use is about four times as much. */
 export const uploadTotalsForTests = { allBytes: 44 * MEGABYTE, callerBytes: 22 * MEGABYTE };
@@ -34,20 +36,38 @@ function fits(caller: string, own: number, more: number, large: boolean): boolea
   return held + more <= uploadTotalsForTests.allBytes && (heldBy.get(caller) ?? 0) + more <= uploadTotalsForTests.callerBytes;
 }
 
-/** Counts the separators in a body that arrives in pieces. */
+/** Counts the parts of a body that arrives in pieces, and the size of their names. */
 function partCounter(boundary: string): (chunk: Uint8Array) => void {
   const separator = Buffer.from(`--${boundary}`);
+  const blankLine = Buffer.from("\r\n\r\n");
+  // Long enough to find either of them when it is cut in two, and too short
+  // to hold a whole separator, so nothing is counted twice.
+  const keep = Math.max(separator.length - 1, blankLine.length - 1);
   let tail = Buffer.alloc(0);
   let parts = 0;
+  /** Bytes of the current part's headers so far, or null in its contents. */
+  let headers: number | null = null;
   return (chunk) => {
     const text = Buffer.concat([tail, chunk]);
-    let at = text.indexOf(separator);
-    while (at !== -1) {
-      if (++parts > MAX_PARTS + 1) throw new BodyError(400, "This form has too many parts.");
-      at = text.indexOf(separator, at + separator.length);
+    const rest = Math.max(0, text.length - keep);
+    let at = 0;
+    for (;;) {
+      if (headers === null) {
+        const found = text.indexOf(separator, at);
+        if (found === -1) break;
+        if (++parts > MAX_PARTS + 1) throw new BodyError(400, "This form has too many parts.");
+        at = found + separator.length;
+        headers = 0;
+      } else {
+        const end = text.indexOf(blankLine, at);
+        headers += Math.max(0, (end === -1 ? rest : end) - at);
+        if (headers > MAX_PART_HEADERS) throw new BodyError(400, "The name of this file is too long.");
+        if (end === -1) break;
+        at = end;
+        headers = null;
+      }
     }
-    // Too short to hold a whole separator, so nothing is counted twice.
-    tail = Buffer.from(text.subarray(Math.max(0, text.length - separator.length + 1)));
+    tail = Buffer.from(text.subarray(rest));
   };
 }
 

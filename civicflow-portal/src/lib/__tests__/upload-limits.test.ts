@@ -171,6 +171,21 @@ describe("reading an upload", () => {
     expect((await withUpload(strange.request, { maxFileBytes: MB, caller: "a" }, ok)).status).toBe(400);
   });
 
+  it("refuses a very long file name, however it is cut, but not an unusual one", async () => {
+    const send = (name: string, size: number) => {
+      const whole = Buffer.from(`--x\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: text/csv\r\n\r\na,b\r\n\r\n1,2\r\n--x--\r\n`);
+      return stream(Array.from({ length: Math.ceil(whole.length / size) }, (_, i) => new Uint8Array(whole.subarray(i * size, (i + 1) * size))));
+    };
+    for (const size of [7, 1000, 5 * MB]) {
+      const long = send("n".repeat(size === 7 ? 20_000 : 4 * MB), size);
+      expect((await withUpload(long.request, { maxFileBytes: 5 * MB, caller: "a" }, ok)).status).toBe(400);
+      const read = await withUpload(send("ñ".repeat(250) + ".csv", size).request, { maxFileBytes: MB, caller: "a" }, async (form) =>
+        Response.json(await (form.get("file") as File).text())
+      );
+      expect(await read.json()).toBe("a,b\r\n\r\n1,2");
+    }
+  });
+
   it("gives up on a sender that goes quiet, but not on a slow one", async () => {
     bodyTimesForTests.idleMs = 60;
     expect((await withUpload(stream([piece, 5000]).request, { maxFileBytes: 20 * MB, caller: "a" }, ok)).status).toBe(408);

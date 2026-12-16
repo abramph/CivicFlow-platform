@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import { parseSpreadsheetBufferIsolated, __testables } from "../spreadsheet-parser-worker-client";
 
 /**
  * Worker-isolation follow-up (Security Patch A deployment review).
  *
- * These tests spawn REAL worker_threads.Worker instances (no mocking of
- * node:worker_threads) -- the properties under test (OOM containment,
+ * These tests start REAL reader processes (no mocking of
+ * node:child_process) -- the properties under test (OOM containment,
  * hard-timeout enforcement, parent-process survival) are specifically
  * about real OS/V8-level isolation behavior that a mock cannot
  * demonstrate. Every workload here is a harmless, dynamically-generated,
@@ -80,6 +81,49 @@ describe("parseSpreadsheetBufferIsolated -- OOM/crash containment", () => {
     const validBuffer = await buildXlsx([["a", "b"], ["1", "2"]]);
     const result = await parseSpreadsheetBufferIsolated(validBuffer, "xlsx");
     expect(result.rows).toEqual([{ a: "1", b: "2" }]);
+  }, 20000);
+});
+
+describe("parseSpreadsheetBufferIsolated -- small files that grow when they are read", () => {
+  /** A normal workbook whose first sheet, or shared texts, are changed. */
+  async function changed(change: (zip: JSZip) => Promise<void>): Promise<Buffer> {
+    const zip = await JSZip.loadAsync(await buildXlsx([["First Name", "Status"], ["Pat", "Active"]]));
+    await change(zip);
+    return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  }
+  const edit = async (zip: JSZip, name: string, from: RegExp, to: string) => {
+    const xml = await zip.file(name)!.async("string");
+    expect(xml).toMatch(from);
+    zip.file(name, xml.replace(from, () => to));
+  };
+
+  it("imports a workbook with a drop-down list for whole columns", async () => {
+    const list = (range: string) => `<dataValidation type="list" sqref="${range}"><formula1>"Active,Inactive"</formula1></dataValidation>`;
+    const buffer = await changed((zip) =>
+      edit(zip, "xl/worksheets/sheet1.xml", /<\/sheetData>/, `</sheetData><dataValidations count="2">${list("B2:B1048576")}${list("A1:XFD1048576")}</dataValidations>`)
+    );
+    expect((await parseSpreadsheetBufferIsolated(buffer, "xlsx")).rows).toEqual([{ "First Name": "Pat", Status: "Active" }]);
+  }, 20000);
+
+  it("refuses one long text that is used in thousands of cells", async () => {
+    const buffer = await changed(async (zip) => {
+      await edit(zip, "xl/sharedStrings.xml", /<t>Pat<\/t>/, `<t>${"x".repeat(10_000)}</t>`);
+      const rows = Array.from({ length: 5_000 }, (_, i) => `<row r="${i + 3}"><c r="A${i + 3}" t="s"><v>2</v></c></row>`).join("");
+      await edit(zip, "xl/worksheets/sheet1.xml", /<\/sheetData>/, `${rows}</sheetData>`);
+    });
+    expect(buffer.length).toBeLessThan(200_000);
+    await expect(parseSpreadsheetBufferIsolated(buffer, "xlsx")).rejects.toMatchObject({ reason: "TOO_MANY_CELLS" });
+  }, 20000);
+
+  it("refuses long column names that repeat in every row", async () => {
+    const buffer = Buffer.from(`${"a".repeat(30_000)},b\n${"1,2\n".repeat(5_000)}`);
+    await expect(parseSpreadsheetBufferIsolated(buffer, "csv")).rejects.toMatchObject({ reason: "TOO_MANY_CELLS" });
+  }, 20000);
+
+  it("keeps the order and names of columns, also when they are numbers", async () => {
+    const csv = (text: string) => parseSpreadsheetBufferIsolated(Buffer.from(text), "csv");
+    expect((await csv("Name,2025,2024\nJosé,1,2\n")).rows).toEqual([{ Name: "José", "2025": "1", "2024": "2" }]);
+    await expect(csv("a,b\n")).rejects.toMatchObject({ reason: "NO_DATA_ROWS" });
   }, 20000);
 });
 

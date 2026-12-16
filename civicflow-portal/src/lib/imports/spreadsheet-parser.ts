@@ -355,6 +355,8 @@ function preflightXlsxContainer(buffer: Buffer): ZipEntrySummary[] {
 
 // ── Contents, counted before they are loaded ─────────────────────────────
 
+/** All values together. A CSV file can't hold more, since it is at most 20 MB. */
+const MAX_TEXT_CHARACTERS = 32 * 1024 * 1024;
 /** For all sheets together, since ExcelJS loads every one of them. */
 const MAX_WORKBOOK_ROWS = 2 * SPREADSHEET_LIMITS.maxRows;
 /** Styles, merged cells, links and other parts that aren't cells or text. */
@@ -509,6 +511,22 @@ function cellToString(value: ExcelJS.CellValue): string {
   return String(value);
 }
 
+/**
+ * Refuses a small file that becomes a very large result: one long text can be
+ * used in every cell, and later steps repeat the column names in every row.
+ */
+function countText(): (header: string, value: string) => void {
+  let values = 0;
+  let all = 0;
+  return (header, value) => {
+    values += value.length;
+    all += value.length + header.length;
+    if (values > MAX_TEXT_CHARACTERS || all > 2 * MAX_TEXT_CHARACTERS) {
+      throw new SpreadsheetValidationError("TOO_MANY_CELLS", "This file holds too much text and was rejected. Split it into smaller files.");
+    }
+  };
+}
+
 function enforceCellLength(value: string): string {
   if (value.length > SPREADSHEET_LIMITS.maxCellLength) {
     throw new SpreadsheetValidationError("CELL_TOO_LONG", "This file contains a cell that exceeds the maximum allowed length and was rejected.");
@@ -549,7 +567,10 @@ async function parseXlsxRows(buffer: Buffer): Promise<Record<string, string>[]> 
     let workbook: ExcelJS.Workbook;
     try {
       workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+      // A drop-down list for a whole column would become a million entries.
+      // Imports don't use them, nor colors that depend on a value.
+      const options = { ignoreNodes: ["dataValidations", "conditionalFormatting"] };
+      await workbook.xlsx.load(buffer as unknown as ArrayBuffer, options as unknown as Partial<ExcelJS.XlsxReadOptions>);
     } catch (error) {
       if (error instanceof SpreadsheetValidationError) throw error;
       throw new SpreadsheetValidationError("MALFORMED_WORKBOOK", "This file could not be read as a valid Excel workbook.");
@@ -566,6 +587,7 @@ async function parseXlsxRows(buffer: Buffer): Promise<Record<string, string>[]> 
     let headers: string[] | null = null;
     const rows: Record<string, string>[] = [];
     let totalCells = 0;
+    const addText = countText();
 
     worksheet.eachRow((row, rowNumber) => {
       const values = (row.values as ExcelJS.CellValue[]).slice(1); // index 0 is always empty in ExcelJS
@@ -587,6 +609,7 @@ async function parseXlsxRows(buffer: Buffer): Promise<Record<string, string>[]> 
       const record = createSafeRow();
       headers!.forEach((header, i) => {
         record[header] = enforceCellLength(cellToString(values[i]));
+        addText(header, record[header]);
       });
       rows.push(record);
     });
@@ -714,6 +737,7 @@ async function parseCsvRows(buffer: Buffer): Promise<Record<string, string>[]> {
 
     const rows: Record<string, string>[] = [];
     let totalCells = 0;
+    const addText = countText();
     for (let r = 1; r < rawRows.length; r++) {
       const values = rawRows[r];
       totalCells += values.length;
@@ -723,6 +747,7 @@ async function parseCsvRows(buffer: Buffer): Promise<Record<string, string>[]> {
       const record = createSafeRow();
       headers.forEach((header, i) => {
         record[header] = enforceCellLength(values[i] ?? "");
+        addText(header, record[header]);
       });
       rows.push(record);
     }

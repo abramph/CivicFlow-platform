@@ -1,72 +1,62 @@
-import { parentPort, workerData } from "node:worker_threads";
+import { writeFileSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 import { parseSpreadsheetBuffer, SpreadsheetValidationError } from "./spreadsheet-parser";
 
 /**
- * Worker-isolation follow-up (Security Patch A deployment review) --
- * this file runs INSIDE a worker_threads Worker, never in the main
- * Next.js process. It is compiled to plain CommonJS by
- * scripts/build-worker.mjs (see that file's header comment for why) and
- * must stay free of any `@/...` path-alias import or project dependency
- * beyond spreadsheet-parser.ts itself -- no Prisma client, no session,
- * no filesystem target, no network client, nothing that would give a
- * malicious file's parse a way to reach anything beyond its own bytes.
+ * Reads one uploaded spreadsheet in a short-lived process of its own, started
+ * by spreadsheet-parser-worker-client.ts. Compiled by scripts/build-worker.mjs,
+ * so it must not import anything through "@/".
  *
- * Message contract (parent -> worker, via `workerData` at construction --
- * a worker_threads Worker cannot be reused across requests in this
- * design, so there is exactly one message in and one message out):
- *   workerData: { buffer: ArrayBuffer; claimedExtension: string }
+ * A worker thread isn't enough: when V8 can't get memory for one large object
+ * it ends the whole process, not just the thread.
  *
- * Response contract (worker -> parent, via a single postMessage):
- *   { ok: true; rows: Record<string, string>[] }
- *   { ok: false; reason: string; message: string }
- *
- * Deliberately plain data only -- an array of plain row objects and
- * strings. No class instances, no ExcelJS Workbook/Worksheet objects, no
- * formulas, nothing that structured clone would need to reconstruct
- * beyond arrays/objects/strings. The parent re-validates and rebuilds
- * every row on a null-prototype base again on receipt (see
- * spreadsheet-parser-worker-client.ts) -- structured clone does not
- * preserve Object.create(null), confirmed directly, not assumed.
+ * In:  the file on stdin, its extension as the argument.
+ * Out: { ok: true, columns: string[], rows: string[][] }
+ *      { ok: false, reason: string, message: string }
  */
 
-interface WorkerRequest {
-  buffer: ArrayBuffer;
-  claimedExtension: string;
-}
+const MAX_PROCESS_BYTES = 768 * 1024 * 1024;
 
-interface WorkerSuccessResponse {
-  ok: true;
-  rows: Record<string, string>[];
-}
-
-interface WorkerFailureResponse {
-  ok: false;
-  reason: string;
-  message: string;
+async function readInput(): Promise<Buffer> {
+  const pieces: Buffer[] = [];
+  for await (const piece of process.stdin) pieces.push(piece as Buffer);
+  return Buffer.concat(pieces);
 }
 
 async function run(): Promise<void> {
-  if (!parentPort) {
-    throw new Error("spreadsheet-parser-worker-entry must run inside a worker_threads Worker.");
-  }
-
-  const { buffer, claimedExtension } = workerData as WorkerRequest;
-
+  let answer: string;
   try {
-    const nodeBuffer = Buffer.from(buffer);
-    const { rows } = await parseSpreadsheetBuffer(nodeBuffer, claimedExtension);
-    const response: WorkerSuccessResponse = { ok: true, rows };
-    parentPort.postMessage(response);
+    const { rows } = await parseSpreadsheetBuffer(await readInput(), process.argv[2] ?? "");
+    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    // Column names are sent once, not with every row.
+    answer = JSON.stringify({ ok: true, columns, rows: rows.map((row) => columns.map((column) => row[column])) });
   } catch (error) {
-    const response: WorkerFailureResponse =
+    // Never the original text of another error: it could quote the file.
+    answer = JSON.stringify(
       error instanceof SpreadsheetValidationError
         ? { ok: false, reason: error.reason, message: error.message }
-        // Never forward a raw internal exception's text across the worker
-        // boundary -- same error-sanitization rule as the rest of this
-        // module (see spreadsheet-parser.ts's own module comment).
-        : { ok: false, reason: "MALFORMED_WORKBOOK", message: "This file could not be processed." };
-    parentPort.postMessage(response);
+        : { ok: false, reason: "MALFORMED_WORKBOOK", message: "This file could not be processed." }
+    );
   }
+  process.stdout.write(answer, () => process.exit(0));
 }
 
-run();
+// If the server runs short of memory, Linux should end this process, not the web server.
+try {
+  writeFileSync("/proc/self/oom_score_adj", "1000");
+} catch {
+  // Not Linux.
+}
+
+// Buffers aren't covered by --max-old-space-size, and parsing blocks this
+// thread, so another one keeps watch.
+const guard = new Worker(
+  `const { parentPort } = require("node:worker_threads");
+   setInterval(() => {
+     if (process.memoryUsage.rss() > ${MAX_PROCESS_BYTES}) process.kill(process.pid, "SIGKILL");
+   }, 10);
+   parentPort.postMessage("watching");`,
+  { eval: true, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 16 } }
+);
+guard.once("message", () => void run());
+guard.once("error", () => process.exit(1));

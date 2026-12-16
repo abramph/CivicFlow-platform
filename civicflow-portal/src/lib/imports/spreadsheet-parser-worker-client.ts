@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -9,39 +9,11 @@ import {
 } from "./spreadsheet-parser";
 
 /**
- * Worker-isolation follow-up (Security Patch A deployment review).
- *
- * Why this exists: the previous design ran parseSpreadsheetBuffer()
- * directly in the main Next.js process, guarded only by a
- * Promise.race/setTimeout "timeout" and a pre-decompression byte budget.
- * Proven directly (not assumed) during this review: that timeout cannot
- * preempt synchronous CPU-bound work or synchronous memory allocation --
- * Node is single-threaded, and a long synchronous loop (the shape of
- * ExcelJS's eachRow() callback or the CSV state machine's while loop)
- * never yields the stack back to the event loop until it returns on its
- * own, so the timer callback that would reject the race cannot fire
- * until the work has already fully executed. A byte-budget preflight
- * check is also only as good as the attacker-controlled metadata it
- * reads (ZIP-declared sizes) -- useful as an early, cheap rejection, but
- * not a hard memory boundary on its own.
- *
- * This module moves the actual parse into a worker_threads Worker with a
- * real, enforced heap ceiling (`resourceLimits`) and a parent-side
- * wall-clock timeout that CAN fire on schedule, because the parent's
- * event loop is a different thread from the one running the parse.
- * Verified directly this review: a worker that exceeds its
- * resourceLimits heap budget terminates with a clean 'error' event and
- * the parent process's own PID/liveness is completely unaffected; a
- * parent-side setTimeout fires on schedule while a worker is still deep
- * in synchronous CPU-bound work.
- *
- * Also verified directly: structured clone (how postMessage moves data
- * across the worker boundary) does NOT preserve Object.create(null) --
- * a row built as a null-prototype object inside the worker arrives back
- * in the parent as an ordinary {}-prototype object. This module rebuilds
- * every row onto a fresh null-prototype object after receiving the
- * worker's result, rather than assuming the safety property survived
- * the boundary.
+ * Reads an uploaded spreadsheet in a process of its own
+ * (spreadsheet-parser-worker-entry.ts), so that a file that needs too much
+ * memory or time can only end that process. The parent's timer keeps working
+ * while the file is read, and everything that comes back is checked again and
+ * rebuilt on objects without a prototype.
  */
 
 const WORKER_RESULT_LIMITS = {
@@ -52,77 +24,23 @@ const WORKER_RESULT_LIMITS = {
   maxColumns: SPREADSHEET_LIMITS.maxColumns,
   maxCells: SPREADSHEET_LIMITS.maxCells,
   maxFieldLength: SPREADSHEET_LIMITS.maxCellLength,
-  /** Bounds the total size of the structured-clone payload itself,
-   * independent of the row/column/cell counts above (a pathological
-   * shape could still pass those individually while producing an
-   * enormous serialized result). Measured directly, not guessed: the
-   * near-byte-budget legitimate worst case (50,000 rows x the largest
-   * real template's 13 columns, declaring ~94.85MB uncompressed -- see
-   * DEFAULT_OPTIONS's comment below) serializes to ~65.95MB. 100MB
-   * leaves real margin above that measured worst case. Was previously
-   * 200MB with no measurement behind it -- and, separately, was never
-   * actually enforced anywhere in this file at all until this pass (see
-   * the check added in parseSpreadsheetBufferIsolated below). */
+  /** All text together. The reader has a lower limit of its own. */
   maxSerializedBytes: 100 * 1024 * 1024,
 };
 
 export interface WorkerParseOptions {
-  /** Hard wall-clock ceiling; the worker is terminated if this elapses. */
+  /** Hard wall-clock ceiling; the process is ended if this elapses. */
   timeoutMs?: number;
-  /** V8 heap ceiling for the worker thread. */
+  /** V8 heap ceiling for the process. */
   maxOldGenerationSizeMb?: number;
   maxYoungGenerationSizeMb?: number;
-  stackSizeMb?: number;
 }
 
 const DEFAULT_OPTIONS: Required<WorkerParseOptions> = {
   timeoutMs: SPREADSHEET_LIMITS.parseTimeoutMs,
-  // Production-path follow-up -- re-measured from scratch under
-  // NODE_ENV=production against the real compiled worker artifact (not
-  // the earlier measurement, which mixed in-process fixture-construction
-  // overhead into its own "before" baseline and materially understated
-  // the real number). Method: binary-search the minimum
-  // maxOldGenerationSizeMb that still lets a genuinely worst-case
-  // LEGITIMATE workbook parse successfully, confirmed reliable across
-  // repeated runs, not a single lucky pass.
-  //
-  // Two worst-case shapes were measured, since row COUNT (not raw byte
-  // size) turned out to be the dominant memory driver -- ExcelJS's
-  // internal object graph (parsed XML/shared-strings/row-cell
-  // structures) scales with row count roughly independent of how much
-  // of the declared-uncompressed budget those rows actually use:
-  //   - 50,000 rows x 13 columns (largest real template, hoa-properties)
-  //     at realistic content length: minimum working ceiling 320MB.
-  //   - 50,000 rows x 13 columns padded to ~94.85MB declared-uncompressed
-  //     (95% of the 100MB budget -- the largest legitimate-shaped file
-  //     that can ever pass the ZIP preflight and reach the worker at
-  //     all): minimum working ceiling 352MB.
-  // 384MB was then confirmed reliable (3+ consecutive runs, no flakes)
-  // against both. This is BELOW the previous 512MB, but ABOVE this
-  // review's own stated 256MB preference -- 256MB was directly tested
-  // and reliably failed (WORKER_CRASHED) against both shapes above, so
-  // the higher figure is what the measurement actually supports, not a
-  // default kept out of inertia. Reducing maxUncompressedBytes further
-  // was considered and rejected: re-measuring at a hypothetical 50MB
-  // budget still required a 320MB ceiling for the same 50,000-row shape,
-  // confirming row count, not the byte budget, is what would need to
-  // shrink to meaningfully lower this number further -- a maxRows change
-  // is a product-scope decision outside this security patch.
-  //
-  // Combined-total context (also measured, not assumed): idle
-  // NODE_ENV=production `next start` (after boot + a few light
-  // unauthenticated requests) uses ~203MB real Working Set on this
-  // machine. Worst-case combined RSS during one active parse (this
-  // measurement's own process, not a full Next.js server) peaked at
-  // ~631MB from a ~71MB idle base -- i.e. a ~560MB delta. Added to the
-  // real ~203MB Next.js baseline, worst-case total is estimated around
-  // 650-800MB on a 1 GiB container: tight, but with real headroom left,
-  // and the admission controller (parse-admission.ts) specifically
-  // exists to keep this to ONE concurrent occurrence rather than letting
-  // it compound.
+  // The largest file allowed (50,000 rows, 13 columns) needs about 350 MB.
   maxOldGenerationSizeMb: 384,
   maxYoungGenerationSizeMb: 64,
-  stackSizeMb: 8,
 };
 
 const COMPILED_WORKER_PATH = join(process.cwd(), "dist-workers", "spreadsheet-parser-worker-entry.js");
@@ -160,7 +78,9 @@ function resolveWorkerScript(): { path: string; execArgv: string[] } | null {
 
 interface WorkerSuccessResponse {
   ok: true;
-  rows: Record<string, string>[];
+  /** Names for the values in each row, in order. */
+  columns: string[];
+  rows: string[][];
 }
 interface WorkerFailureResponse {
   ok: false;
@@ -270,13 +190,27 @@ function validateAndRebuildRows(rows: unknown[]): Record<string, string>[] {
   });
 }
 
+/** Gives each row its column names. Anything unexpected is refused. */
+function nameColumns(response: WorkerSuccessResponse): Record<string, string>[] {
+  const { columns, rows } = response;
+  if (!Array.isArray(columns) || !columns.every((c) => typeof c === "string") || !rows.every((r) => Array.isArray(r) && r.length === columns.length)) {
+    throw invalidResult();
+  }
+  return rows.map((values) => {
+    const row = Object.create(null) as Record<string, string>;
+    columns.forEach((column, i) => {
+      row[column] = values[i];
+    });
+    return row;
+  });
+}
+
+const invalidResult = () => new SpreadsheetValidationError("WORKER_RESULT_INVALID", "The parsed file's structure could not be validated.");
+const crashed = () => new SpreadsheetValidationError("WORKER_CRASHED", "This file is too complex to import. Copy the rows to a new workbook, or save it as a CSV file, and try again.");
+
 /**
- * Parses an uploaded spreadsheet buffer in an isolated worker thread.
- * Same contract as parseSpreadsheetBuffer() (throws
- * SpreadsheetValidationError on any rejection, including every new
- * isolation-boundary failure mode) so every existing call site's
- * `catch (error) { if (error instanceof SpreadsheetValidationError) }`
- * handling keeps working unchanged.
+ * Same contract as parseSpreadsheetBuffer(): throws SpreadsheetValidationError
+ * for every rejection, including a reader that ran out of time or memory.
  */
 export async function parseSpreadsheetBufferIsolated(
   buffer: Buffer,
@@ -284,110 +218,71 @@ export async function parseSpreadsheetBufferIsolated(
   options: WorkerParseOptions = {}
 ): Promise<ParsedSpreadsheet> {
   const opts = { ...DEFAULT_OPTIONS, ...options };
+  const extension = claimedExtension.toLowerCase().replace(/^\./, "");
   const resolved = resolveWorkerScript();
   if (!resolved) {
-    // Fail closed -- no worker is created, no bytes are touched, no
-    // parse is attempted. Structurally guarantees no persistent
-    // mutation can follow, the same way every other rejection in this
-    // module does (thrown before any caller's import/write function is
-    // ever reached).
+    // Fail closed: nothing is started and nothing is read.
     throw new SpreadsheetValidationError(
       "PARSER_UNAVAILABLE",
       "The file import service is temporarily unavailable. Please try again shortly."
     );
   }
-  const { path: workerPath, execArgv } = resolved;
 
-  // ArrayBuffer.prototype.slice always copies into a freshly allocated
-  // buffer (never shares memory with the source) -- this guarantees the
-  // ArrayBuffer transferred to the worker contains EXACTLY the uploaded
-  // file's bytes and nothing else, even when the source Buffer is a
-  // slice of Node's shared internal allocation pool (small Buffers from
-  // Buffer.allocUnsafe/Buffer.from(string) etc. can have a `.buffer`
-  // larger than, and shared with, unrelated allocations -- transferring
-  // that underlying ArrayBuffer directly would neuter memory other code
-  // still holds a live reference into).
-  // Buffer.from(bytes)/file.arrayBuffer() never produce a
-  // SharedArrayBuffer-backed Buffer in this codebase; ArrayBuffer#slice
-  // always returns the same concrete type as its source, but TS's
-  // Node+DOM lib types `.buffer` as the union since Buffer extends
-  // Uint8Array<ArrayBufferLike>.
-  const exactCopy = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
-
-  return new Promise<ParsedSpreadsheet>((resolve, reject) => {
+  const output = await new Promise<Buffer>((resolve, reject) => {
+    const reader = spawn(
+      process.execPath,
+      [
+        `--max-old-space-size=${opts.maxOldGenerationSizeMb}`,
+        `--max-semi-space-size=${Math.max(1, Math.floor(opts.maxYoungGenerationSizeMb / 3))}`,
+        ...resolved.execArgv,
+        resolved.path,
+        extension.slice(0, 20),
+      ],
+      // No secrets: the reader gets none of the server's environment.
+      { stdio: ["pipe", "pipe", "ignore"], env: { NODE_ENV: process.env.NODE_ENV ?? "development" } }
+    );
+    const pieces: Buffer[] = [];
+    let size = 0;
     let settled = false;
-    let worker: Worker;
-    try {
-      worker = new Worker(workerPath, {
-        workerData: { buffer: exactCopy, claimedExtension },
-        transferList: [exactCopy],
-        resourceLimits: {
-          maxOldGenerationSizeMb: opts.maxOldGenerationSizeMb,
-          maxYoungGenerationSizeMb: opts.maxYoungGenerationSizeMb,
-          stackSizeMb: opts.stackSizeMb,
-        },
-        execArgv,
-      });
-    } catch {
-      reject(new SpreadsheetValidationError("WORKER_CRASHED", "This file could not be processed."));
-      return;
-    }
-
-    const finish = (fn: () => void) => {
+    const finish = (error: Error | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      fn();
-      // Reclaim the thread promptly rather than waiting for GC -- safe to
-      // call even if the worker already exited on its own.
-      worker.terminate().catch(() => {});
+      reader.kill("SIGKILL");
+      if (error) reject(error);
+      else resolve(Buffer.concat(pieces));
     };
+    const timer = setTimeout(
+      () => finish(new SpreadsheetValidationError("WORKER_TIMEOUT", "This file took too long to process and was rejected.")),
+      opts.timeoutMs
+    );
 
-    const timer = setTimeout(() => {
-      finish(() => reject(new SpreadsheetValidationError("WORKER_TIMEOUT", "This file took too long to process and was rejected.")));
-    }, opts.timeoutMs);
-
-    worker.once("message", (raw: unknown) => {
-      finish(() => {
-        if (!isWorkerResponse(raw)) {
-          reject(new SpreadsheetValidationError("WORKER_RESULT_INVALID", "The parsed file's structure could not be validated."));
-          return;
-        }
-        if (raw.ok === false) {
-          const reason = isKnownReason(raw.reason) ? raw.reason : "WORKER_CRASHED";
-          reject(new SpreadsheetValidationError(reason, raw.message));
-          return;
-        }
-        if (raw.rows.length > WORKER_RESULT_LIMITS.maxRows) {
-          reject(new SpreadsheetValidationError("WORKER_RESULT_INVALID", "The parsed file's structure could not be validated."));
-          return;
-        }
-        try {
-          const safeRows = validateAndRebuildRows(raw.rows);
-          const format = claimedExtension.toLowerCase().replace(/^\./, "") === "csv" ? "csv" : "xlsx";
-          resolve({ format, rows: safeRows });
-        } catch (error) {
-          reject(error instanceof SpreadsheetValidationError ? error : new SpreadsheetValidationError("WORKER_RESULT_INVALID", "The parsed file's structure could not be validated."));
-        }
-      });
-    });
-
-    worker.once("error", () => {
-      // Never forward the raw worker error (may include stack traces
-      // referencing file content) across this boundary either.
-      finish(() => reject(new SpreadsheetValidationError("WORKER_CRASHED", "This file could not be processed.")));
-    });
-
-    worker.once("exit", (code) => {
+    reader.once("error", () => finish(crashed()));
+    reader.once("close", (code) => finish(code === 0 ? null : crashed()));
+    reader.stdout.on("data", (piece: Buffer) => {
       if (settled) return;
-      // A clean exit always follows a 'message' (settled=true already);
-      // reaching here with settled=false means the worker exited without
-      // ever posting a result -- itself a crash from this module's
-      // perspective (SIGKILL'd by the OS, an OOM the resourceLimits
-      // guard didn't catch cleanly as an 'error' event, etc.).
-      finish(() => reject(new SpreadsheetValidationError("WORKER_CRASHED", `This file could not be processed (worker exited with code ${code}).`)));
+      size += piece.length;
+      if (size > WORKER_RESULT_LIMITS.maxSerializedBytes) return finish(invalidResult());
+      pieces.push(piece);
     });
+    reader.stdout.on("error", () => {});
+    // The reader may end before it has taken the whole file.
+    reader.stdin.on("error", () => {});
+    reader.stdin.end(buffer);
   });
+
+  let answer: unknown;
+  try {
+    answer = JSON.parse(output.toString("utf-8"));
+  } catch {
+    throw invalidResult();
+  }
+  if (!isWorkerResponse(answer)) throw invalidResult();
+  if (answer.ok === false) {
+    throw new SpreadsheetValidationError(isKnownReason(answer.reason) ? answer.reason : "WORKER_CRASHED", answer.message);
+  }
+  if (answer.rows.length > WORKER_RESULT_LIMITS.maxRows) throw invalidResult();
+  return { format: extension === "csv" ? "csv" : "xlsx", rows: validateAndRebuildRows(nameColumns(answer)) };
 }
 
 /** Test-only access to this module's internal validation helpers -- the
