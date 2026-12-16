@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, renameSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
@@ -224,27 +225,27 @@ describe("parseSpreadsheetBufferIsolated -- exact ArrayBuffer transfer isolation
 });
 
 /**
- * Production-path follow-up -- fail-closed worker resolution. Manipulates
- * the REAL compiled artifact on disk (dist-workers/spreadsheet-parser-
- * worker-entry.js, produced by `npm run build-worker`/the build step)
- * rather than mocking fs, since the actual runtime existsSync() check
- * against the actual file is exactly the behavior under test. The
- * artifact is always restored, even if a test fails partway through.
+ * Fail-closed worker resolution. The "missing" cases load the module with an
+ * empty folder as the project folder, so the real existsSync() check runs
+ * without touching the compiled file, which other test files use meanwhile.
  */
 describe("parseSpreadsheetBufferIsolated -- fail-closed production worker resolution", () => {
   const artifactPath = join(process.cwd(), "dist-workers", "spreadsheet-parser-worker-entry.js");
-  const movedAsidePath = `${artifactPath}.test-moved-aside`;
   const originalNodeEnv = process.env.NODE_ENV;
+  let emptyFolder = "";
 
-  function moveArtifactAside() {
-    if (existsSync(artifactPath)) renameSync(artifactPath, movedAsidePath);
-  }
-  function restoreArtifact() {
-    if (existsSync(movedAsidePath)) renameSync(movedAsidePath, artifactPath);
+  async function withoutArtifact() {
+    emptyFolder = mkdtempSync(join(tmpdir(), "no-worker-"));
+    vi.resetModules();
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(emptyFolder);
+    const client = await import("../spreadsheet-parser-worker-client");
+    cwd.mockRestore();
+    return client.parseSpreadsheetBufferIsolated;
   }
 
   afterEach(() => {
-    restoreArtifact();
+    if (emptyFolder) rmSync(emptyFolder, { recursive: true, force: true });
+    emptyFolder = "";
     if (originalNodeEnv === undefined) delete (process.env as { NODE_ENV?: string }).NODE_ENV;
     else (process.env as { NODE_ENV?: string }).NODE_ENV = originalNodeEnv;
   });
@@ -257,25 +258,25 @@ describe("parseSpreadsheetBufferIsolated -- fail-closed production worker resolu
   }, 15000);
 
   it("fails closed with PARSER_UNAVAILABLE when the compiled artifact is missing under NODE_ENV=production -- no dev-runtime fallback, no worker created", async () => {
-    moveArtifactAside();
+    const parseWithout = await withoutArtifact();
     (process.env as { NODE_ENV?: string }).NODE_ENV = "production";
     const buffer = Buffer.from("a,b\n1,2\n", "utf-8");
-    await expect(parseSpreadsheetBufferIsolated(buffer, "csv")).rejects.toMatchObject({ reason: "PARSER_UNAVAILABLE" });
+    await expect(parseWithout(buffer, "csv")).rejects.toMatchObject({ reason: "PARSER_UNAVAILABLE" });
   }, 15000);
 
   it("still allows the source-file fallback when the compiled artifact is missing OUTSIDE production (e.g. NODE_ENV unset, matching real Vitest runs)", async () => {
-    moveArtifactAside();
+    const parseWithout = await withoutArtifact();
     delete (process.env as { NODE_ENV?: string }).NODE_ENV;
     const buffer = Buffer.from("a,b\n1,2\n", "utf-8");
-    const result = await parseSpreadsheetBufferIsolated(buffer, "csv");
+    const result = await parseWithout(buffer, "csv");
     expect(result.rows).toEqual([{ a: "1", b: "2" }]);
   }, 15000);
 
   it("still allows the source-file fallback under NODE_ENV=test (another explicitly non-production value)", async () => {
-    moveArtifactAside();
+    const parseWithout = await withoutArtifact();
     (process.env as { NODE_ENV?: string }).NODE_ENV = "test";
     const buffer = Buffer.from("a,b\n1,2\n", "utf-8");
-    const result = await parseSpreadsheetBufferIsolated(buffer, "csv");
+    const result = await parseWithout(buffer, "csv");
     expect(result.rows).toEqual([{ a: "1", b: "2" }]);
   }, 15000);
 });
