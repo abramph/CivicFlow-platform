@@ -13,7 +13,7 @@ import { withUpload } from "@/lib/uploads/read-upload";
 import { readMapping } from "@/lib/imports/column-mapping";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { withImportTurn } from "@/lib/imports/import-turn";
-import { isSmallSpreadsheet, parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
+import { readIfSmall, parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 
 export const runtime = "nodejs";
 
@@ -134,7 +134,18 @@ export async function POST(request: Request) {
       validateMapping(importKind, new Set(Object.values(columnMapping)));
 
       const buffer = Buffer.from(await file.arrayBuffer());
-      const small = await isSmallSpreadsheet(buffer, claimedExt, organizationId);
+      let small = false;
+      try {
+        small = (await readIfSmall(buffer, claimedExt, organizationId)) !== null;
+      } catch (error) {
+        if (error instanceof ParseAdmissionDeniedError) {
+          return Response.json(
+            { ok: false, error: error.message, retryAfterSeconds: error.retryAfterSeconds },
+            { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } }
+          );
+        }
+        // The analysis reports anything else that is wrong with the file.
+      }
       return withImportTurn(organizationId, async () => {
         const fileHash = hashFileBuffer(buffer);
 

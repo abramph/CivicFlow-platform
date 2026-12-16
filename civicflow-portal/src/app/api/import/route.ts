@@ -9,7 +9,7 @@ import { PERMISSIONS } from "@/lib/rbac";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { withImportTurn } from "@/lib/imports/import-turn";
-import { isSmallSpreadsheet, parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
+import { readIfSmall, parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 import { withUpload } from "@/lib/uploads/read-upload";
 import { readMapping } from "@/lib/imports/column-mapping";
 import { listDatabaseTables, readDatabaseTable } from "@/lib/imports/desktop-database";
@@ -30,6 +30,23 @@ const MAX_BYTES = 20 * 1024 * 1024;
 async function parseSpreadsheet(buffer: Buffer, extension: string, organizationId: string, previewRows: number): Promise<ParsedFile> {
   const { rows, totalRows } = await parseUploadedSpreadsheet(buffer, extension, organizationId, { previewRows });
   return { rows, totalRows: totalRows ?? rows.length };
+}
+
+/** The answer for a file that could not be read. */
+function readFailure(err: unknown): Response {
+  if (err instanceof ParseAdmissionDeniedError) {
+    return Response.json(
+      { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
+      { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
+    );
+  }
+  if (err instanceof SpreadsheetValidationError) {
+    return Response.json({ error: err.message }, { status: 400 });
+  }
+  if (String(err).includes("table_required")) {
+    return Response.json({ error: "Please select a table from the SQLite file." }, { status: 400 });
+  }
+  throw err;
 }
 
 const PREVIEW_ROWS = 5;
@@ -221,6 +238,7 @@ export async function POST(request: Request) {
       const buffer = Buffer.from(await file.arrayBuffer());
       const ext = file.name.toLowerCase().split(".").pop();
       const isSqlite = ext === "db" || ext === "sqlite";
+      let ready: ParsedFile | null = null;
       const work = async (): Promise<Response> => {
         let rows: Record<string, string>[];
         let totalRows: number;
@@ -229,21 +247,9 @@ export async function POST(request: Request) {
           if (isSqlite && listTables) {
             return Response.json({ ok: true, tables: await listDatabaseTables(organizationId, buffer) });
           }
-          ({ rows, totalRows } = await parseFile(buffer, file.name, organizationId, preview ? PREVIEW_ROWS : 0, table));
+          ({ rows, totalRows } = ready ?? await parseFile(buffer, file.name, organizationId, preview ? PREVIEW_ROWS : 0, table));
         } catch (err) {
-          if (err instanceof ParseAdmissionDeniedError) {
-            return Response.json(
-              { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
-              { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
-            );
-          }
-          if (err instanceof SpreadsheetValidationError) {
-            return Response.json({ error: err.message }, { status: 400 });
-          }
-          if (String(err).includes("table_required")) {
-            return Response.json({ error: "Please select a table from the SQLite file." }, { status: 400 });
-          }
-          throw err;
+          return readFailure(err);
         }
 
         if (rows.length === 0) {
@@ -279,10 +285,19 @@ export async function POST(request: Request) {
 
         return Response.json({ ok: true, imported, errors, total: rows.length });
       };
-      // A list of tables exists only for a database; other files are imported.
-      if (preview || (isSqlite && listTables)) return work();
-      const small = !isSqlite && (await isSmallSpreadsheet(buffer, ext ?? "", organizationId));
-      return withImportTurn(organizationId, work, small);
+      const isSpreadsheet = ext === "csv" || ext === "xlsx";
+      // A list of tables exists only for a database, and other kinds of files
+      // are refused without being read.
+      if (preview || (isSqlite ? listTables : !isSpreadsheet)) return work();
+      if (isSpreadsheet) {
+        try {
+          const parsed = await readIfSmall(buffer, ext, organizationId);
+          if (parsed) ready = { rows: parsed.rows, totalRows: parsed.rows.length };
+        } catch (err) {
+          return readFailure(err);
+        }
+      }
+      return withImportTurn(organizationId, work, ready !== null);
     });
   });
 }

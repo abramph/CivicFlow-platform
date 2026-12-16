@@ -31,6 +31,8 @@ const WORKER_RESULT_LIMITS = {
 export interface WorkerParseOptions {
   /** Only the first rows are sent back; the whole file is still checked. 0 means all. */
   previewRows?: number;
+  /** Send all the rows of a small file, whatever previewRows says. */
+  allIfSmall?: boolean;
   /** Hard wall-clock ceiling; the process is ended if this elapses. */
   timeoutMs?: number;
   /** V8 heap ceiling for the process. */
@@ -40,6 +42,7 @@ export interface WorkerParseOptions {
 
 const DEFAULT_OPTIONS: Required<WorkerParseOptions> = {
   previewRows: 0,
+  allIfSmall: false,
   timeoutMs: SPREADSHEET_LIMITS.parseTimeoutMs,
   // The largest file allowed (50,000 rows, 13 columns) needs about 350 MB.
   maxOldGenerationSizeMb: 384,
@@ -243,6 +246,7 @@ export async function parseSpreadsheetBufferIsolated(
         resolved.path,
         extension.slice(0, 20),
         String(opts.previewRows),
+        opts.allIfSmall ? "1" : "",
       ],
       // No secrets: the reader gets none of the server's environment.
       { stdio: ["pipe", "pipe", "ignore"], env: { NODE_ENV: process.env.NODE_ENV ?? "development" } }

@@ -27,14 +27,13 @@ export async function parseUploadedSpreadsheet(
   return withParseAdmission(organizationId, () => parseSpreadsheetBufferIsolated(buffer, claimedExtension, options));
 }
 
-/** Whether an import can skip the turn in import-turn.ts. The file itself doesn't tell. */
-export async function isSmallSpreadsheet(buffer: Buffer, claimedExtension: string, organizationId: string): Promise<boolean> {
-  try {
-    return (await parseUploadedSpreadsheet(buffer, claimedExtension, organizationId, { previewRows: 1 })).small === true;
-  } catch {
-    // The import itself reports what is wrong.
-    return false;
-  }
+/**
+ * All the rows when the file is small, so it is read only once and can skip the
+ * turn in import-turn.ts. Null when it is large: read it again in its turn.
+ */
+export async function readIfSmall(buffer: Buffer, claimedExtension: string, organizationId: string): Promise<ParsedSpreadsheet | null> {
+  const parsed = await parseUploadedSpreadsheet(buffer, claimedExtension, organizationId, { previewRows: 1, allIfSmall: true });
+  return parsed.small ? parsed : null;
 }
 
 export { ParseAdmissionDeniedError } from "./parse-admission";

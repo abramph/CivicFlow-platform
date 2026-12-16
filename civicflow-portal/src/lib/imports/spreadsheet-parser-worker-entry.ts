@@ -10,8 +10,8 @@ import { parseSpreadsheetBuffer, SpreadsheetValidationError } from "./spreadshee
  * A worker thread isn't enough: when V8 can't get memory for one large object
  * it ends the whole process, not just the thread.
  *
- * In:  the file on stdin; its extension and, for a preview, how many rows to
- *      send back, as arguments.
+ * In:  the file on stdin; as arguments its extension, how many rows to send
+ *      back (0 for all), and "1" to send all the rows of a small file anyway.
  * Out: { ok: true, columns: string[], rows: string[][], totalRows: number, small: boolean }
  *      { ok: false, reason: string, message: string }
  */
@@ -33,7 +33,7 @@ async function run(): Promise<void> {
     let text = 0;
     for (const row of rows) for (const column of columns) text += row[column].length;
     const small = rows.length * columns.length <= 100_000 && text <= 2_000_000;
-    const wanted = Number(process.argv[3]) || rows.length;
+    const wanted = (small && process.argv[4] === "1") || !Number(process.argv[3]) ? rows.length : Number(process.argv[3]);
     answer = JSON.stringify({ ok: true, totalRows: rows.length, small, columns, rows: rows.slice(0, wanted).map((row) => columns.map((column) => row[column])) });
   } catch (error) {
     // Never the original text of another error: it could quote the file.
