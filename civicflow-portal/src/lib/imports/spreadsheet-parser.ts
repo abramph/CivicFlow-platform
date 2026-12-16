@@ -762,6 +762,8 @@ async function parseCsvRows(buffer: Buffer): Promise<Record<string, string>[]> {
 export interface ParsedSpreadsheet {
   format: SpreadsheetFormat;
   rows: Record<string, string>[];
+  /** All rows in the file, when `rows` holds only the first few. */
+  totalRows?: number;
 }
 
 /**

@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { completeMobileLogin } from "@/lib/mobile-auth";
 import { prisma } from "@/lib/prisma";
@@ -63,7 +64,7 @@ export async function POST(request: Request) {
 
     if (normalizedCode.length === 8) {
       for (let i = 0; i < user.mfaBackupCodes.length; i++) {
-        const match = await bcrypt.compare(normalizedCode.toUpperCase(), user.mfaBackupCodes[i]);
+        const match = await inPasswordTurn(() => bcrypt.compare(normalizedCode.toUpperCase(), user.mfaBackupCodes[i]));
         if (match) {
           const remaining = [...user.mfaBackupCodes];
           remaining.splice(i, 1);

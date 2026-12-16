@@ -4,6 +4,7 @@ import { FormEvent, useState } from "react";
 import { getSession, signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { PASSWORD_BUSY_MESSAGE } from "@/lib/password-busy";
 
 /** Only the QR attendance check-in link ever needs to survive a login
  * detour — validated strictly (exact pathname, nothing else) so this can't
@@ -46,6 +47,12 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
 
       if (result?.error === "TooManyAttempts") {
         setError("Too many sign-in attempts for this account. Please wait 15 minutes and try again, or reset your password.");
+        setSubmitting(false);
+        return;
+      }
+
+      if (result?.error === PASSWORD_BUSY_MESSAGE) {
+        setError(PASSWORD_BUSY_MESSAGE);
         setSubmitting(false);
         return;
       }

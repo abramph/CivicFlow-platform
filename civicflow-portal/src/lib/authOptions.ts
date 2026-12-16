@@ -2,6 +2,7 @@ import { clientAddressFromHeaders, countSignInAttempt, countSignInAttemptFromAdd
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { prisma } from "@/lib/prisma";
 import { getEffectivePermissions } from "@/lib/role-permissions";
 import { resolveActiveOrganization, getUserOrgMemberships } from "@/lib/org-context";
@@ -91,7 +92,7 @@ export const authOptions: NextAuthOptions = {
         const user = await prisma.user.findUnique({ where: { email } });
         if (!user || user.deletedAt) return null;
 
-        const valid = await bcrypt.compare(password, user.passwordHash);
+        const valid = await inPasswordTurn(() => bcrypt.compare(password, user.passwordHash));
         if (!valid) return null;
 
         if (!user.emailVerified && process.env.NODE_ENV === "production") return null;

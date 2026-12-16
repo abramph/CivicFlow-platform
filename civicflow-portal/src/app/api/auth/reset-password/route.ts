@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { prisma } from "@/lib/prisma";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
       throw new ValidationError(result.error);
     }
 
-    const passwordHash = await bcrypt.hash(input.password, 12);
+    const passwordHash = await inPasswordTurn(() => bcrypt.hash(input.password, 12));
     await prisma.user.update({
       where: { id: result.userId },
       // Also revokes every outstanding mobile session — a password reset is

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { transitionImportBatch } from "@/lib/imports/batch-state-machine";
 import { getImportSourceFile } from "@/lib/imports/storage";
 import { SpreadsheetValidationError } from "@/lib/imports/spreadsheet-parser";
+import { holdImport } from "@/lib/imports/import-turn";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 import {
   computeRowFingerprint,
@@ -257,7 +258,14 @@ export async function analyzePendingBatches(limit = ANALYZE_BATCH_LIMIT): Promis
     orderBy: { uploadedAt: "asc" },
   });
   for (const batch of batches) {
-    await analyzeBatch(batch.id, batch.organizationId);
+    // A batch that has to wait stays UPLOADED for the next run.
+    const release = holdImport(batch.organizationId);
+    if (!release) continue;
+    try {
+      await analyzeBatch(batch.id, batch.organizationId);
+    } finally {
+      release();
+    }
   }
   return { processed: batches.length };
 }

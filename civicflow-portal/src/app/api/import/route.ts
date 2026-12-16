@@ -8,6 +8,7 @@ import { requireHoaPropertyWrite, requireHoaResidentWrite } from "@/lib/hoa/guar
 import { PERMISSIONS } from "@/lib/rbac";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
+import { withImportTurn } from "@/lib/imports/import-turn";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 import { withUpload } from "@/lib/uploads/read-upload";
 import { readMapping } from "@/lib/imports/column-mapping";
@@ -26,16 +27,20 @@ const MAX_BYTES = 20 * 1024 * 1024;
  * thread behind organization-scoped admission control, rather than
  * directly in this request's own event loop. Rejections surface as the
  * caller's existing plain-message convention. */
-async function parseSpreadsheet(buffer: Buffer, extension: string, organizationId: string): Promise<Record<string, string>[]> {
-  const { rows } = await parseUploadedSpreadsheet(buffer, extension, organizationId);
-  return rows;
+async function parseSpreadsheet(buffer: Buffer, extension: string, organizationId: string, previewRows: number): Promise<ParsedFile> {
+  const { rows, totalRows } = await parseUploadedSpreadsheet(buffer, extension, organizationId, { previewRows });
+  return { rows, totalRows: totalRows ?? rows.length };
 }
 
-async function parseFile(buffer: Buffer, filename: string, organizationId: string, table?: string): Promise<Record<string, string>[]> {
+const PREVIEW_ROWS = 5;
+type ParsedFile = { rows: Record<string, string>[]; totalRows: number };
+
+async function parseFile(buffer: Buffer, filename: string, organizationId: string, previewRows: number, table?: string): Promise<ParsedFile> {
   const ext = filename.toLowerCase().split(".").pop() ?? "";
   if (ext === "db" || ext === "sqlite") {
     if (!table) throw new Error("table_required");
-    return readDatabaseTable(organizationId, buffer, table);
+    const rows = await readDatabaseTable(organizationId, buffer, table);
+    return { rows, totalRows: rows.length };
   }
   // Security Patch A -- previously any extension other than .db/.sqlite
   // fell through to the spreadsheet parser unconditionally (a file named
@@ -52,7 +57,7 @@ async function parseFile(buffer: Buffer, filename: string, organizationId: strin
   if (ext !== "csv" && ext !== "xlsx") {
     throw new SpreadsheetValidationError("UNSUPPORTED_FORMAT", "Unsupported file type. Please upload a .csv or .xlsx file (or a .db/.sqlite export).");
   }
-  return parseSpreadsheet(buffer, ext, organizationId);
+  return parseSpreadsheet(buffer, ext, organizationId, previewRows);
 }
 
 function parseMoney(val: string): number | null {
@@ -213,65 +218,69 @@ export async function POST(request: Request) {
 
       if (!file) return Response.json({ error: "No file uploaded" }, { status: 400 });
 
-      const buffer = Buffer.from(await file.arrayBuffer());
-      const ext = file.name.toLowerCase().split(".").pop();
-      const isSqlite = ext === "db" || ext === "sqlite";
+      const work = async (): Promise<Response> => {
+        const buffer = Buffer.from(await file.arrayBuffer());
+        const ext = file.name.toLowerCase().split(".").pop();
+        const isSqlite = ext === "db" || ext === "sqlite";
 
-      let rows: Record<string, string>[];
-      try {
-        // SQLite: list available tables before requiring a type selection
-        if (isSqlite && listTables) {
-          return Response.json({ ok: true, tables: await listDatabaseTables(organizationId, buffer) });
+        let rows: Record<string, string>[];
+        let totalRows: number;
+        try {
+          // SQLite: list available tables before requiring a type selection
+          if (isSqlite && listTables) {
+            return Response.json({ ok: true, tables: await listDatabaseTables(organizationId, buffer) });
+          }
+          ({ rows, totalRows } = await parseFile(buffer, file.name, organizationId, preview ? PREVIEW_ROWS : 0, table));
+        } catch (err) {
+          if (err instanceof ParseAdmissionDeniedError) {
+            return Response.json(
+              { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
+              { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
+            );
+          }
+          if (err instanceof SpreadsheetValidationError) {
+            return Response.json({ error: err.message }, { status: 400 });
+          }
+          if (String(err).includes("table_required")) {
+            return Response.json({ error: "Please select a table from the SQLite file." }, { status: 400 });
+          }
+          throw err;
         }
-        rows = await parseFile(buffer, file.name, organizationId, table);
-      } catch (err) {
-        if (err instanceof ParseAdmissionDeniedError) {
-          return Response.json(
-            { ok: false, error: err.message, retryAfterSeconds: err.retryAfterSeconds },
-            { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } }
-          );
+
+        if (rows.length === 0) {
+          return Response.json({ error: "File is empty or has no data rows" }, { status: 400 });
         }
-        if (err instanceof SpreadsheetValidationError) {
-          return Response.json({ error: err.message }, { status: 400 });
+
+        const mapping = readMapping(mappingRaw);
+        if (!mapping) return Response.json({ error: "The column choices could not be read. Please try again." }, { status: 400 });
+        const headers = Object.keys(rows[0]);
+
+        if (preview) {
+          return Response.json({
+            ok: true,
+            headers,
+            preview: rows.slice(0, PREVIEW_ROWS),
+            totalRows,
+          });
         }
-        if (String(err).includes("table_required")) {
-          return Response.json({ error: "Please select a table from the SQLite file." }, { status: 400 });
+
+        let results;
+        if (importType === "members") {
+          results = await importMembers(rows, mapping, organizationId, false);
+        } else if (importType === "contributions") {
+          results = await importContributions(rows, mapping, organizationId, false);
+        } else if (importType === "pta-households") {
+          results = await importPtaHouseholds(rows, mapping, organizationId, actorUserId, actorEmail, false);
+        } else {
+          results = await importHoaProperties(rows, mapping, organizationId, actorUserId, actorEmail, false);
         }
-        throw err;
-      }
 
-      if (rows.length === 0) {
-        return Response.json({ error: "File is empty or has no data rows" }, { status: 400 });
-      }
+        const imported = results.filter((r) => r.status === "ok").length;
+        const errors = results.filter((r) => r.status === "error");
 
-      const mapping = readMapping(mappingRaw);
-      if (!mapping) return Response.json({ error: "The column choices could not be read. Please try again." }, { status: 400 });
-      const headers = Object.keys(rows[0]);
-
-      if (preview) {
-        return Response.json({
-          ok: true,
-          headers,
-          preview: rows.slice(0, 5),
-          totalRows: rows.length,
-        });
-      }
-
-      let results;
-      if (importType === "members") {
-        results = await importMembers(rows, mapping, organizationId, false);
-      } else if (importType === "contributions") {
-        results = await importContributions(rows, mapping, organizationId, false);
-      } else if (importType === "pta-households") {
-        results = await importPtaHouseholds(rows, mapping, organizationId, actorUserId, actorEmail, false);
-      } else {
-        results = await importHoaProperties(rows, mapping, organizationId, actorUserId, actorEmail, false);
-      }
-
-      const imported = results.filter((r) => r.status === "ok").length;
-      const errors = results.filter((r) => r.status === "error");
-
-      return Response.json({ ok: true, imported, errors, total: rows.length });
+        return Response.json({ ok: true, imported, errors, total: rows.length });
+      };
+      return preview || listTables ? work() : withImportTurn(organizationId, work);
     });
   });
 }

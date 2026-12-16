@@ -29,6 +29,8 @@ const WORKER_RESULT_LIMITS = {
 };
 
 export interface WorkerParseOptions {
+  /** Only the first rows are sent back; the whole file is still checked. 0 means all. */
+  previewRows?: number;
   /** Hard wall-clock ceiling; the process is ended if this elapses. */
   timeoutMs?: number;
   /** V8 heap ceiling for the process. */
@@ -37,6 +39,7 @@ export interface WorkerParseOptions {
 }
 
 const DEFAULT_OPTIONS: Required<WorkerParseOptions> = {
+  previewRows: 0,
   timeoutMs: SPREADSHEET_LIMITS.parseTimeoutMs,
   // The largest file allowed (50,000 rows, 13 columns) needs about 350 MB.
   maxOldGenerationSizeMb: 384,
@@ -81,6 +84,7 @@ interface WorkerSuccessResponse {
   /** Names for the values in each row, in order. */
   columns: string[];
   rows: string[][];
+  totalRows: number;
 }
 interface WorkerFailureResponse {
   ok: false;
@@ -237,6 +241,7 @@ export async function parseSpreadsheetBufferIsolated(
         ...resolved.execArgv,
         resolved.path,
         extension.slice(0, 20),
+        String(opts.previewRows),
       ],
       // No secrets: the reader gets none of the server's environment.
       { stdio: ["pipe", "pipe", "ignore"], env: { NODE_ENV: process.env.NODE_ENV ?? "development" } }
@@ -282,7 +287,8 @@ export async function parseSpreadsheetBufferIsolated(
     throw new SpreadsheetValidationError(isKnownReason(answer.reason) ? answer.reason : "WORKER_CRASHED", answer.message);
   }
   if (answer.rows.length > WORKER_RESULT_LIMITS.maxRows) throw invalidResult();
-  return { format: extension === "csv" ? "csv" : "xlsx", rows: validateAndRebuildRows(nameColumns(answer)) };
+  if (!Number.isSafeInteger(answer.totalRows) || answer.totalRows < answer.rows.length) throw invalidResult();
+  return { format: extension === "csv" ? "csv" : "xlsx", rows: validateAndRebuildRows(nameColumns(answer)), totalRows: answer.totalRows };
 }
 
 /** Test-only access to this module's internal validation helpers -- the

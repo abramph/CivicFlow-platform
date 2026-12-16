@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { completeMobileLogin } from "@/lib/mobile-auth";
 import { prisma } from "@/lib/prisma";
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
       return Response.json({ ok: false, error: "Invalid email or password." }, { status: 401 });
     }
 
-    const validPassword = await bcrypt.compare(password, user.passwordHash);
+    const validPassword = await inPasswordTurn(() => bcrypt.compare(password, user.passwordHash));
     if (!validPassword) {
       return Response.json({ ok: false, error: "Invalid email or password." }, { status: 401 });
     }

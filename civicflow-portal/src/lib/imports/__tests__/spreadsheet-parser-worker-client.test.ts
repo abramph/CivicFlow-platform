@@ -121,6 +121,12 @@ describe("parseSpreadsheetBufferIsolated -- small files that grow when they are 
     await expect(parseSpreadsheetBufferIsolated(buffer, "csv")).rejects.toMatchObject({ reason: "TOO_MANY_CELLS" });
   }, 20000);
 
+  it("sends back only the first rows for a preview, and how many there are", async () => {
+    const csv = Buffer.from(`a,b\n${"1,2\n".repeat(40)}`);
+    const { rows, totalRows } = await parseSpreadsheetBufferIsolated(csv, "csv", { previewRows: 5 });
+    expect([rows.length, totalRows]).toEqual([5, 40]);
+  }, 20000);
+
   it("keeps the order and names of columns, also when they are numbers", async () => {
     const csv = (text: string) => parseSpreadsheetBufferIsolated(Buffer.from(text), "csv");
     expect((await csv("Name,2025,2024\nJosé,1,2\n")).rows).toEqual([{ Name: "José", "2025": "1", "2024": "2" }]);

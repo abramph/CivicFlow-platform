@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { prisma } from "@/lib/prisma";
@@ -37,7 +38,7 @@ export async function POST(request: Request) {
     });
     if (!user) return Response.json({ ok: false, error: "Account not found." }, { status: 404 });
 
-    const validPassword = await bcrypt.compare(input.password, user.passwordHash);
+    const validPassword = await inPasswordTurn(() => bcrypt.compare(input.password, user.passwordHash));
     if (!validPassword) {
       throw new ValidationError("Incorrect password.");
     }

@@ -6,6 +6,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import QRCode from "qrcode";
 import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 
 export async function GET() {
   return withApiErrorHandling(async () => {
@@ -24,7 +25,7 @@ export async function GET() {
       randomBytes(4).toString("hex").toUpperCase()
     );
     const hashedBackupCodes = await Promise.all(
-      backupCodes.map((code) => bcrypt.hash(code, 10))
+      backupCodes.map((code) => inPasswordTurn(() => bcrypt.hash(code, 10)))
     );
 
     // Persist secret + hashed backup codes; mfaEnabled stays false until confirmed

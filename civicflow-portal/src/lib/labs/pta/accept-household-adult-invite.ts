@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { Prisma } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { consumePtaHouseholdAdultInvite } from "@/lib/labs/pta/household-adult-invites";
@@ -56,7 +57,7 @@ export async function acceptPtaHouseholdAdultInvite(
   const isNewAccount = !user;
 
   if (!user) {
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await inPasswordTurn(() => bcrypt.hash(password, 12));
     user = await prisma.user.create({
       data: {
         email: normalizedEmail,
@@ -67,7 +68,8 @@ export async function acceptPtaHouseholdAdultInvite(
       },
     });
   } else {
-    const passwordValid = await bcrypt.compare(password, user.passwordHash);
+    const storedHash = user.passwordHash;
+    const passwordValid = await inPasswordTurn(() => bcrypt.compare(password, storedHash));
     if (!passwordValid) {
       return { ok: false, error: "An account with this email already exists. Enter that account's password to link it." };
     }

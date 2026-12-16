@@ -2,8 +2,7 @@ import { z } from "zod";
 import { BodyError, readJson } from "@/lib/uploads/bounded-body";
 
 export class ValidationError extends Error {
-  readonly status = 400;
-  constructor(message: string, readonly details?: unknown) {
+  constructor(message: string, readonly details?: unknown, readonly status: number = 400) {
     super(message);
     this.name = "ValidationError";
   }

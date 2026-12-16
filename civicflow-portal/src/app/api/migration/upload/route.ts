@@ -5,6 +5,7 @@ import { runMigrationImport, type DesktopExport } from "@/lib/migration-import";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 import { readDesktopDatabase } from "@/lib/imports/desktop-database";
+import { withImportTurn } from "@/lib/imports/import-turn";
 import { withMigrationTurn } from "@/lib/imports/migration-turn";
 import { readDesktopExportJson } from "@/lib/imports/desktop-export-json";
 import { requireRateLimit } from "@/lib/rate-limit";
@@ -205,7 +206,7 @@ export async function POST(request: Request) {
 
     // Everything above runs before any of the body is read.
     return withUpload(request, { maxFileBytes: MAX_BYTES, caller: organizationId }, (formData) =>
-      withMigrationTurn(() => migrate(organizationId, formData))
+      withMigrationTurn(() => withImportTurn(organizationId, () => migrate(organizationId, formData)))
     );
   });
 }

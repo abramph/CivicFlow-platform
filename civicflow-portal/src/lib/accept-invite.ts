@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { consumeMemberInvite, markMemberInviteAccepted } from "@/lib/member-invites";
 import { prisma } from "@/lib/prisma";
 import { recordSmsOptIn } from "@/lib/sms-consent";
@@ -40,7 +41,7 @@ export async function acceptMemberInvite(
   let user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
 
   if (!user) {
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await inPasswordTurn(() => bcrypt.hash(password, 12));
     user = await prisma.user.create({
       data: {
         email: normalizedEmail,
@@ -54,7 +55,8 @@ export async function acceptMemberInvite(
     // An account with this email already exists — holding the invite token
     // (sent to the member's inbox) is not proof of controlling that account,
     // so require its real password before linking the member record to it.
-    const passwordValid = await bcrypt.compare(password, user.passwordHash);
+    const storedHash = user.passwordHash;
+    const passwordValid = await inPasswordTurn(() => bcrypt.compare(password, storedHash));
     if (!passwordValid) {
       return { ok: false, error: "An account with this email already exists. Enter that account's password to link it." };
     }

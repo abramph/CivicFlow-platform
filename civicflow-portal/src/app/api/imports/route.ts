@@ -12,6 +12,7 @@ import { IMPORT_KINDS, authorizeImportKind } from "@/lib/imports/authorization";
 import { withUpload } from "@/lib/uploads/read-upload";
 import { readMapping } from "@/lib/imports/column-mapping";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
+import { withImportTurn } from "@/lib/imports/import-turn";
 import { parseUploadedSpreadsheet, ParseAdmissionDeniedError } from "@/lib/imports/parse-spreadsheet-isolated";
 
 export const runtime = "nodejs";
@@ -112,8 +113,8 @@ export async function POST(request: Request) {
         const previewExt = file.name.toLowerCase().split(".").pop() ?? "";
         try {
           const previewBuffer = Buffer.from(await file.arrayBuffer());
-          const { rows } = await parseUploadedSpreadsheet(previewBuffer, previewExt, organizationId);
-          return Response.json({ ok: true, data: { headers: Object.keys(rows[0]), preview: rows.slice(0, 5), totalRows: rows.length } });
+          const { rows, totalRows } = await parseUploadedSpreadsheet(previewBuffer, previewExt, organizationId, { previewRows: 5 });
+          return Response.json({ ok: true, data: { headers: Object.keys(rows[0]), preview: rows.slice(0, 5), totalRows: totalRows ?? rows.length } });
         } catch (error) {
           if (error instanceof ParseAdmissionDeniedError) {
             return Response.json(
@@ -132,54 +133,56 @@ export async function POST(request: Request) {
       if (!columnMapping) throw new ImportError("IMPORT_INVALID_MAPPING", "Column mapping must be valid JSON.");
       validateMapping(importKind, new Set(Object.values(columnMapping)));
 
-      const buffer = Buffer.from(await file.arrayBuffer());
-      const fileHash = hashFileBuffer(buffer);
+      return withImportTurn(organizationId, async () => {
+        const buffer = Buffer.from(await file.arrayBuffer());
+        const fileHash = hashFileBuffer(buffer);
 
-      if (!forceNewAnalysis) {
-        const existing = await findExistingBatchByHash(organizationId, importKind, fileHash);
-        if (existing) {
-          return Response.json({ ok: true, data: { matchedExistingBatch: existing } }, { status: 200 });
+        if (!forceNewAnalysis) {
+          const existing = await findExistingBatchByHash(organizationId, importKind, fileHash);
+          if (existing) {
+            return Response.json({ ok: true, data: { matchedExistingBatch: existing } }, { status: 200 });
+          }
         }
-      }
 
-      const batch = await prisma.importBatch.create({
-        data: {
+        const batch = await prisma.importBatch.create({
+          data: {
+            organizationId,
+            importKind,
+            fileName: file.name,
+            fileHash,
+            fileSizeBytes: buffer.byteLength,
+            columnMapping,
+            uploadedByUserId: session.userId,
+          },
+        });
+
+        const objectKey = buildImportSourceObjectKey(organizationId, batch.id, file.type || "text/csv");
+        await uploadImportSourceFile({ key: objectKey, buffer, contentType: file.type || "text/csv" });
+        const retentionExpiresAt = computeImportRetentionDate(batch.uploadedAt);
+
+        const updated = await prisma.importBatch.update({
+          where: { id: batch.id },
+          data: { storageObjectKey: objectKey, retentionExpiresAt },
+        });
+
+        await createAuditEvent({
           organizationId,
-          importKind,
-          fileName: file.name,
-          fileHash,
-          fileSizeBytes: buffer.byteLength,
-          columnMapping,
-          uploadedByUserId: session.userId,
-        },
+          actorUserId: session.userId,
+          actorEmail: session.userEmail,
+          action: "import_batch.create",
+          entityType: "import_batch",
+          entityId: batch.id,
+          metadata: { importKind, fileName: file.name, fileSizeBytes: buffer.byteLength },
+        });
+
+        // Immediate first analysis pass so the administrator isn't staring at
+        // "Uploaded" for up to a minute waiting on the next cron tick — the
+        // cron worker (src/app/api/cron/imports/route.ts) remains the mechanism
+        // that resumes/retries this if it was interrupted (crash, timeout).
+        await analyzeBatch(updated.id, organizationId).catch(() => null);
+
+        return Response.json({ ok: true, data: { batchId: updated.id } }, { status: 201 });
       });
-
-      const objectKey = buildImportSourceObjectKey(organizationId, batch.id, file.type || "text/csv");
-      await uploadImportSourceFile({ key: objectKey, buffer, contentType: file.type || "text/csv" });
-      const retentionExpiresAt = computeImportRetentionDate(batch.uploadedAt);
-
-      const updated = await prisma.importBatch.update({
-        where: { id: batch.id },
-        data: { storageObjectKey: objectKey, retentionExpiresAt },
-      });
-
-      await createAuditEvent({
-        organizationId,
-        actorUserId: session.userId,
-        actorEmail: session.userEmail,
-        action: "import_batch.create",
-        entityType: "import_batch",
-        entityId: batch.id,
-        metadata: { importKind, fileName: file.name, fileSizeBytes: buffer.byteLength },
-      });
-
-      // Immediate first analysis pass so the administrator isn't staring at
-      // "Uploaded" for up to a minute waiting on the next cron tick — the
-      // cron worker (src/app/api/cron/imports/route.ts) remains the mechanism
-      // that resumes/retries this if it was interrupted (crash, timeout).
-      await analyzeBatch(updated.id, organizationId).catch(() => null);
-
-      return Response.json({ ok: true, data: { batchId: updated.id } }, { status: 201 });
     });
   });
 }

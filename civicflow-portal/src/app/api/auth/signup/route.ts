@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { prisma } from "@/lib/prisma";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
@@ -37,7 +38,7 @@ export async function POST(request: Request) {
       throw new ValidationError("An account with this email already exists.");
     }
 
-    const passwordHash = await bcrypt.hash(input.password, 12);
+    const passwordHash = await inPasswordTurn(() => bcrypt.hash(input.password, 12));
 
     const user = await prisma.user.create({
       data: {
