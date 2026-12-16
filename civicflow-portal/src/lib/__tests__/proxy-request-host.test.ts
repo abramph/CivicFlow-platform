@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
-import { requestHost } from "../../../middleware";
+import { requestHost } from "@/proxy";
 
 /**
  * Regression test for a real production bug (2026-07-14 domain-migration
  * cutover): behind DigitalOcean App Platform's edge, req.nextUrl.hostname
  * resolves to the container's internal address ("localhost"), not the
  * external domain the browser actually requested — silently breaking every
- * hostname comparison in middleware.ts (the legacy-redirect never matched,
+ * hostname comparison in the proxy (the legacy-redirect never matched,
  * and the not-yet-active MOBILE_APP_WEB_HOST rewrite would have had the same
  * bug). requestHost() must read the Host header instead.
  */

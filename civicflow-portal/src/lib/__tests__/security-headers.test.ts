@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { NextResponse } from "next/server";
-import { applySecurityHeaders } from "@/lib/security-headers";
+import { contentSecurityPolicy, applySecurityHeaders as apply } from "@/lib/security-headers";
+
+const policy = contentSecurityPolicy({ nonce: "abc123" });
+const applySecurityHeaders = <T extends Response>(response: T) => apply(response, policy);
 
 describe("applySecurityHeaders", () => {
   it("sets HSTS without the preload directive", () => {
@@ -29,6 +32,9 @@ describe("applySecurityHeaders", () => {
     expect(csp).toContain("default-src 'self'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("object-src 'none'");
+    // Injected scripts don't run: no 'unsafe-inline' or 'unsafe-eval' for scripts.
+    const scripts = csp.split("; ").find((part) => part.startsWith("script-src"))!;
+    expect(scripts).toBe("script-src 'self' 'nonce-abc123' 'strict-dynamic'");
     expect(csp).toContain("img-src 'self' data: blob: https://*.digitaloceanspaces.com");
   });
 

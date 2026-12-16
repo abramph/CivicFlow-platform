@@ -13,7 +13,7 @@ const baseConfig: NextConfig = {
   },
   // Defense in depth for paths middleware's matcher excludes (_next/static,
   // _next/image, favicon.ico) — every other path already gets these via
-  // applySecurityHeaders() in middleware.ts, which is the source of truth.
+  // applySecurityHeaders() in src/proxy.ts, which is the source of truth.
   async headers() {
     return [
       {

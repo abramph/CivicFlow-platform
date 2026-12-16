@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { headers } from "next/headers";
 import "./globals.css";
 import { Providers } from "@/components/Providers";
 import { PortalShell } from "@/components/app/PortalShell";
@@ -21,11 +22,14 @@ export const metadata: Metadata = {
   description: "Multi-tenant Unestra admin web portal",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Pages must be rendered per request: the content policy allows scripts by a
+  // number that is different each time. See src/lib/security-headers.ts.
+  await headers();
   return (
     <html lang="en">
       <body
