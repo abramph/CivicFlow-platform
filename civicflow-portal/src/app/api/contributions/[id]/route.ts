@@ -2,6 +2,7 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { parseJsonBody } from "@/lib/validation";
 import { prisma } from "@/lib/prisma";
+import { receiptsOfContribution } from "@/lib/receipt-access";
 import { updateContribution, updateContributionSchema } from "@/lib/contribution-mutations";
 
 export async function GET(
@@ -9,7 +10,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePermission("contributions:read", "throw");
+    const { organizationId, can } = await requirePermission("contributions:read", "throw");
     const { id } = await params;
 
     const contribution = await prisma.contribution.findFirst({
@@ -20,7 +21,7 @@ export async function GET(
         },
         campaign: { select: { id: true, name: true } },
         event: { select: { id: true, title: true } },
-        receipts: { orderBy: { createdAt: "desc" } },
+        receipts: receiptsOfContribution(can("receipts:read")),
       },
     });
 

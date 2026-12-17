@@ -71,7 +71,8 @@ export default async function ReceiptsPage() {
       <SectionCard title="Issue Contribution Receipt" description="Use the stored contribution and member context to issue a receipt and trigger the receipt artifact workflow.">
         <ReceiptsManager
           contributions={contributions.map((contribution) => ({
-            ...contribution,
+            id: contribution.id,
+            member: contribution.member,
             contributionDate: contribution.contributionDate.toISOString(),
             amount: contribution.amount.toString(),
             paymentMethodLabel: contribution.paymentMethod

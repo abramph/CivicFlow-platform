@@ -309,12 +309,14 @@ export async function adjustContribution(input: {
       ? await prisma.orgMember.findFirst({ where: { id: input.newMemberId, organizationId: input.organizationId } })
       : null;
     if (input.newMemberId && !member) throw new FinanceError("Member not found.", 404);
-    before = { memberId: contribution.memberId, contributorName: contribution.contributorName };
-    after = { memberId: member?.id ?? null, contributorName: input.newContributorName?.trim() || null };
+    before = { memberId: contribution.memberId, contributorName: contribution.contributorName, contributorUserId: contribution.contributorUserId };
+    after = { memberId: member?.id ?? null, contributorName: input.newContributorName?.trim() || null, contributorUserId: member?.userId ?? null };
     update = {
       member: member ? { connect: { id: member.id } } : { disconnect: true },
       contributorName: input.newContributorName?.trim() || null,
-      ...(member?.userId ? { contributorUserId: member.userId } : {}),
+      // The account follows the new credit, or the gift would stay on the
+      // statement and history of the person it was taken from.
+      contributorUser: member?.userId ? { connect: { id: member.userId } } : { disconnect: true },
     };
   }
 

@@ -120,28 +120,106 @@ export async function sendEmail(input: SendEmailInput) {
   }
 }
 
-export async function sendReceiptEmail(params: {
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+/** Names come from organizations and members: one line, and not endless. */
+const oneLine = (value: string) => value.replace(/[\x00-\x1F\x7F]+/g, " ").trim().slice(0, 120);
+
+export type ReceiptEmailParams = {
   to: string;
+  organizationName: string;
+  /** The organization's own e-mail address or phone number, if it has one. */
+  organizationContact?: string | null;
+  memberName: string;
   receiptNumber: string;
-  amount: string;
+  /** Only for members who can't sign in to see it on the receipt. */
+  amount?: string;
   date: string;
   downloadUrl?: string;
-}) {
-  const subject = `Your Unestra Receipt ${params.receiptNumber}`;
-  const text = [
-    `Receipt Number: ${params.receiptNumber}`,
-    `Amount: ${params.amount}`,
-    `Date: ${params.date}`,
-    params.downloadUrl ? `Download: ${params.downloadUrl}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  /** Sent again on request, rather than when the receipt was issued. */
+  reminder?: boolean;
+};
 
-  return sendEmail({
-    to: params.to,
-    subject,
-    text,
-  });
+/**
+ * The receipt e-mail. The subject and the opening lines, which phones show on
+ * a locked screen, never carry an amount or a receipt number.
+ */
+export function buildReceiptEmail(params: ReceiptEmailParams): { subject: string; text: string; html: string } {
+  const organization = oneLine(params.organizationName) || "your organization";
+  const member = oneLine(params.memberName) || "member";
+  const contact = oneLine(params.organizationContact ?? "");
+  const intro = params.reminder
+    ? `Here again is your most recent contribution receipt from ${organization}.`
+    : `${organization} has issued a receipt for your contribution. Thank you for your support.`;
+  const access = params.downloadUrl
+    ? "Your receipt is kept in your Unestra account. Sign in to Unestra first, then use the link in this message to open it. It opens only for you."
+    : "Your organization can give you a PDF copy.";
+  const details: [string, string][] = [
+    ["Contribution date", params.date],
+    ["Receipt number", params.receiptNumber],
+    ...(params.amount ? [["Amount", params.amount] as [string, string]] : []),
+  ];
+  const questions = `Questions about this receipt? Contact ${organization}${contact ? `: ${contact}` : ""}.`;
+  const help = `Help with signing in: ${SUPPORT_EMAIL}`;
+  const privacy = `This message is meant for ${member}. If that isn't you, please delete it and tell ${organization}.`;
+
+  const text = [
+    `Hello ${member},`,
+    "",
+    intro,
+    "",
+    access,
+    "",
+    ...details.map(([label, value]) => `${label}: ${value}`),
+    ...(params.downloadUrl ? ["", `Open your receipt: ${params.downloadUrl}`] : []),
+    "",
+    questions,
+    ...(params.downloadUrl ? [help] : []),
+    "",
+    privacy,
+  ].join("\n");
+
+  const h = escapeHtml;
+  // Fills the rest of the inbox preview, so no details from below show in it.
+  const filler = "&#847;&zwnj;&nbsp;".repeat(90);
+  const html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${h(`Your receipt from ${organization}`)}</title></head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#0f172a">
+<div style="display:none;max-height:0;overflow:hidden">${params.downloadUrl ? "Sign in to Unestra to view it." : "Your receipt details are inside."}${filler}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px">
+<tr><td style="padding:24px 24px 0;font-size:20px;font-weight:bold;line-height:1.3">${h(organization)}</td></tr>
+<tr><td style="padding:16px 24px 0;font-size:16px;line-height:1.5">
+<p style="margin:0 0 12px">Hello ${h(member)},</p>
+<p style="margin:0 0 12px">${h(intro)}</p>
+<p style="margin:0 0 16px">${h(access)}</p>
+<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:15px;line-height:1.5">${details
+    .map(([label, value]) => `<tr><td style="padding:2px 16px 2px 0;color:#475569">${h(label)}</td><td style="padding:2px 0">${h(value)}</td></tr>`)
+    .join("")}</table>
+${
+  params.downloadUrl
+    ? `<p style="margin:24px 0 0"><a href="${h(params.downloadUrl)}" style="display:inline-block;background:#047857;color:#ffffff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:bold">Open your receipt</a></p>`
+    : ""
+}
+</td></tr>
+<tr><td style="padding:24px;font-size:13px;line-height:1.5;color:#475569">
+<p style="margin:0 0 8px">${h(questions)}</p>
+${params.downloadUrl ? `<p style="margin:0 0 8px">${h(help)}</p>` : ""}
+<p style="margin:0">${h(privacy)}</p>
+</td></tr>
+</table>
+<p style="margin:12px 0 0;font-size:12px;color:#475569">Sent by Unestra for ${h(organization)}</p>
+</td></tr></table>
+</body>
+</html>`;
+
+  return { subject: `Your receipt from ${organization}`, text, html };
+}
+
+export async function sendReceiptEmail(params: ReceiptEmailParams) {
+  return sendEmail({ to: params.to, ...buildReceiptEmail(params) });
 }
 
 export async function sendReminderEmail(params: {

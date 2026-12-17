@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
-import { sendReminderEmail, sendReceiptEmail } from "@/lib/mail";
+import { sendReminderEmail } from "@/lib/mail";
 import { createAuditEvent } from "@/lib/audit";
-import { getSignedObjectUrl } from "@/lib/storage";
+import { RECEIPT_REFUSALS, sendReceiptToOwner } from "@/lib/receipt-access";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 
 function buildReminderBody(log: {
@@ -79,28 +79,29 @@ export async function processPendingReminderLogs(
       }
 
       if (log.reminderType === "CONTRIBUTION_RECEIPT") {
-        const latestReceipt = await prisma.contributionReceipt.findFirst({
-          where: { organizationId: log.organizationId, memberId: log.memberId ?? undefined },
-          orderBy: { createdAt: "desc" },
+        // Re-checked here, not only when it was queued: the receipt must be
+        // the member's own and go to the member's own address.
+        const delivery = await sendReceiptToOwner({
+          organizationId: log.organizationId,
+          memberId: log.memberId,
+          requestedEmail: log.recipientEmail,
+          reminder: true,
         });
-
-        const maybeFileKey =
-          latestReceipt && latestReceipt.metadata && typeof latestReceipt.metadata === "object"
-            ? (latestReceipt.metadata as Record<string, unknown>).fileKey
-            : undefined;
-
-        const downloadUrl =
-          typeof maybeFileKey === "string"
-            ? await getSignedObjectUrl(maybeFileKey)
-            : undefined;
-
-        await sendReceiptEmail({
-          to: recipient,
-          receiptNumber: latestReceipt?.receiptNumber || "(pending)",
-          amount: latestReceipt ? "See attached receipt" : "N/A",
-          date: new Date().toISOString().slice(0, 10),
-          downloadUrl,
-        });
+        if (!delivery.ok) {
+          await prisma.emailReminderLog.update({
+            where: { id: log.id },
+            data: { status: "SKIPPED", errorMessage: RECEIPT_REFUSALS[delivery.reason] },
+          });
+          await createAuditEvent({
+            organizationId: log.organizationId,
+            actorUserId: log.createdByUserId,
+            action: "update",
+            entityType: "reminder_log",
+            entityId: log.id,
+            metadata: { status: "SKIPPED", reason: `receipt_${delivery.reason}` },
+          });
+          continue;
+        }
       } else {
         await sendReminderEmail({
           to: recipient,

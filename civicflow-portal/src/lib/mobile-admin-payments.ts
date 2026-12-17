@@ -44,5 +44,5 @@ export async function requireMobilePaymentsPermission(
     throw new MobileForbiddenError(`Permission denied: ${permission}`);
   }
 
-  return { userId, email, role: admin.role };
+  return { userId, email, role: admin.role, permissions: effective };
 }

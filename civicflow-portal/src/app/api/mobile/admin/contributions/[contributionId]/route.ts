@@ -2,6 +2,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { prisma } from "@/lib/prisma";
 import { requireMobilePaymentsPermission } from "@/lib/mobile-admin-payments";
 import { PERMISSIONS } from "@/lib/rbac";
+import { receiptsOfContribution } from "@/lib/receipt-access";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { ValidationError, parseJsonBody, z } from "@/lib/validation";
 import { updateContribution, updateContributionSchema } from "@/lib/contribution-mutations";
@@ -14,7 +15,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ cont
     const organizationId = searchParams.get("organizationId");
     if (!organizationId) throw new ValidationError("organizationId is required");
 
-    await requireMobilePaymentsPermission(request, organizationId, "managePayments", PERMISSIONS.CONTRIBUTIONS_READ);
+    const { permissions } = await requireMobilePaymentsPermission(request, organizationId, "managePayments", PERMISSIONS.CONTRIBUTIONS_READ);
     const { contributionId } = await params;
 
     const contribution = await prisma.contribution.findFirst({
@@ -23,7 +24,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ cont
         member: { select: { id: true, firstName: true, lastName: true } },
         campaign: { select: { id: true, name: true } },
         event: { select: { id: true, title: true } },
-        receipts: { orderBy: { createdAt: "desc" } },
+        receipts: receiptsOfContribution(permissions.includes(PERMISSIONS.RECEIPTS_READ)),
       },
     });
     if (!contribution) {

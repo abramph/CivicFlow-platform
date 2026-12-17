@@ -40,6 +40,7 @@ export function RemindersManager({
     subject: "",
     bodyPreview: "",
   });
+  const isReceipt = form.reminderType === "CONTRIBUTION_RECEIPT";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -64,7 +65,7 @@ export function RemindersManager({
         body: JSON.stringify({
           memberId: form.memberId || null,
           reminderType: form.reminderType,
-          recipientEmail: form.recipientEmail.trim() || selectedMember?.email || null,
+          recipientEmail: isReceipt ? null : form.recipientEmail.trim() || selectedMember?.email || null,
           subject: form.subject.trim() || null,
           bodyPreview: form.bodyPreview.trim() || null,
         }),
@@ -110,7 +111,7 @@ export function RemindersManager({
               onChange={(event) => setForm((current) => ({ ...current, memberId: event.target.value }))}
               className={classNames(fieldClassName, fieldErrors.memberId && fieldErrorClassName)}
             >
-              <option value="">No member selected</option>
+              <option value="">{isReceipt ? "Choose a member" : "No member selected"}</option>
               {members.map((member) => (
                 <option key={member.id} value={member.id}>
                   {member.lastName}, {member.firstName}
@@ -136,12 +137,13 @@ export function RemindersManager({
           <label className="space-y-2 text-sm font-medium text-slate-900 md:col-span-2">
             <span>Recipient email</span>
             <input
-              value={form.recipientEmail}
+              value={isReceipt ? (selectedMember?.email ?? "") : form.recipientEmail}
+              disabled={isReceipt}
               onChange={(event) => setForm((current) => ({ ...current, recipientEmail: event.target.value }))}
               className={classNames(fieldClassName, fieldErrors.recipientEmail && fieldErrorClassName)}
             />
             {fieldErrors.recipientEmail ? <p className="text-sm font-medium text-red-700">{fieldErrors.recipientEmail}</p> : null}
-            <p className={helperTextClassName}>Leave blank to use the selected member’s email address when available.</p>
+            <p className={helperTextClassName}>{isReceipt ? "A receipt goes only to the member it belongs to, at the email address on their record." : "Leave blank to use the selected member’s email address when available."}</p>
           </label>
         </div>
 
@@ -174,7 +176,7 @@ export function RemindersManager({
 
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || (isReceipt && !form.memberId)}
           className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-400"
         >
           {saving ? "Queueing..." : "Queue Reminder"}

@@ -13,7 +13,10 @@ export async function GET() {
     const rows = await prisma.contributionReceipt.findMany({
       where: { organizationId },
       orderBy: [{ createdAt: "desc" }],
-      include: { contribution: true, member: true },
+      include: {
+        contribution: { select: { id: true, amount: true, contributionDate: true, paymentMethod: true, memberId: true } },
+        member: { select: { id: true, firstName: true, lastName: true, email: true } },
+      },
       take: 200,
     });
 

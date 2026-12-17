@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
+import { receiptsOfContribution } from "@/lib/receipt-access";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { ContributionVoidForm } from "@/components/forms/ContributionVoidForm";
@@ -31,7 +32,7 @@ export default async function ContributionDetailPage({
         },
         campaign: { select: { id: true, name: true } },
         event: { select: { id: true, title: true } },
-        receipts: { orderBy: { createdAt: "desc" } },
+        receipts: receiptsOfContribution(can("receipts:read")),
       },
     }),
     prisma.paymentMethodConfig.findMany({

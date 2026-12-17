@@ -105,10 +105,18 @@ describe("POST /api/receipts", () => {
     findFirstContributionReceipt.mockResolvedValueOnce(null);
     createContributionReceipt.mockResolvedValueOnce({ id: "receipt-1", contributionId: "contribution-1", memberId: "member-1", receiptNumber: "CF-20260115-ABC123", deliveryStatus: "NOT_SENT" });
     generateAndStoreReceiptPdf.mockResolvedValueOnce({
-      receipt: { id: "receipt-1", memberId: "member-1", receiptNumber: "CF-20260115-ABC123", metadata: { fileKey: "receipts/receipt-1.txt" } },
+      receipt: { id: "receipt-1", memberId: "member-1", receiptNumber: "CF-20260115-ABC123", metadata: { fileKey: "receipts/org-a/receipt-1.pdf" } },
     });
     findFirstOrgMember.mockResolvedValueOnce({ id: "member-1", organizationId: "org-a", email: "member@example.com" });
-    getSignedObjectUrl.mockResolvedValueOnce("https://signed.example/receipts/receipt-1.txt");
+    findFirstContributionReceipt.mockResolvedValueOnce(null); // the new receipt number is free
+    findFirstContributionReceipt.mockResolvedValueOnce({
+      id: "receipt-1",
+      organizationId: "org-a",
+      receiptNumber: "CF-20260115-ABC123",
+      metadata: { fileKey: "receipts/org-a/receipt-1.pdf" },
+      contribution: { amount: 100, contributionDate: new Date("2026-01-15") },
+      organization: { name: "Org A", email: null, phone: null },
+    });
 
     const response = await POST(postRequest({ contributionId: "contribution-1" }));
     const body = await response.json();

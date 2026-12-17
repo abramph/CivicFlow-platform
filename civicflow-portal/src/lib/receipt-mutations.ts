@@ -3,8 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { generateAndStoreReceiptPdf } from "@/lib/receipt";
-import { getSignedObjectUrl } from "@/lib/storage";
-import { sendReceiptEmail } from "@/lib/mail";
+import { sendReceiptToOwner } from "@/lib/receipt-access";
 import { z } from "@/lib/validation";
 
 /**
@@ -18,7 +17,7 @@ import { z } from "@/lib/validation";
 
 export const createReceiptSchema = z.object({
   contributionId: z.string().min(1),
-  memberId: z.string().min(1).optional(),
+  memberId: z.string().min(1).nullable().optional(),
   deliveryStatus: z.enum(["NOT_SENT", "SENT", "FAILED"]).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
@@ -51,6 +50,13 @@ async function generateReceiptNumber(organizationId: string) {
     if (!existing) return receiptNumber;
   }
   throw new Error("Unable to generate a unique receipt number. Please try again.");
+}
+
+/** Where the file is stored is decided by the server, never by the caller. */
+function withoutFileFields(metadata: Record<string, unknown> | undefined): Prisma.InputJsonValue | undefined {
+  if (!metadata) return undefined;
+  const reserved = ["fileKey", "fileType", "generatedAt", "format"];
+  return Object.fromEntries(Object.entries(metadata).filter(([name]) => !reserved.includes(name))) as Prisma.InputJsonValue;
 }
 
 function isUniqueConstraintError(error: unknown) {
@@ -98,12 +104,34 @@ export async function createReceiptForContribution(
   if (input.memberId) {
     const member = await prisma.orgMember.findFirst({ where: { id: input.memberId, organizationId } });
     if (!member) return { ok: false, status: 404, error: "Member not found in organization" };
+    // The receipt is e-mailed to this member, so it must be their gift. A gift
+    // that names no member is first credited to one through its own step.
+    const credited = contribution.memberId
+      ? contribution.memberId === member.id
+      : !contribution.guestEmail && Boolean(member.userId) && contribution.contributorUserId === member.userId;
+    // Staff have credited it to someone who isn't a member.
+    const creditedElsewhere =
+      !contribution.memberId &&
+      (await prisma.contributionAdjustment.findFirst({
+        where: { organizationId, contributionId: contribution.id, kind: "ATTRIBUTION_CORRECTION" },
+        select: { id: true },
+      }));
+    if (!credited || creditedElsewhere) {
+      return { ok: false, status: 409, error: "This contribution is not credited to that member." };
+    }
   }
+  if (contribution.voidedAt) return { ok: false, status: 409, error: "This contribution was voided." };
 
   const existingReceipt = await prisma.contributionReceipt.findFirst({
     where: { organizationId, contributionId: input.contributionId },
   });
-  if (existingReceipt) return { ok: true, data: existingReceipt, existing: true };
+  if (existingReceipt) {
+    const receiver = input.memberId ?? contribution.memberId;
+    if (existingReceipt.voidedAt || (receiver && existingReceipt.memberId && existingReceipt.memberId !== receiver)) {
+      return { ok: false, status: 409, error: "The receipt on file was voided or names another person, so it can't be used for this member." };
+    }
+    return { ok: true, data: existingReceipt, existing: true };
+  }
 
   let row: ContributionReceipt;
   try {
@@ -112,7 +140,7 @@ export async function createReceiptForContribution(
       contributionId: input.contributionId,
       memberId: input.memberId ?? contribution.memberId,
       deliveryStatus: input.deliveryStatus ?? "NOT_SENT",
-      metadata: input.metadata as Prisma.InputJsonValue | undefined,
+      metadata: withoutFileFields(input.metadata),
     });
   } catch (error) {
     if (isUniqueConstraintError(error)) {
@@ -142,25 +170,7 @@ export async function createReceiptForContribution(
     receiptId: row.id,
   });
 
-  if (generated.receipt.memberId) {
-    const member = await prisma.orgMember.findFirst({ where: { id: generated.receipt.memberId, organizationId } });
-    if (member?.email) {
-      const metadataObj =
-        generated.receipt.metadata && typeof generated.receipt.metadata === "object"
-          ? (generated.receipt.metadata as Record<string, unknown>)
-          : {};
-      const maybeKey = metadataObj.fileKey;
-      const downloadUrl = typeof maybeKey === "string" ? await getSignedObjectUrl(maybeKey) : undefined;
-
-      await sendReceiptEmail({
-        to: member.email,
-        receiptNumber: generated.receipt.receiptNumber,
-        amount: contribution.amount.toString(),
-        date: contribution.contributionDate.toISOString().slice(0, 10),
-        downloadUrl,
-      });
-    }
-  }
+  await sendReceiptToOwner({ organizationId, memberId: generated.receipt.memberId, receiptId: generated.receipt.id });
 
   return { ok: true, data: generated.receipt };
 }
