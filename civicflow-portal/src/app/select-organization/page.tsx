@@ -32,6 +32,9 @@ export default async function SelectOrganizationPage() {
           >
             Create a new organization
           </Link>
+          <Link href="/m/recurring-gifts" className="mt-3 block text-sm font-semibold text-emerald-700 hover:underline">
+            See or stop your recurring gifts
+          </Link>
         </div>
       </div>
     );

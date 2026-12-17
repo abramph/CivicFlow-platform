@@ -365,7 +365,7 @@ export async function syncScheduleFromSubscription(input: {
     if (schedule.status !== "CANCELLED") {
       await prisma.recurringContributionSchedule.update({
         where: { id: schedule.id },
-        data: { status: "CANCELLED", cancelledAt: new Date() },
+        data: { status: "CANCELLED", cancelledAt: new Date(), nextContributionDate: null },
       });
       const { createAuditEvent } = await import("@/lib/audit");
       await createAuditEvent({
@@ -379,7 +379,7 @@ export async function syncScheduleFromSubscription(input: {
     }
     return "SYNCED";
   }
-  if (input.providerStatus === "paused") {
+  if (input.providerStatus === "paused" && schedule.status !== "CANCELLED") {
     await prisma.recurringContributionSchedule.update({
       where: { id: schedule.id },
       data: { status: "PAUSED", pausedAt: schedule.pausedAt ?? new Date() },

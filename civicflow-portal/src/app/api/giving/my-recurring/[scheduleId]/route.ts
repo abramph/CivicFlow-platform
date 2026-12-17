@@ -1,4 +1,7 @@
+import { getServerSession } from "next-auth";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { UnauthenticatedError } from "@/lib/auth-guards";
+import { authOptions } from "@/lib/authOptions";
 import { requireMemberWebSession } from "@/lib/member-web-session";
 import {
   cancelSchedule,
@@ -34,6 +37,21 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sc
 
     const { scheduleId } = await params;
     const input = await parseJsonBody(request, bodySchema);
+
+    // Stopping a gift needs only the person who set it up: not an active plan,
+    // not a current membership. Ownership is checked in the lib.
+    if (input.action === "cancel") {
+      const session = await getServerSession(authOptions);
+      if (!session?.userId) throw new UnauthenticatedError();
+      const gift = await cancelSchedule({
+        organizationId: input.organizationId,
+        contributorUserId: session.userId,
+        scheduleId,
+        reason: input.reason ?? null,
+      });
+      return Response.json({ ok: true, data: { id: gift.id, status: gift.status } });
+    }
+
     const memberSession = await requireMemberWebSession(input.organizationId);
     const base = {
       organizationId: memberSession.organizationId,
@@ -56,8 +74,6 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sc
         return Response.json({ ok: true, data: await pauseSchedule(base) });
       case "resume":
         return Response.json({ ok: true, data: await resumeSchedule(base) });
-      case "cancel":
-        return Response.json({ ok: true, data: await cancelSchedule({ ...base, reason: input.reason ?? null }) });
       case "retry":
         return Response.json({ ok: true, data: await retryFailedPayment(base) });
       case "coverage": {

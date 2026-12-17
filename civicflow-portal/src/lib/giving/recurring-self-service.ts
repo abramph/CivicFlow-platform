@@ -60,7 +60,7 @@ async function audit(
  * schedule's OWN immutable connected account — never the org's current
  * settings. Legacy (pre-Connect, null stripeConnectedAccountId) schedules
  * fall back to the platform client with no stripeAccount option, unchanged. */
-async function getStripeForSchedule(schedule: {
+export async function getStripeForSchedule(schedule: {
   stripeConnectedAccountId: string | null;
 }): Promise<{ stripe: import("stripe").default; stripeAccountOptions?: { stripeAccount: string } }> {
   if (!schedule.stripeConnectedAccountId) {
@@ -338,31 +338,16 @@ export async function cancelSchedule(input: {
   scheduleId: string;
   reason?: string | null;
 }) {
-  const schedule = await authorizeOwnSchedule(input.organizationId, input.contributorUserId, input.scheduleId);
-  if (schedule.status === "CANCELLED") return schedule;
   if (input.reason && !CANCEL_REASONS.includes(input.reason as (typeof CANCEL_REASONS)[number])) {
     throw new FinanceError("Unknown cancellation reason.");
   }
-
-  if (schedule.providerSubscriptionId) {
-    const { stripe, stripeAccountOptions } = await getStripeForSchedule(schedule);
-    await stripe.subscriptions.cancel(schedule.providerSubscriptionId, stripeAccountOptions);
-  }
-
-  const updated = await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: { status: "CANCELLED", cancelledAt: new Date(), cancelReason: input.reason ?? null, nextContributionDate: null },
+  const { cancelRecurringGift } = await import("./recurring-cancellation");
+  return cancelRecurringGift({
+    organizationId: input.organizationId,
+    scheduleId: input.scheduleId,
+    actor: { kind: "donor", userId: input.contributorUserId },
+    reason: input.reason,
   });
-  logGivingEvent("GIVING_RECURRING_CANCELLED", { organizationId: input.organizationId, scheduleId: schedule.id });
-  await audit(input.organizationId, input.contributorUserId, "giving.recurring_cancelled", schedule.id, {
-    via: "self_service",
-    reason: input.reason ?? null,
-  });
-  await notifyMember(input.contributorUserId, "Your recurring contribution is cancelled", [
-    `Your recurring contribution to ${schedule.fund.name} is cancelled. No future contribution will be scheduled.`,
-    "Your giving history remains available on your Giving page. Thank you for your support.",
-  ]);
-  return updated;
 }
 
 /** §8 — collect a NEW payment method via a Stripe SETUP-mode session; card

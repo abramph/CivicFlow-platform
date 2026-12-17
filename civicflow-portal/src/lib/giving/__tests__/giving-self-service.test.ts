@@ -32,6 +32,7 @@ vi.mock("@/lib/prisma", () => ({
     recurringContributionSchedule: {
       findFirst: (...a: unknown[]) => findFirstSchedule(...a),
       update: (...a: unknown[]) => updateScheduleRow(...a),
+      updateMany: async (...a: unknown[]) => (updateScheduleRow(...a), { count: 1 }),
     },
     user: { findUnique: (...a: unknown[]) => findUniqueUser(...a) },
     organizationStripeAccount: { findUnique: (...a: unknown[]) => findUniqueStripeAccount(...a) },
@@ -62,6 +63,8 @@ const ownSchedule = {
   amount: 100,
   frequency: "MONTHLY",
   fund: { name: "General Fund" },
+  organization: { name: "Test Org" },
+  contributorUser: { email: "member@example.org" },
   stripeConnectedAccountId: null as string | null,
 };
 
@@ -69,6 +72,8 @@ const caller = { organizationId: "org-1", contributorUserId: "u1", scheduleId: "
 
 beforeEach(() => {
   vi.clearAllMocks();
+  subscriptionsCancel.mockResolvedValue({ status: "canceled" });
+  invoicesList.mockResolvedValue({ data: [] });
   findUniqueUser.mockResolvedValue({ email: "member@example.org" });
   updateScheduleRow.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ ...ownSchedule, ...args.data }));
   subscriptionsRetrieve.mockResolvedValue({ items: { data: [{ id: "si_1", price: { product: "prod_1" } }] }, current_period_end: 1_900_000_000 });
@@ -165,7 +170,6 @@ describe("cancel (§15/§112)", () => {
   });
 
   it("unknown reasons are rejected; no reason is required", async () => {
-    findFirstSchedule.mockResolvedValueOnce({ ...ownSchedule });
     await expect(cancelSchedule({ ...caller, reason: "because" })).rejects.toMatchObject({ name: "FinanceError" });
     findFirstSchedule.mockResolvedValueOnce({ ...ownSchedule });
     await expect(cancelSchedule({ ...caller })).resolves.toBeTruthy();

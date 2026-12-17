@@ -3,6 +3,7 @@ import { getGivingSettings } from "@/lib/giving/module";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { GivingOperations } from "@/components/giving/GivingOperations";
+import { StaffRecurringGifts } from "@/components/giving/StaffRecurringGifts";
 
 /**
  * CORE-GIVE-F — Giving Operations: offline entry, corrections, and the
@@ -131,6 +132,7 @@ export default async function GivingOperationsPage() {
             fundName: row.fund?.name ?? "—",
           }))}
         />
+        {can("contributions:recurring:manage") ? <StaffRecurringGifts /> : null}
       </SectionCard>
     </main>
   );

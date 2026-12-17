@@ -64,6 +64,8 @@ interface ScheduleView {
   nextContributionDate: string | null;
   paymentMethodDescriptor: string | null;
   coverProcessingCosts?: boolean;
+  /** Set while a cancellation is waiting for Stripe to confirm it. */
+  cancellationRequestedAt?: string | null;
 }
 
 const FREQUENCY_LABELS: Record<string, string> = {
@@ -532,9 +534,17 @@ export function MemberGiveNow({
                   <p className="text-xs text-slate-500">
                     {schedule.nextContributionDate
                       ? `Next contribution ${new Date(schedule.nextContributionDate).toLocaleDateString()}`
-                      : "Schedule starting"}
+                      : schedule.status === "ACTIVE"
+                        ? "Schedule starting"
+                        : "No next contribution"}
                     {schedule.paymentMethodDescriptor ? ` · ${schedule.paymentMethodDescriptor}` : ""}
                   </p>
+                  {schedule.cancellationRequestedAt ? (
+                    <p className="text-xs font-medium text-amber-700">
+                      Cancellation requested on {new Date(schedule.cancellationRequestedAt).toLocaleDateString()}, not confirmed yet.
+                      Payments may continue until it is. You can try again below.
+                    </p>
+                  ) : null}
                   {schedule.status === "PAYMENT_FAILED" || schedule.status === "PAYMENT_ACTION_REQUIRED" ? (
                     <p className="text-xs font-medium text-amber-700">
                       Your contribution could not be processed. This is not a balance owed — update your payment method or
@@ -698,7 +708,8 @@ export function MemberGiveNow({
                           <p className="text-xs text-red-900">
                             You are cancelling {money(schedule.amount)}{" "}
                             {FREQUENCY_LABELS[schedule.frequency]?.toLowerCase() ?? schedule.frequency} to {schedule.fundName}. No
-                            future contribution will be scheduled. Your giving history stays available.
+                            future contribution will be scheduled. Your giving history stays available, and your membership and
+                            dues do not change.
                           </p>
                           <select
                             value={cancelReason}

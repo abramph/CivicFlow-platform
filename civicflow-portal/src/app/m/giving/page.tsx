@@ -1,11 +1,19 @@
+import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { getGivingSettings } from "@/lib/giving/module";
 import { prisma } from "@/lib/prisma";
 import { MemberGiveNow } from "@/components/giving/MemberGiveNow";
 import { listMySchedules } from "@/lib/giving/recurring";
+import { pendingCancellations } from "@/lib/giving/recurring-cancellation";
 import { listMyPledges } from "@/lib/giving/pledges";
 import { getMyHouseholdGiving } from "@/lib/giving/households";
+
+const stopGiftsLink = (
+  <Link href="/m/recurring-gifts" className="block text-sm font-semibold text-emerald-700 hover:underline">
+    See or stop your recurring gifts
+  </Link>
+);
 
 /**
  * CORE-GIVE-B — the member Give Now surface (docs/core-contributions-giving.md
@@ -17,8 +25,9 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
 
   if (!memberSession) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-100 p-6">
         <OpenInAppBanner deepLink="giving" title="Giving" />
+        {stopGiftsLink}
       </div>
     );
   }
@@ -31,6 +40,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
         <p className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-600">
           {memberSession.organizationName} has not enabled online giving yet.
         </p>
+        {stopGiftsLink}
       </main>
     );
   }
@@ -79,6 +89,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
     }),
   ]);
 
+  const pendingCancels = await pendingCancellations(mySchedules.map((schedule) => schedule.id));
   const householdGiving = memberSession.memberId
     ? await getMyHouseholdGiving(memberSession.organizationId, memberSession.memberId, new Date().getFullYear())
     : ({ visibility: "NONE" } as const);
@@ -166,6 +177,8 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
           nextContributionDate: schedule.nextContributionDate?.toISOString() ?? null,
           paymentMethodDescriptor: schedule.paymentMethodDescriptor,
           coverProcessingCosts: schedule.coverProcessingCosts,
+          cancellationRequestedAt:
+            schedule.status === "CANCELLED" ? null : (pendingCancels.get(schedule.id)?.toISOString() ?? null),
         }))}
         coverage={{
           offered: settings.processingCostCoverageMode === "OPTIONAL_CONTRIBUTOR_COVERAGE",
