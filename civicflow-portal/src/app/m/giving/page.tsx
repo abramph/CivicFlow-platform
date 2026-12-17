@@ -89,7 +89,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
     }),
   ]);
 
-  const pendingCancels = await pendingCancellations(mySchedules.map((schedule) => schedule.id));
+  const pendingCancels = await pendingCancellations(mySchedules);
   const householdGiving = memberSession.memberId
     ? await getMyHouseholdGiving(memberSession.organizationId, memberSession.memberId, new Date().getFullYear())
     : ({ visibility: "NONE" } as const);
@@ -177,8 +177,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
           nextContributionDate: schedule.nextContributionDate?.toISOString() ?? null,
           paymentMethodDescriptor: schedule.paymentMethodDescriptor,
           coverProcessingCosts: schedule.coverProcessingCosts,
-          cancellationRequestedAt:
-            schedule.status === "CANCELLED" ? null : (pendingCancels.get(schedule.id)?.toISOString() ?? null),
+          cancellationRequestedAt: pendingCancels.get(schedule.id)?.toISOString() ?? null,
         }))}
         coverage={{
           offered: settings.processingCostCoverageMode === "OPTIONAL_CONTRIBUTOR_COVERAGE",

@@ -152,24 +152,40 @@ export async function linkScheduleFromCheckout(input: {
     where: { id: input.scheduleId, organizationId: input.organizationId },
   });
   if (!schedule) return "REJECTED";
-  await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: {
-      providerSubscriptionId: input.providerSubscriptionId,
-      providerCustomerId: input.providerCustomerId,
-      ...(input.stripeConnectedAccountId
-        ? { stripeConnectedAccountId: input.stripeConnectedAccountId, providerAccountContext: "CONNECTED_ACCOUNT_PAYMENT" }
-        : {}),
-    },
-  });
+  const link = {
+    providerSubscriptionId: input.providerSubscriptionId,
+    providerCustomerId: input.providerCustomerId,
+    ...(input.stripeConnectedAccountId
+      ? { stripeConnectedAccountId: input.stripeConnectedAccountId, providerAccountContext: "CONNECTED_ACCOUNT_PAYMENT" as const }
+      : {}),
+  };
   // Decided by the row as it is now: it may have been cancelled meanwhile.
-  await prisma.recurringContributionSchedule.updateMany({ where: { id: schedule.id, status: "PENDING_SETUP" }, data: { status: "ACTIVE" } });
-  const linked = await prisma.recurringContributionSchedule.findUnique({ where: { id: schedule.id } });
-  if (linked?.status === "CANCELLED") {
-    const { stopLateSetup } = await import("./recurring-cancellation");
-    await stopLateSetup(linked);
+  const linked = await prisma.recurringContributionSchedule.updateMany({ where: { id: schedule.id, status: { not: "CANCELLED" } }, data: link });
+  if (linked.count === 0) {
+    // The payment page was finished after the gift had been cancelled, so it
+    // is charging after all. It is shown as running until Stripe has stopped
+    // it, and the donor is told. (A repeated notice about the subscription
+    // that was cancelled changes nothing.)
+    const revived = await prisma.recurringContributionSchedule.updateMany({
+      where: {
+        id: schedule.id,
+        status: "CANCELLED",
+        OR: [{ providerSubscriptionId: null }, { providerSubscriptionId: { not: input.providerSubscriptionId } }],
+      },
+      data: { ...link, status: "ACTIVE", cancelledAt: null, cancelReason: null },
+    });
+    if (revived.count === 1) {
+      const { cancelRecurringGift } = await import("./recurring-cancellation");
+      await cancelRecurringGift({
+        organizationId: schedule.organizationId,
+        scheduleId: schedule.id,
+        actor: { kind: "donor", userId: schedule.contributorUserId },
+        reason: schedule.cancelReason ?? "late_setup",
+      }).catch(() => null);
+    }
     return "LINKED";
   }
+  await prisma.recurringContributionSchedule.updateMany({ where: { id: schedule.id, status: "PENDING_SETUP" }, data: { status: "ACTIVE" } });
   const { createAuditEvent } = await import("@/lib/audit");
   logGivingEvent("GIVING_RECURRING_CREATED", { organizationId: schedule.organizationId, scheduleId: schedule.id });
   await createAuditEvent({
@@ -374,7 +390,7 @@ export async function syncScheduleFromSubscription(input: {
   if (input.deleted || input.providerStatus === "canceled") {
     if (schedule.status !== "CANCELLED") {
       const { pendingCancellations, finishWaitingCancellation } = await import("./recurring-cancellation");
-      const waiting = (await pendingCancellations([schedule.id])).has(schedule.id);
+      const waiting = (await pendingCancellations([schedule])).has(schedule.id);
       await prisma.recurringContributionSchedule.update({
         where: { id: schedule.id },
         data: { status: "CANCELLED", cancelledAt: new Date(), nextContributionDate: null },

@@ -53,7 +53,7 @@ export function StopRecurringGifts({ gifts }: { gifts: RecurringGiftView[] }) {
         </p>
       ) : null}
       {gifts.map((gift) => {
-        const over = gift.status === "CANCELLED" || gift.status === "COMPLETED";
+        const over = !gift.cancellationRequestedAt && (gift.status === "CANCELLED" || gift.status === "COMPLETED");
         return (
           <div key={gift.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 text-sm">
             <p className="font-semibold text-slate-900">

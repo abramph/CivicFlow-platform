@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 
 function money(value: number): string {
@@ -528,7 +529,7 @@ export function MemberGiveNow({
                             : "bg-slate-100 text-slate-600"
                       }`}
                     >
-                      {SCHEDULE_STATUS_LABELS[schedule.status] ?? schedule.status}
+                      {schedule.status === "CANCELLED" && schedule.cancellationRequestedAt ? "Cancelling" : (SCHEDULE_STATUS_LABELS[schedule.status] ?? schedule.status)}
                     </span>
                   </p>
                   <p className="text-xs text-slate-500">
@@ -542,7 +543,8 @@ export function MemberGiveNow({
                   {schedule.cancellationRequestedAt ? (
                     <p className="text-xs font-medium text-amber-700">
                       Cancellation requested on {new Date(schedule.cancellationRequestedAt).toLocaleDateString()}, not confirmed yet.
-                      Payments may continue until it is. You can try again below.
+                      Payments may continue until it is.{" "}
+                      <Link href="/m/recurring-gifts" className="underline">Try again</Link>
                     </p>
                   ) : null}
                   {schedule.status === "PAYMENT_FAILED" || schedule.status === "PAYMENT_ACTION_REQUIRED" ? (

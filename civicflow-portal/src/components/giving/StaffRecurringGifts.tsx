@@ -64,7 +64,7 @@ export function StaffRecurringGifts() {
         {gifts?.map((gift) => (
           <li key={gift.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
             <span className="text-slate-800">
-              {gift.donor}: {formatCurrency(gift.amount)} {gift.frequency.toLowerCase()} to {gift.fundName} · {gift.status === "PENDING_SETUP" ? "Setup not finished" : formatEnumLabel(gift.status)}
+              {gift.donor}: {formatCurrency(gift.amount)} {gift.frequency.toLowerCase()} to {gift.fundName} · {gift.status === "CANCELLED" ? "Cancellation not finished" : gift.status === "PENDING_SETUP" ? "Setup not finished" : formatEnumLabel(gift.status)}
               {gift.cancellationRequestedAt ? (
                 <span className="block text-xs font-semibold text-amber-800">
                   Cancellation requested on {formatDate(gift.cancellationRequestedAt)}, not confirmed. If trying again doesn&apos;t help, stop it in your Stripe account.

@@ -262,6 +262,16 @@ export async function setProcessingCostCoverage(input: {
   return updated;
 }
 
+/** The gift may have been cancelled while Stripe was asked to pause or resume it. */
+async function changeUnlessCancelled<T extends { id: string }>(
+  schedule: T,
+  data: { status: "PAUSED" | "ACTIVE"; pausedAt?: Date; resumedAt?: Date; nextContributionDate?: Date | null }
+) {
+  const changed = await prisma.recurringContributionSchedule.updateMany({ where: { id: schedule.id, status: { not: "CANCELLED" } }, data });
+  if (changed.count === 0) throw new FinanceError("This recurring gift has been cancelled.", 409);
+  return { ...schedule, ...data };
+}
+
 /** §14 — pause voids future periods (nothing accumulates; membership and
  * dues untouched by construction). */
 export async function pauseSchedule(input: { organizationId: string; contributorUserId: string; scheduleId: string }) {
@@ -278,10 +288,7 @@ export async function pauseSchedule(input: { organizationId: string; contributor
     stripeAccountOptions
   );
 
-  const updated = await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: { status: "PAUSED", pausedAt: new Date() },
-  });
+  const updated = await changeUnlessCancelled(schedule, { status: "PAUSED", pausedAt: new Date() });
   await audit(input.organizationId, input.contributorUserId, "giving.recurring_paused", schedule.id, {});
   logGivingEvent("GIVING_RECURRING_PAUSED", { organizationId: input.organizationId, scheduleId: schedule.id });
   await notifyMember(input.contributorUserId, "Your recurring contribution is paused", [
@@ -306,10 +313,7 @@ export async function resumeSchedule(input: { organizationId: string; contributo
   );
   const nextDate = subscription.current_period_end ? new Date(subscription.current_period_end * 1000) : null;
 
-  const updated = await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: { status: "ACTIVE", resumedAt: new Date(), nextContributionDate: nextDate },
-  });
+  const updated = await changeUnlessCancelled(schedule, { status: "ACTIVE", resumedAt: new Date(), nextContributionDate: nextDate });
   logGivingEvent("GIVING_RECURRING_RESUMED", { organizationId: input.organizationId, scheduleId: schedule.id });
   await audit(input.organizationId, input.contributorUserId, "giving.recurring_resumed", schedule.id, {
     nextContributionDate: nextDate?.toISOString() ?? null,

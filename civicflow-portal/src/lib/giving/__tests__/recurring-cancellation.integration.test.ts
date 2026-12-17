@@ -310,6 +310,12 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
       state.fault = "";
       expect(state.subs.get(sub)).toBe(fault ? "active" : "canceled");
       expect((await read(row.id)).status).toBe(fault ? "ACTIVE" : "CANCELLED");
+      expect(state.mails).toHaveLength(fault ? 0 : 1); // told only when it is really stopped
+      state.mails = [];
+      // The same notice again: nothing is revived, nobody is told twice.
+      if (!fault) await linkScheduleFromCheckout({ scheduleId: row.id, organizationId: orgA, providerSubscriptionId: sub, providerCustomerId: null, stripeConnectedAccountId: "acct_simulated" });
+      expect(state.mails).toEqual([]);
+      expect((await read(row.id)).status).toBe(fault ? "ACTIVE" : "CANCELLED");
       const { listGiftsOfPerson } = await import("@/lib/giving/recurring-cancellation");
       expect((await listGiftsOfPerson(donor)).find((g) => g.id === row.id)?.cancellationRequestedAt != null).toBe(Boolean(fault));
     }
@@ -328,6 +334,34 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
     expect(state.invoices[0].status).toBe("void");
     expect((await read(row.id)).status).toBe("CANCELLED");
     expect(state.mails).toHaveLength(1);
+  });
+
+  it("Stripe's notice closes the gift, but the unpaid renewal can't be stopped: still shown as waiting, and can be finished", async () => {
+    const { syncScheduleFromSubscription } = await import("@/lib/giving/recurring");
+    const { listGiftsOfPerson, listRunningGifts } = await import("@/lib/giving/recurring-cancellation");
+    for (const noticeFirst of [true, false]) {
+      state.mails = [];
+      const row = await gift({ status: "PAYMENT_FAILED" });
+      const notice = { providerSubscriptionId: row.providerSubscriptionId, providerStatus: "canceled", cancelAtPeriodEnd: false, deleted: true };
+      state.invoices = [{ id: `in_first_${noticeFirst}`, subscription: row.providerSubscriptionId, status: "open", auto_advance: true, payment_intent: null }];
+      state.fault = "invoices_down";
+      const answers = noticeFirst
+        ? await Promise.all([web(row.id), syncScheduleFromSubscription(notice)])
+        : [await web(row.id), await syncScheduleFromSubscription(notice)];
+      expect((answers[0] as Response).status).toBe(503);
+      // The state a request leaves when the process stops halfway.
+      await prisma.recurringContributionSchedule.update({ where: { id: row.id }, data: { status: "CANCELLED", cancelledAt: new Date() } });
+      for (const list of [await listGiftsOfPerson(donor), await listRunningGifts(orgA)]) {
+        expect(list.find((g: { id: string }) => g.id === row.id)?.cancellationRequestedAt).toBeTruthy();
+      }
+      expect(state.mails).toEqual([]);
+      state.fault = "";
+      expect((await web(row.id)).status).toBe(200);
+      expect(state.invoices[0].status).toBe("void");
+      expect(state.mails).toHaveLength(1);
+      expect((await listGiftsOfPerson(donor)).find((g) => g.id === row.id)?.cancellationRequestedAt).toBeNull();
+      expect((await listRunningGifts(orgA)).some((g) => g.id === row.id)).toBe(false);
+    }
   });
 
   it("a payment, a failure notice and a cancellation at the same moment: it stays cancelled", async () => {
