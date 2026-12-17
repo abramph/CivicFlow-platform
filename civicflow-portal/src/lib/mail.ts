@@ -189,6 +189,8 @@ export async function sendAccountDeletionEmail(params: { to: string; confirmUrl:
     "",
     "This does not delete any organization you belong to, or its records — only your own personal login and profile data.",
     "",
+    "If you have set up recurring gifts through Unestra, they will be cancelled when you confirm. Payments already made are not refunded. The confirmation page lists any recurring gifts before anything is deleted.",
+    "",
     "Click the link below to confirm. The link expires in 30 minutes.",
     "",
     params.confirmUrl,
@@ -198,6 +200,7 @@ export async function sendAccountDeletionEmail(params: { to: string; confirmUrl:
   const html = `
     <p>You (or someone with access to this email address) requested to permanently delete your <strong>Unestra</strong> account.</p>
     <p>This does not delete any organization you belong to, or its records — only your own personal login and profile data.</p>
+    <p>If you have set up recurring gifts through Unestra, they will be cancelled when you confirm. Payments already made are not refunded. The confirmation page lists any recurring gifts before anything is deleted.</p>
     <p>Click the button below to confirm. The link expires in 30 minutes.</p>
     <p style="margin:24px 0">
       <a href="${params.confirmUrl}" style="background:#dc2626;color:#fff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600">

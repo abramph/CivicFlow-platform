@@ -67,8 +67,23 @@ export function DeleteAccountRequestForm() {
         Enter your account email and we&apos;ll send you a link to confirm permanent deletion.
       </p>
       <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-        This deletes your personal login and profile only. It does not delete any organization you belong to, or
-        its records.
+        <p>
+          This deletes your personal Unestra account, used for both the Unestra mobile app and the web portal: your
+          login, name, email address, phone number, password, sign-in sessions and notification registrations.
+        </p>
+        <p className="mt-2">
+          Any recurring gifts you set up are cancelled, so no further payments are taken. Payments already made are not
+          refunded.
+        </p>
+        <p className="mt-2">
+          It does not delete any organization you belong to. Records an organization keeps about you — such as its
+          member roster entry, past payments and contributions, messages and meeting records — stay with that
+          organization; contact the organization to ask about those.
+        </p>
+        <p className="mt-2">
+          If you are the only owner of an organization, you will be asked to transfer ownership first. Need help?
+          Contact support@getunestra.com.
+        </p>
       </div>
 
       {error ? (

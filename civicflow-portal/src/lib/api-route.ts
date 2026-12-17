@@ -104,7 +104,13 @@ export async function withApiErrorHandling(
       }
       if (error instanceof AccountDeletionError) {
         return Response.json(
-          { ok: false, error: error.message, code: error.code, blockedByOrganizations: error.blockedByOrganizations },
+          {
+            ok: false,
+            error: error.message,
+            code: error.code,
+            blockedByOrganizations: error.blockedByOrganizations,
+            failedRecurringGifts: error.failedRecurringGifts,
+          },
           { status: error.status }
         );
       }

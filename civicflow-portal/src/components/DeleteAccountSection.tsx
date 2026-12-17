@@ -5,6 +5,13 @@ import { signOut } from "next-auth/react";
 
 type Step = "collapsed" | "expanded" | "done";
 
+type RecurringGift = { organizationName: string; fundName: string; amount: number; currency: string; frequency: string };
+
+function describeGift(gift: RecurringGift): string {
+  const amount = new Intl.NumberFormat("en-US", { style: "currency", currency: gift.currency || "USD" }).format(gift.amount);
+  return `${amount} ${gift.frequency.toLowerCase()} to ${gift.fundName} (${gift.organizationName})`;
+}
+
 /**
  * Signed-in account deletion — Profile/Settings -> Account -> Delete
  * Account. Shared between the staff-facing /settings/security page and the
@@ -23,6 +30,29 @@ export function DeleteAccountSection() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blockedByOrganizations, setBlockedByOrganizations] = useState<{ id: string; name: string }[] | null>(null);
+  const [recurringGifts, setRecurringGifts] = useState<RecurringGift[]>([]);
+
+  // Shown as soon as the section is opened, before anything is confirmed:
+  // whether deletion is currently possible and which recurring gifts it
+  // will cancel. Read-only.
+  async function expand() {
+    setStep("expanded");
+    try {
+      const res = await fetch("/api/account/delete-preflight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) return;
+      if (Array.isArray(data.blockedByOrganizations) && data.blockedByOrganizations.length > 0) {
+        setBlockedByOrganizations(data.blockedByOrganizations);
+      }
+      if (Array.isArray(data.recurringGifts)) setRecurringGifts(data.recurringGifts);
+    } catch {
+      // The deletion request re-checks everything.
+    }
+  }
 
   async function handleDelete() {
     setSubmitting(true);
@@ -72,7 +102,7 @@ export function DeleteAccountSection() {
       {step === "collapsed" ? (
         <button
           type="button"
-          onClick={() => setStep("expanded")}
+          onClick={expand}
           className="mt-4 rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
         >
           Delete Account
@@ -87,7 +117,26 @@ export function DeleteAccountSection() {
                   <li key={org.id}>{org.name}</li>
                 ))}
               </ul>
-              <p className="mt-2">Transfer ownership or promote another owner before deleting your account.</p>
+              <p className="mt-2">
+                Your account can&apos;t be deleted while you are the only owner. Open Settings → Users and give another
+                person the Owner role, then try again. If nobody else can take over, or you want the organization
+                closed, contact support@getunestra.com.
+              </p>
+            </div>
+          ) : null}
+
+          {recurringGifts.length > 0 ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <p className="font-medium">Deleting your account cancels these recurring gifts:</p>
+              <ul className="mt-1 list-disc pl-5">
+                {recurringGifts.map((gift, index) => (
+                  <li key={index}>{describeGift(gift)}</li>
+                ))}
+              </ul>
+              <p className="mt-2">
+                No further payments will be taken. Payments already made are not refunded, and the organization keeps
+                its record of them.
+              </p>
             </div>
           ) : null}
 

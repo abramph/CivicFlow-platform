@@ -60,7 +60,7 @@ async function audit(
  * schedule's OWN immutable connected account — never the org's current
  * settings. Legacy (pre-Connect, null stripeConnectedAccountId) schedules
  * fall back to the platform client with no stripeAccount option, unchanged. */
-async function getStripeForSchedule(schedule: {
+export async function getStripeForSchedule(schedule: {
   stripeConnectedAccountId: string | null;
 }): Promise<{ stripe: import("stripe").default; stripeAccountOptions?: { stripeAccount: string } }> {
   if (!schedule.stripeConnectedAccountId) {
