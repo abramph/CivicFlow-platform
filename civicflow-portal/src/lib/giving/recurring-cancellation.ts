@@ -65,12 +65,16 @@ export async function cancelAtStripe(schedule: {
     await stopUnpaidRenewals(stripe, stripeAccountOptions, id);
     return { confirmed: true, already };
   } catch (error) {
-    const code = stripeCode(error);
-    if (code === "account_invalid") return { confirmed: false, reason: "account_disconnected" };
-    // Not proof that it stopped: it can mean the wrong account or mode.
-    if (code === "resource_missing") return { confirmed: false, reason: "not_found_at_stripe" };
-    return { confirmed: false, reason: "stripe_unavailable" };
+    return { confirmed: false, reason: failureOf(error) };
   }
+}
+
+function failureOf(error: unknown): CancelFailure {
+  const code = stripeCode(error);
+  if (code === "account_invalid") return "account_disconnected";
+  // Not proof that it stopped: it can mean the wrong account or mode.
+  if (code === "resource_missing") return "not_found_at_stripe";
+  return "stripe_unavailable";
 }
 
 /**
@@ -86,8 +90,10 @@ async function findUnlinkedSubscription(schedule: { id: string; organizationId: 
     prisma.givingCustomer.findMany({ where: own, select: { stripeCustomerId: true } }),
   ]);
   const customers = [...connected, ...platform.map((row) => ({ ...row, stripeConnectedAccountId: null }))];
-  try {
-    for (const { stripeCustomerId: customer, stripeConnectedAccountId } of customers) {
+  // An account that can't be reached must not hide a gift in another one.
+  let failure: CancelFailure | null = null;
+  for (const { stripeCustomerId: customer, stripeConnectedAccountId } of customers) {
+    try {
       const { stripe, stripeAccountOptions } = await getStripeForSchedule({ stripeConnectedAccountId });
       const pages = await stripe.checkout.sessions.list({ customer, status: "open", limit: 100 }, stripeAccountOptions);
       for (const page of pages.data) {
@@ -106,12 +112,13 @@ async function findUnlinkedSubscription(schedule: { id: string; organizationId: 
       await prisma.recurringContributionSchedule.update({ where: { id: schedule.id }, data: link });
       // From here on it is an ordinary running gift, also if stopping it fails.
       await prisma.recurringContributionSchedule.updateMany({ where: { id: schedule.id, status: "PENDING_SETUP" }, data: { status: "ACTIVE" } });
-      return link;
+      return { link };
+    } catch (error) {
+      const reason = failureOf(error);
+      if (failure !== "stripe_unavailable") failure = reason;
     }
-    return null;
-  } catch {
-    return "unknown" as const;
   }
+  return { failure };
 }
 
 function notConfirmedMessage(reason: CancelFailure, organizationName: string): string {
@@ -161,13 +168,14 @@ export async function cancelRecurringGift(input: { organizationId: string; sched
   let result: StripeCancellation | null = null;
   if (schedule.status === "PENDING_SETUP") {
     const setup = await findUnlinkedSubscription(schedule);
-    if (setup === "unknown") result = { confirmed: false, reason: "stripe_unavailable" };
-    else if (setup) schedule = { ...schedule, ...setup };
+    if (setup.link) schedule = { ...schedule, ...setup.link };
+    else if (setup.failure) result = { confirmed: false, reason: setup.failure };
     else {
       // Nothing is charging. Closed here, so that a payment page finished
       // later is stopped when its notice arrives.
       const closed = await prisma.recurringContributionSchedule.updateMany({
-        where: { id: schedule.id, status: "PENDING_SETUP" },
+        // Not if the notice has just linked a subscription to it.
+        where: { id: schedule.id, status: "PENDING_SETUP", providerSubscriptionId: null },
         data: { status: "CANCELLED", cancelledAt: new Date(), cancelReason: reason },
       });
       if (closed.count === 0) throw new FinanceError("This recurring gift has just changed. Reload and try again.", 409);

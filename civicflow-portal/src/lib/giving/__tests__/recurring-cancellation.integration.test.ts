@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   subs: new Map<string, string>(),
   invoices: [] as { id: string; subscription: string; status: string; auto_advance: boolean; payment_intent: { status: string } | null }[],
   cancels: 0,
+  duringList: null as null | (() => Promise<unknown>),
   customers: [] as { customer: string; id: string; metadata: { scheduleId: string } }[],
   fault: "" as "" | "down" | "answer_lost" | "disconnected" | "invoices_down",
 }));
@@ -42,6 +43,8 @@ const stripe = vi.hoisted(() => {
       retrieve: async (id: string) => (check(id), { id, status: state.subs.get(id) }),
       list: async ({ customer }: { customer: string }) => {
         if (state.fault === "down") throw error("api_connection_error", 0);
+        if (customer.startsWith("cus_gone")) throw Object.assign(new Error("simulated"), { code: "account_invalid" });
+        await state.duringList?.();
         return { data: state.customers.filter((c) => c.customer === customer) };
       },
     },
@@ -295,6 +298,34 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
     expect((await web(row.id)).status).toBe(200);
     expect(state.subs.get("sub_lost")).toBe("canceled");
     expect(await read(row.id)).toMatchObject({ status: "CANCELLED", providerSubscriptionId: "sub_lost" });
+  });
+
+  it("the notice arrives while the search is running: not closed, and a second try stops it", async () => {
+    const row = await gift({ status: "PENDING_SETUP", providerSubscriptionId: null });
+    state.subs.set("sub_between", "active");
+    state.customers = [];
+    // Between the two steps of the notice: linked, but not yet active.
+    state.duringList = () => prisma.recurringContributionSchedule.update({ where: { id: row.id }, data: { providerSubscriptionId: "sub_between", stripeConnectedAccountId: "acct_simulated" } });
+    expect((await web(row.id)).status).toBe(409);
+    state.duringList = null;
+    expect((await read(row.id)).status).toBe("PENDING_SETUP");
+    await prisma.recurringContributionSchedule.update({ where: { id: row.id }, data: { status: "ACTIVE" } });
+    expect((await web(row.id)).status).toBe(200);
+    expect(state.subs.get("sub_between")).toBe("canceled");
+  });
+
+  it("an old payment account that is gone doesn't hide a gift in the new one", async () => {
+    await prisma.organizationMemberStripeCustomer.create({ data: { organizationId: orgA, userId: donor, stripeConnectedAccountId: "acct_gone", stripeCustomerId: `cus_gone_${stamp}`, createdAt: new Date(0) } });
+    const row = await gift({ status: "PENDING_SETUP", providerSubscriptionId: null });
+    state.customers = [];
+    const refused = await web(row.id);
+    expect(refused.status).toBe(503);
+    expect((await read(row.id)).status).toBe("PENDING_SETUP");
+    state.subs.set("sub_new_account", "active");
+    state.customers = [{ customer: `cus_lost_${stamp}`, id: "sub_new_account", metadata: { scheduleId: row.id } }];
+    expect((await web(row.id)).status).toBe(200);
+    expect(state.subs.get("sub_new_account")).toBe("canceled");
+    await prisma.organizationMemberStripeCustomer.deleteMany({ where: { stripeCustomerId: `cus_gone_${stamp}` } });
   });
 
   it("cancelled before the payment page was finished: what starts later is stopped, or shown as still running", async () => {
