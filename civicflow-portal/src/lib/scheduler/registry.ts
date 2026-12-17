@@ -184,6 +184,21 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     },
   },
   {
+    key: "volunteer-payment-check",
+    title: "PTA volunteer payments: check with Stripe",
+    purpose: "Compares unfinished volunteer-hour payments with Stripe and credits any that were paid.",
+    intervalSeconds: DAY,
+    timeoutSeconds: 10 * MINUTE,
+    maxAttempts: 3,
+    maxItemAgeHours: null,
+    communicates: false,
+    caution: "Never charges or refunds. A payment it finds is credited to the family.",
+    handler: async () => {
+      const { checkVolunteerPayments } = await import("@/lib/labs/pta/volunteer-hours/payment-check");
+      return checkVolunteerPayments();
+    },
+  },
+  {
     key: "meeting-intelligence",
     title: "Meeting recordings: transcription",
     purpose: "Submits queued recordings for transcription and collects finished transcripts.",

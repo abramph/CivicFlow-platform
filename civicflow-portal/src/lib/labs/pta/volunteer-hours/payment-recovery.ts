@@ -1,0 +1,320 @@
+import type { Prisma, PtaVolunteerAssessmentCharge, PtaVolunteerBuyoutPurchase } from "@prisma/client";
+import { createAuditEvent } from "@/lib/audit";
+import { prisma } from "@/lib/prisma";
+import { PtaError } from "../errors";
+import { recordVolunteerAssessmentPayment } from "./assessment-payments";
+import { postRefund, unfinishedRefund } from "./corrections";
+import { closePaymentPage, isAccountLost, paidAmounts, StripeAccountLost, stripeForAccount, tryAgain } from "./payment-pages";
+import { UNCHECKED } from "./payment-review";
+import { recordVolunteerBuyoutPurchase } from "./purchases";
+
+/**
+ * Settling payments and refunds whose outcome isn't known here.
+ *
+ * Stripe's own answer always wins. An officer's word is accepted only when
+ * the Stripe account is no longer connected, so that nobody can answer but
+ * the organization, which still sees the payment in its own Stripe dashboard.
+ * Nothing is ever settled by itself, and every decision is kept with its
+ * evidence. If a payment settled as "not paid" turns out to be paid, it is
+ * still credited and flagged as soon as Stripe can be asked again.
+ */
+
+type Actor = { userId: string; userEmail?: string | null };
+export type PaymentKind = "purchase" | "charge";
+
+const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
+/** A page can be paid for an hour after it is made. */
+const CARD_WAIT = 2 * HOUR;
+/** A bank debit can take several working days to succeed or fail. */
+const BANK_WAIT = 14 * DAY;
+
+const invalid = (message: string) => new PtaError("PTA_VALIDATION_ERROR", message);
+const date = (time: number) => new Date(time).toISOString().slice(0, 10);
+
+async function assertNotOwnFamily(organizationId: string, householdId: string, actor: Actor) {
+  const own = await prisma.ptaHouseholdAdult.findFirst({ where: { organizationId, householdId, userId: actor.userId }, select: { id: true } });
+  if (own) throw new PtaError("PTA_SELF_APPROVAL_FORBIDDEN", "You can't settle a payment of your own family. Ask another authorized officer.");
+}
+
+async function resolveFlags(
+  db: Prisma.TransactionClient,
+  organizationId: string,
+  where: Prisma.PtaVolunteerReviewFlagWhereInput,
+  notes: string,
+  actor: Actor
+) {
+  await db.ptaVolunteerReviewFlag.updateMany({
+    where: { organizationId, status: "OPEN", flagType: "PAYMENT_NEEDS_REVIEW", ...where },
+    data: { status: "RESOLVED", resolvedByUserId: actor.userId, resolvedAt: new Date(), resolutionNotes: notes },
+  });
+}
+
+async function loadAttempt(organizationId: string, kind: PaymentKind, id: string) {
+  const row: PtaVolunteerBuyoutPurchase | PtaVolunteerAssessmentCharge | null =
+    kind === "purchase"
+      ? await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id, organizationId, status: "PENDING" } })
+      : await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id, organizationId, status: { in: ["PENDING", "PARTIAL"] } } });
+  const record = row?.pendingPaymentId ? await prisma.pendingPayment.findUnique({ where: { id: row.pendingPaymentId } }) : null;
+  const sessionId = record?.stripeSessionId ?? row?.providerSessionId ?? null;
+  if (!row || !row.stripeConnectedAccountId || !sessionId) throw invalid("There is no unsettled online payment here. Reload the page.");
+  const totalCents = record?.totalCents ?? ("totalCents" in row ? row.totalCents : row.amountCents - row.amountPaidCents);
+  return { row, account: row.stripeConnectedAccountId, record, sessionId, totalCents, startedAt: (record ?? row).createdAt };
+}
+
+export interface SettlePaymentInput {
+  kind: PaymentKind;
+  id: string;
+  outcome: "PAID" | "NOT_PAID";
+  /** What the officer saw, and where. */
+  evidence: string;
+  /** From the organization's own Stripe dashboard. Needed for PAID. */
+  stripePaymentId?: string | null;
+}
+
+export type SettlePaymentResult = { settledBy: "stripe" | "officer"; result: "PAID" | "NOT_PAID" };
+
+export async function settlePayment(organizationId: string, input: SettlePaymentInput, actor: Actor): Promise<SettlePaymentResult> {
+  const evidence = input.evidence.trim();
+  if (evidence.length < 10) throw invalid("Describe what you checked and what it showed.");
+  const { row, account, record, sessionId, totalCents, startedAt } = await loadAttempt(organizationId, input.kind, input.id);
+  await assertNotOwnFamily(organizationId, row.householdId, actor);
+
+  const credit = (amounts: { amountTotalCents: number; providerPaymentIntentId: string | null; providerSessionId: string; currency?: string | null }) =>
+    input.kind === "purchase"
+      ? recordVolunteerBuyoutPurchase({ organizationId, purchaseId: row.id, stripeConnectedAccountId: account, ...amounts })
+      : recordVolunteerAssessmentPayment({ organizationId, chargeId: row.id, stripeConnectedAccountId: account, ...amounts });
+
+  const finish = async (settledBy: "stripe" | "officer", result: "PAID" | "NOT_PAID", tx?: Prisma.TransactionClient) => {
+    await resolveFlags(tx ?? prisma, organizationId, { sourceType: UNCHECKED, sourceId: sessionId }, `${result === "PAID" ? "Paid" : "Not paid"}. ${evidence}`, actor);
+    await createAuditEvent({
+      organizationId,
+      actorUserId: actor.userId,
+      actorEmail: actor.userEmail ?? null,
+      action: "pta.volunteer_hours.payment_settled",
+      entityType: input.kind === "purchase" ? "pta_volunteer_buyout_purchase" : "pta_volunteer_assessment_charge",
+      entityId: row.id,
+      metadata: { settledBy, result, officerAnswer: input.outcome, evidence, stripePaymentId: input.stripePaymentId ?? null, totalCents },
+      tx,
+    });
+    return { settledBy, result };
+  };
+  const giveUp = async (settledBy: "stripe" | "officer") =>
+    prisma.$transaction(async (tx) => {
+      if (input.kind === "purchase") {
+        const { count } = await tx.ptaVolunteerBuyoutPurchase.updateMany({ where: { id: row.id, status: "PENDING" }, data: { status: "FAILED" } });
+        if (count === 0) throw tryAgain("This payment was just settled another way. Reload the page.");
+      } else {
+        // The charge stays owed, but no longer points at this attempt.
+        const { count } = await tx.ptaVolunteerAssessmentCharge.updateMany({
+          where: { id: row.id, status: { in: ["PENDING", "PARTIAL"] }, pendingPaymentId: row.pendingPaymentId },
+          data: { pendingPaymentId: null, providerSessionId: null },
+        });
+        if (count === 0) throw tryAgain("This payment was just settled another way. Reload the page.");
+      }
+      return finish(settledBy, "NOT_PAID", tx);
+    });
+
+  // Stripe first. Its answer counts, whatever the officer chose.
+  try {
+    const page = await closePaymentPage(await stripeForAccount(account), account, sessionId);
+    if (page.state === "processing") throw tryAgain("Stripe can still see this payment, and the bank is processing it. It settles by itself; please wait.");
+    if (page.state === "closed") return giveUp("stripe");
+    await credit(paidAmounts(page.session));
+    return finish("stripe", "PAID");
+  } catch (error) {
+    if (!(error instanceof StripeAccountLost)) throw error;
+  }
+
+  if (input.outcome === "NOT_PAID") {
+    const wait = record?.status === "PROCESSING" ? BANK_WAIT : CARD_WAIT;
+    const ready = startedAt.getTime() + wait;
+    if (Date.now() < ready) {
+      throw tryAgain(
+        record?.status === "PROCESSING"
+          ? `A bank payment can still arrive until ${date(ready)}. Please wait until then, or settle it as paid if it has arrived.`
+          : "This payment page may still be open. Please wait two hours after the family started."
+      );
+    }
+    return giveUp("officer");
+  }
+
+  const paymentId = input.stripePaymentId?.trim() ?? "";
+  if (!/^(pi|ch|py)_[A-Za-z0-9]{8,}$/.test(paymentId)) throw invalid("Enter the payment ID from the organization's Stripe dashboard. It starts with pi_, ch_ or py_.");
+  const used =
+    (await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } })) ??
+    (await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } })) ??
+    (await prisma.contribution.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } }));
+  if (used) throw invalid("That payment ID is already recorded for another payment.");
+  const { outcome } = await credit({ amountTotalCents: totalCents, providerPaymentIntentId: paymentId, providerSessionId: sessionId });
+  if (outcome !== "RECORDED") throw tryAgain("This payment was just settled another way. Reload the page.");
+  return finish("officer", "PAID");
+}
+
+export interface SettleRefundInput {
+  purchaseId: string;
+  /** SENT: the refund exists in Stripe. NOT_SENT: it was never made. */
+  outcome: "SENT" | "NOT_SENT";
+  evidence: string;
+  /** The refund's ID in Stripe. Needed for SENT. */
+  stripeRefundId?: string | null;
+  /** Hours to take back, for a refund that was made in Stripe itself. */
+  refundMinutes?: number;
+  refundAmountCents?: number;
+}
+
+/** Finishes or cancels a refund that stopped halfway, or records one that was made in Stripe itself. Never sends money. */
+export async function settleRefund(organizationId: string, input: SettleRefundInput, actor: Actor) {
+  const evidence = input.evidence.trim();
+  if (evidence.length < 10) throw invalid("Describe what you checked and what it showed.");
+  const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirst({
+    where: { id: input.purchaseId, organizationId, status: { in: ["COMPLETED", "REFUNDED"] }, paymentMethod: "STRIPE" },
+  });
+  if (!purchase?.providerPaymentIntentId || !purchase.stripeConnectedAccountId) throw invalid("Online purchase not found in this organization.");
+  await assertNotOwnFamily(organizationId, purchase.householdId, actor);
+
+  const refundId = input.stripeRefundId?.trim() ?? "";
+  if (input.outcome === "SENT" && !/^(re|pyr)_[A-Za-z0-9]{8,}$/.test(refundId)) throw invalid("Enter the refund ID from Stripe. It starts with re_ or pyr_.");
+  const unfinished = await unfinishedRefund(purchase);
+  const minutes = unfinished?.minutes ?? input.refundMinutes ?? 0;
+  const cents = unfinished?.cents ?? input.refundAmountCents ?? 0;
+  if (!unfinished && input.outcome === "NOT_SENT") throw invalid("This purchase has no unfinished refund.");
+  if (
+    !unfinished &&
+    (minutes <= 0 || cents <= 0 || minutes > purchase.hoursElectedMinutes - purchase.refundedMinutes || cents > purchase.totalCents - purchase.refundedAmountCents)
+  ) {
+    throw invalid("Enter the refunded amount and the hours to take back. They can't be more than what is left of this purchase.");
+  }
+
+  let settledBy: "stripe" | "officer" = "stripe";
+  try {
+    const stripe = await stripeForAccount(purchase.stripeConnectedAccountId);
+    const refunds = (
+      await stripe.refunds.list({ payment_intent: purchase.providerPaymentIntentId, limit: 100 }, { stripeAccount: purchase.stripeConnectedAccountId })
+    ).data.filter((r) => r.status !== "failed" && r.status !== "canceled");
+    if (input.outcome === "SENT") {
+      const refund = refunds.find((r) => r.id === refundId);
+      if (!refund) throw invalid("Stripe has no such refund for this payment, or it failed.");
+      if (refund.amount !== cents) throw invalid(`Stripe shows a different amount for this refund: $${(refund.amount / 100).toFixed(2)}.`);
+    } else if (refunds.reduce((sum, r) => sum + r.amount, 0) > purchase.refundedAmountCents - cents) {
+      throw invalid("Stripe shows that this refund was sent. Settle it as sent instead.");
+    }
+  } catch (error) {
+    if (!isAccountLost(error)) throw error;
+    settledBy = "officer";
+  }
+
+  await prisma.$transaction(async (tx) => {
+    if (input.outcome === "SENT") {
+      const posted = await tx.ptaVolunteerLedgerEntry.findFirst({
+        where: { organizationId, sourceType: "buyoutPurchaseRefundPayment", sourceId: refundId },
+        select: { id: true },
+      });
+      if (posted) throw invalid("That refund is already recorded.");
+    }
+    const seen = { id: purchase.id, refundedMinutes: purchase.refundedMinutes, refundedAmountCents: purchase.refundedAmountCents };
+    const change = input.outcome === "NOT_SENT" ? -1 : unfinished ? 0 : 1;
+    const refundedMinutes = purchase.refundedMinutes + change * minutes;
+    const { count } = await tx.ptaVolunteerBuyoutPurchase.updateMany({
+      where: seen,
+      data: {
+        refundedMinutes,
+        refundedAmountCents: purchase.refundedAmountCents + change * cents,
+        status: refundedMinutes >= purchase.hoursElectedMinutes ? "REFUNDED" : "COMPLETED",
+      },
+    });
+    if (count === 0) throw tryAgain("This purchase just changed. Reload the page.");
+    if (input.outcome === "SENT") await postRefund(purchase, { minutes, cents, sourceId: refundId, reason: evidence, userId: actor.userId }, tx);
+    await resolveFlags(
+      tx,
+      organizationId,
+      {
+        OR: [
+          { sourceType: { in: ["buyoutRefund", "buyoutRefundUnfinished"] }, sourceId: { startsWith: `${purchase.id}:` } },
+          { sourceType: "stripeRefund", sourceId: { startsWith: `${purchase.providerPaymentIntentId}:` } },
+        ],
+      },
+      `${input.outcome === "SENT" ? "Refund sent" : "Refund not sent"}. ${evidence}`,
+      actor
+    );
+    await createAuditEvent({
+      organizationId,
+      actorUserId: actor.userId,
+      actorEmail: actor.userEmail ?? null,
+      action: "pta.volunteer_hours.refund_settled",
+      entityType: "pta_volunteer_buyout_purchase",
+      entityId: purchase.id,
+      metadata: { settledBy, outcome: input.outcome, evidence, stripeRefundId: refundId || null, minutes, cents },
+      tx,
+    });
+  });
+  return { settledBy, outcome: input.outcome, minutes, cents };
+}
+
+/** Everything an officer needs to see about this period's payments. Changes nothing and doesn't ask Stripe. */
+export async function listVolunteerPayments(organizationId: string, requirementPeriodId: string, now = Date.now()) {
+  const where = { organizationId, requirementPeriodId };
+  const household = { select: { displayName: true } };
+  const purchases = await prisma.ptaVolunteerBuyoutPurchase.findMany({ where, include: { household }, orderBy: { createdAt: "desc" }, take: 200 });
+  const charges = await prisma.ptaVolunteerAssessmentCharge.findMany({
+    where: { ...where, status: { in: ["PENDING", "PARTIAL"] }, providerSessionId: { not: null } },
+    include: { household },
+    take: 200,
+  });
+  const ids = [...purchases, ...charges].map((p) => p.pendingPaymentId).filter((id): id is string => Boolean(id));
+  const records = new Map((await prisma.pendingPayment.findMany({ where: { id: { in: ids } } })).map((r) => [r.id, r]));
+  const lost = new Set(
+    (await prisma.ptaVolunteerReviewFlag.findMany({ where: { ...where, sourceType: UNCHECKED, status: "OPEN" }, select: { sourceId: true } })).map((f) => f.sourceId)
+  );
+
+  const toSettle = [
+    ...purchases.filter((p) => p.status === "PENDING" && p.providerSessionId).map((p) => ({ ...p, kind: "purchase" as const, cents: p.totalCents })),
+    ...charges.map((c) => ({ ...c, kind: "charge" as const, cents: c.amountCents - c.amountPaidCents })),
+  ].flatMap((p) => {
+    const record = p.pendingPaymentId ? records.get(p.pendingPaymentId) : undefined;
+    const since = (record ?? p).createdAt;
+    const accountLost = lost.has(record?.stripeSessionId ?? p.providerSessionId);
+    const bank = record?.status === "PROCESSING";
+    // A page that was opened a moment ago is nothing to worry about.
+    if (!accountLost && !bank && now - since.getTime() < CARD_WAIT) return [];
+    return [
+      {
+        kind: p.kind,
+        id: p.id,
+        family: p.household.displayName,
+        cents: record?.totalCents ?? p.cents,
+        since: since.toISOString(),
+        state: accountLost ? ("ACCOUNT_LOST" as const) : bank ? ("BANK_PROCESSING" as const) : ("UNCONFIRMED" as const),
+      },
+    ];
+  });
+
+  const unfinishedRefunds = [];
+  for (const purchase of purchases) {
+    if (purchase.refundedAmountCents === 0) continue;
+    const missing = await unfinishedRefund(purchase);
+    if (missing) unfinishedRefunds.push({ purchaseId: purchase.id, family: purchase.household.displayName, ...missing });
+  }
+
+  const job = await prisma.scheduledJob.findUnique({
+    where: { key: "volunteer-payment-check" },
+    select: { enabled: true, paused: true, lastSuccessAt: true, lastStatus: true },
+  });
+  return {
+    toSettle,
+    unfinishedRefunds,
+    history: purchases.map((p) => ({
+      id: p.id,
+      family: p.household.displayName,
+      status: p.status,
+      method: p.paymentMethod,
+      reference: p.offlineReference,
+      minutes: p.hoursElectedMinutes,
+      cents: p.totalCents,
+      refundedMinutes: p.refundedMinutes,
+      refundedCents: p.refundedAmountCents,
+      date: (p.completedAt ?? p.createdAt).toISOString(),
+    })),
+    dailyCheck: { on: Boolean(job?.enabled && !job.paused), lastSuccessAt: job?.lastSuccessAt?.toISOString() ?? null, lastStatus: job?.lastStatus ?? null },
+  };
+}

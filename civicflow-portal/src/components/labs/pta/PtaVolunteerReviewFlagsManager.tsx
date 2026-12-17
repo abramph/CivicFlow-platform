@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 
 export interface ReviewFlagLike {
   id: string;
-  flagType: "CORRECTION_AFTER_ASSESSMENT_POSTED" | "POTENTIAL_OVERPAYMENT_AFTER_REQUIREMENT_REDUCED" | "REFUND_CREATES_DEFICIT";
+  flagType: "CORRECTION_AFTER_ASSESSMENT_POSTED" | "POTENTIAL_OVERPAYMENT_AFTER_REQUIREMENT_REDUCED" | "REFUND_CREATES_DEFICIT" | "PAYMENT_NEEDS_REVIEW";
   description: string;
   status: "OPEN" | "RESOLVED";
   resolutionNotes: string | null;
@@ -16,6 +16,7 @@ const FLAG_TYPE_LABEL: Record<ReviewFlagLike["flagType"], string> = {
   CORRECTION_AFTER_ASSESSMENT_POSTED: "Correction after assessment posted",
   POTENTIAL_OVERPAYMENT_AFTER_REQUIREMENT_REDUCED: "Potential overpayment",
   REFUND_CREATES_DEFICIT: "Refund creates a deficit",
+  PAYMENT_NEEDS_REVIEW: "Payment to check",
 };
 
 /** Volunteer Hour Requirements & Buyout program, VH-H — surfaces the cases

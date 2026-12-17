@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { getPtaPageGate } from "@/lib/labs/pta/guard";
+import { checkVolunteerPaymentsVisible } from "@/lib/labs/pta/volunteer-hours/guard";
 import { PageHeader } from "@/components/app/PageChrome";
 import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
 import { TreasurerTabs } from "@/components/labs/pta/TreasurerTabs";
@@ -16,7 +17,7 @@ import { TreasurerTabs } from "@/components/labs/pta/TreasurerTabs";
  * server-side, at that section.
  */
 export default async function TreasurerLayout({ children }: { children: ReactNode }) {
-  const { access, can } = await getPtaPageGate("budget:read");
+  const { organizationId, access, can } = await getPtaPageGate("budget:read");
 
   if (!access.available) {
     return (
@@ -33,7 +34,10 @@ export default async function TreasurerLayout({ children }: { children: ReactNod
         title="Treasurer"
         description="Your PTA's operating finances: overview, budget vs. actual, the expenditure ledger, and reimbursements. Unestra never stores bank credentials — marking a reimbursement paid, or recording a direct expenditure's payment method, records a payment made outside Unestra."
       />
-      <TreasurerTabs canReadExpenditures={can("expenditures:read")} />
+      <TreasurerTabs
+        canReadExpenditures={can("expenditures:read")}
+        canHandleVolunteerPayments={can("pta:volunteer-payments:record-offline") && (await checkVolunteerPaymentsVisible(organizationId))}
+      />
       {children}
     </main>
   );

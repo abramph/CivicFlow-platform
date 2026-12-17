@@ -150,6 +150,16 @@ export async function checkVolunteerHoursAvailable(organizationId: string, capab
   }
 }
 
+/** Page form of requireVolunteerHoursAuditAccess's gates: payments stay
+ * visible to the people who handle them after a capability is switched off. */
+export async function checkVolunteerPaymentsVisible(organizationId: string): Promise<boolean> {
+  if (!isPtaVolunteerHoursPlatformEnabled() || !isPtaVolunteerHoursOrgAllowed(organizationId)) return false;
+  return requirePtaVertical(organizationId).then(
+    () => true,
+    () => false
+  );
+}
+
 /**
  * Settings-page visibility for the "Volunteer Requirements & Buyout" toggle
  * panel itself (used by src/app/labs/pta/settings/page.tsx). Pure function,

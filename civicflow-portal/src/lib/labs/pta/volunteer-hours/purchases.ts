@@ -1,3 +1,4 @@
+import type Stripe from "stripe";
 import { Prisma, type PtaVolunteerBuyoutPurchase, type PtaVolunteerElectionType, type PtaVolunteerPurchasePaymentMethod } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { getServerEnv } from "@/lib/env";
@@ -8,33 +9,20 @@ import { prisma } from "@/lib/prisma";
 import { PtaError } from "../errors";
 import { resolveLockedOrFreshQuote } from "./elections";
 import { postLedgerEntry } from "./ledger";
+import { closePaymentPage, isStarting, paidAmounts, paymentPageExpiry, readPaymentPage, stripeForAccount, tryAgain } from "./payment-pages";
+import { checkingPayment, dollars, flagIfPaidTooMuch, flagPayment, minutesRequired } from "./payment-review";
 
 /**
- * fix/pta-volunteer-financial-controls, FC-5: closes the double-completion
- * risk the pricing-lock design note (§6) flagged — two independently
- * PENDING purchases for the same household+period could each pass the
- * webhook's own idempotency check (which only dedupes retries of the SAME
- * purchase row) and both post a ledger credit. Rather than restricting how
- * many hours are purchasable (which would also block a legitimate retry
- * after an abandoned or failed checkout — see the design note's dedicated
- * "abandoned/retried checkout" discussion), every NEW purchase attempt
- * (Stripe checkout creation, or an offline payment being recorded) first
- * supersedes any other still-PENDING purchase for the same household and
- * period. At most one purchase can ever be PENDING at a time, so an old
- * abandoned Stripe session can never be completed after a later attempt
- * has already succeeded — its purchase row is FAILED, so
- * `recordVolunteerBuyoutPurchase`'s own `status: "PENDING"` compare-and-set
- * finds nothing to update and correctly rejects the late webhook. The
- * `updateMany` filter re-checks `status: "PENDING"` at write time, so a
- * purchase that completes via its own webhook in the gap between this read
- * and write is never clobbered.
+ * Replaces a family's unfinished purchases. Each one's payment page is closed
+ * at Stripe first: marking a row FAILED here doesn't stop anyone paying a
+ * page that is still open in another tab.
  */
-async function supersedePendingPurchases(organizationId: string, periodId: string, householdId: string, actor: { userId: string; userEmail?: string | null }) {
+async function supersedePendingPurchases(organizationId: string, periodId: string, householdId: string, actor: { userId: string; userEmail?: string | null }, closedId?: string) {
   const pending = await prisma.ptaVolunteerBuyoutPurchase.findMany({
     where: { organizationId, requirementPeriodId: periodId, householdId, status: "PENDING" },
-    select: { id: true },
   });
   if (pending.length === 0) return;
+  for (const purchase of pending) if (purchase.id !== closedId) await closePurchasePage(purchase);
 
   const ids = pending.map((p) => p.id);
   const { count } = await prisma.ptaVolunteerBuyoutPurchase.updateMany({
@@ -52,6 +40,86 @@ async function supersedePendingPurchases(organizationId: string, periodId: strin
     entityId: ids[0],
     metadata: { supersededPurchaseIds: ids, householdId, periodId },
   });
+}
+
+const PAID_MESSAGE = "Your earlier payment went through and the hours are credited. Reload the page to see them.";
+const PROCESSING_MESSAGE = "An earlier payment is still being processed by the bank. Please wait for it to finish before paying again.";
+
+/**
+ * Makes sure that an unfinished purchase can't be paid any more before
+ * another one takes its place. If it was paid after all, it is credited and
+ * the new attempt stops.
+ */
+async function closePurchasePage(purchase: PtaVolunteerBuyoutPurchase, stripe?: Stripe) {
+  if (!purchase.providerSessionId) {
+    if (isStarting(purchase.createdAt)) throw tryAgain("Another checkout for this household is already being prepared. Please try again in a moment.");
+    return;
+  }
+  const account = purchase.stripeConnectedAccountId;
+  if (!account) return;
+  const sessionId = purchase.providerSessionId;
+  const client = stripe ?? (await stripeForAccount(account));
+  const page = await checkingPayment(purchase, () => closePaymentPage(client, account, sessionId));
+  if (page.state === "processing") throw tryAgain(PROCESSING_MESSAGE);
+  if (page.state === "paid") {
+    await recordVolunteerBuyoutPurchase({
+      organizationId: purchase.organizationId,
+      purchaseId: purchase.id,
+      stripeConnectedAccountId: account,
+      ...paidAmounts(page.session),
+    });
+    throw tryAgain(PAID_MESSAGE);
+  }
+}
+
+/** After a family has paid, no other page of theirs should stay payable. */
+async function closeOtherPages(paid: { id: string; organizationId: string; requirementPeriodId: string; householdId: string }) {
+  const { organizationId, requirementPeriodId, householdId } = paid;
+  const others = await prisma.ptaVolunteerBuyoutPurchase.findMany({
+    where: { organizationId, requirementPeriodId, householdId, status: "PENDING", id: { not: paid.id } },
+  });
+  for (const other of others) {
+    try {
+      // With no page yet, marking it FAILED makes the checkout that is
+      // preparing it close the page itself.
+      if (other.providerSessionId) await closePurchasePage(other);
+      await prisma.ptaVolunteerBuyoutPurchase.updateMany({
+        where: { id: other.id, status: "PENDING", providerSessionId: other.providerSessionId },
+        data: { status: "FAILED" },
+      });
+    } catch {
+      // It stays PENDING. If it is paid, the payment is credited and flagged.
+    }
+  }
+}
+
+/** Leftover hours that were already billed are paid through that charge. */
+async function assertNotBilled(organizationId: string, requirementPeriodId: string, householdId: string) {
+  const charge = await prisma.ptaVolunteerAssessmentCharge.findFirst({
+    where: { organizationId, requirementPeriodId, householdId, status: { not: "VOID" } },
+    select: { id: true },
+  });
+  if (charge) throw new PtaError("PTA_VALIDATION_ERROR", "This family's leftover hours have already been billed. Use that charge instead of a buyout.");
+}
+
+const settledCount = (db: Prisma.TransactionClient, organizationId: string, requirementPeriodId: string, householdId: string) =>
+  db.ptaVolunteerBuyoutPurchase.count({
+    where: { organizationId, requirementPeriodId, householdId, status: { in: ["COMPLETED", "REFUNDED"] } },
+  });
+
+/** One change to a family's purchases at a time. Keep calls to Stripe out of it. */
+async function withFamilyLock<T>(periodId: string, householdId: string, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`volunteer-buyout:${periodId}:${householdId}`}, 0))`;
+    return work(tx);
+  });
+}
+
+/** Stops when a payment arrived after the price was worked out. */
+async function assertNothingNewPaid(tx: Prisma.TransactionClient, before: number, organizationId: string, periodId: string, householdId: string) {
+  if ((await settledCount(tx, organizationId, periodId, householdId)) !== before) {
+    throw tryAgain("Another payment for this family was just recorded. Check it before adding a new one.");
+  }
 }
 
 /**
@@ -75,34 +143,6 @@ function isDuplicatePendingPurchaseConstraintViolation(error: unknown): boolean 
   if (Array.isArray(target)) return target.includes("householdId") && target.includes("requirementPeriodId");
   if (typeof target === "string") return target.includes("org_period_household_pending");
   return false;
-}
-
-/**
- * RV-2: the authoritative liveness check for an existing PENDING purchase's
- * Stripe Checkout Session. A session's own `status` ("open" | "complete" |
- * "expired") is Stripe's ground truth — this deliberately does NOT guess at
- * a locally-derived time window (Stripe's default 24h expiry, or a shorter
- * one an admin configured on the account), since that would drift from
- * reality. Returns null (never throws) for: no session yet (the purchase
- * row exists but hasn't reached Stripe — e.g. a crash between
- * `purchase.create` and `session.create`), not found, expired, or complete
- * (already paid — the webhook, not a fresh checkout call, is what handles
- * that). Every null case falls through to the caller's normal
- * supersede-then-create path, so a genuinely abandoned or already-settled
- * purchase never blocks a legitimate new attempt.
- */
-async function reuseOpenCheckoutSessionUrl(
-  stripe: Awaited<ReturnType<typeof getStripeForMode>>,
-  stripeConnectedAccountId: string,
-  providerSessionId: string | null
-): Promise<string | null> {
-  if (!providerSessionId) return null;
-  try {
-    const session = await stripe.checkout.sessions.retrieve(providerSessionId, {}, { stripeAccount: stripeConnectedAccountId });
-    return session.status === "open" && session.url ? session.url : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -153,6 +193,13 @@ export async function createVolunteerBuyoutCheckout(
     throw new PtaError("PTA_VALIDATION_ERROR", "Only a buyout election can be checked out — nothing to pay for a volunteer-only election.");
   }
 
+  await assertNotBilled(organizationId, periodId, householdId);
+
+  // Both are read before the price, so that a payment arriving meanwhile is noticed.
+  const existingPending = await prisma.ptaVolunteerBuyoutPurchase.findFirst({
+    where: { organizationId, requirementPeriodId: periodId, householdId, status: "PENDING" },
+  });
+  const settledBefore = await settledCount(prisma, organizationId, periodId, householdId);
   const quote = await resolveLockedOrFreshQuote(organizationId, periodId, householdId, input);
   if (quote.totalCents <= 0) {
     throw new PtaError("PTA_VALIDATION_ERROR", "This purchase has no cost to check out.");
@@ -161,19 +208,6 @@ export async function createVolunteerBuyoutCheckout(
   const { stripeConnectedAccountId, accountMode } = await resolveConnectedAccountForCharges(organizationId);
   const stripe = await getStripeForMode(accountMode as "test" | "live");
 
-  const existingPending = await prisma.ptaVolunteerBuyoutPurchase.findFirst({
-    where: { organizationId, requirementPeriodId: periodId, householdId, status: "PENDING" },
-  });
-  if (existingPending) {
-    const reusedUrl = await reuseOpenCheckoutSessionUrl(stripe, stripeConnectedAccountId, existingPending.providerSessionId);
-    if (reusedUrl) return { url: reusedUrl };
-  }
-
-  await supersedePendingPurchases(organizationId, periodId, householdId, actor);
-
-  const env = getServerEnv();
-  const baseUrl = env.NEXTAUTH_URL.replace(/\/$/, "");
-
   const nature = derivePaymentNature({ purpose: "pta-volunteer-buyout" });
   const plan = await resolveCoveragePlan({
     organizationId,
@@ -181,27 +215,46 @@ export async function createVolunteerBuyoutCheckout(
     baseCents: quote.totalCents,
     payerOptedIn: input.coverProcessingCosts === true,
   });
+  if (existingPending?.providerSessionId) {
+    const account = existingPending.stripeConnectedAccountId ?? stripeConnectedAccountId;
+    const sessionId = existingPending.providerSessionId;
+    const page = await checkingPayment(existingPending, () => readPaymentPage(stripe, account, sessionId));
+    const sameChoice =
+      existingPending.electionType === quote.electionType &&
+      existingPending.hoursElectedMinutes === quote.hoursElectedMinutes &&
+      existingPending.coverageAmountCents === plan.coverageCents;
+    if (page.state === "open" && page.url && sameChoice) return { url: page.url };
+    if (page.state !== "closed") await closePurchasePage({ ...existingPending, stripeConnectedAccountId: account }, stripe);
+  }
+
+  await supersedePendingPurchases(organizationId, periodId, householdId, actor, existingPending?.providerSessionId ? existingPending.id : undefined);
+
+  const env = getServerEnv();
+  const baseUrl = env.NEXTAUTH_URL.replace(/\/$/, "");
 
   let purchase;
   try {
-    purchase = await prisma.ptaVolunteerBuyoutPurchase.create({
-      data: {
-        organizationId,
-        electionId: input.electionId ?? null,
-        requirementPeriodId: periodId,
-        householdId,
-        electionType: quote.electionType,
-        hoursElectedMinutes: quote.hoursElectedMinutes,
-        rateType: quote.electionType === "FULL_BUYOUT" ? "FULL_BUYOUT" : "PER_HOUR",
-        rateCents: quote.rateCents,
-        baseAmountCents: quote.totalCents,
-        coverageAmountCents: plan.coverageCents,
-        totalCents: plan.totalCents,
-        pricingWindowId: quote.pricingWindowId,
-        status: "PENDING",
-        paymentMethod: "STRIPE",
-        stripeConnectedAccountId,
-      },
+    purchase = await withFamilyLock(periodId, householdId, async (tx) => {
+      await assertNothingNewPaid(tx, settledBefore, organizationId, periodId, householdId);
+      return tx.ptaVolunteerBuyoutPurchase.create({
+        data: {
+          organizationId,
+          electionId: input.electionId ?? null,
+          requirementPeriodId: periodId,
+          householdId,
+          electionType: quote.electionType,
+          hoursElectedMinutes: quote.hoursElectedMinutes,
+          rateType: quote.electionType === "FULL_BUYOUT" ? "FULL_BUYOUT" : "PER_HOUR",
+          rateCents: quote.rateCents,
+          baseAmountCents: quote.totalCents,
+          coverageAmountCents: plan.coverageCents,
+          totalCents: plan.totalCents,
+          pricingWindowId: quote.pricingWindowId,
+          status: "PENDING",
+          paymentMethod: "STRIPE",
+          stripeConnectedAccountId,
+        },
+      });
     });
   } catch (error) {
     if (!isDuplicatePendingPurchaseConstraintViolation(error)) throw error;
@@ -214,126 +267,122 @@ export async function createVolunteerBuyoutCheckout(
     const winner = await prisma.ptaVolunteerBuyoutPurchase.findFirst({
       where: { organizationId, requirementPeriodId: periodId, householdId, status: "PENDING" },
     });
-    const reusedUrl = winner ? await reuseOpenCheckoutSessionUrl(stripe, stripeConnectedAccountId, winner.providerSessionId) : null;
-    if (reusedUrl) return { url: reusedUrl };
+    if (winner?.providerSessionId && winner.hoursElectedMinutes === quote.hoursElectedMinutes) {
+      const page = await readPaymentPage(stripe, stripeConnectedAccountId, winner.providerSessionId);
+      if (page.state === "open" && page.url) return { url: page.url };
+    }
     throw new PtaError(
       "PTA_VOLUNTEER_CHECKOUT_IN_PROGRESS",
       "Another checkout for this household is already being prepared. Please try again in a moment."
     );
   }
 
-  const pending = await createPendingPayment({
-    organizationId,
-    contributorUserId: actor.userId,
-    paymentPurpose: "pta-volunteer-buyout",
-    paymentNature: nature,
-    obligationCents: quote.totalCents,
-    processingCostCents: plan.coverageCents,
-    coverageMode: plan.coverageMode,
-    coverageRequired: plan.required,
-    coveragePolicyVersion: plan.policyVersion,
-    stripeConnectedAccountId,
-  });
+  let pending, session;
+  try {
+    pending = await createPendingPayment({
+      organizationId,
+      contributorUserId: actor.userId,
+      paymentPurpose: "pta-volunteer-buyout",
+      paymentNature: nature,
+      obligationCents: quote.totalCents,
+      processingCostCents: plan.coverageCents,
+      coverageMode: plan.coverageMode,
+      coverageRequired: plan.required,
+      coveragePolicyVersion: plan.policyVersion,
+      stripeConnectedAccountId,
+    });
 
-  const session = await stripe.checkout.sessions.create(
-    {
-      mode: "payment",
-      payment_intent_data: { metadata: { organizationId, paymentType: "pta-volunteer-buyout" } },
-      line_items: [
-        {
-          price_data: {
-            currency: "usd",
-            product_data: {
-              name: quote.electionType === "FULL_BUYOUT" ? "Volunteer Hour Buyout (full)" : "Volunteer Hour Buyout",
-              description: "Volunteer Hour Buyout — not a donation or tax-deductible contribution.",
+    session = await stripe.checkout.sessions.create(
+      {
+        mode: "payment",
+        expires_at: paymentPageExpiry(),
+        payment_intent_data: { metadata: { organizationId, paymentType: "pta-volunteer-buyout" } },
+        line_items: [
+          {
+            price_data: {
+              currency: "usd",
+              product_data: {
+                name: quote.electionType === "FULL_BUYOUT" ? "Volunteer Hour Buyout (full)" : "Volunteer Hour Buyout",
+                description: "Volunteer Hour Buyout — not a donation or tax-deductible contribution.",
+              },
+              unit_amount: plan.totalCents,
             },
-            unit_amount: plan.totalCents,
+            quantity: 1,
           },
-          quantity: 1,
+        ],
+        success_url: `${baseUrl}/labs/pta/my-pta?volunteerCheckout=success&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${baseUrl}/labs/pta/my-pta?volunteerCheckout=cancelled`,
+        metadata: {
+          product: "Unestra",
+          platformOwner: "APH Technologies, LLC",
+          paymentType: "pta-volunteer-buyout",
+          organizationId,
+          stripeConnectedAccountId,
+          buyoutPurchaseId: purchase.id,
+          pendingPaymentId: pending.id,
+          idempotencyReference: pending.idempotencyReference,
+          environment: process.env.NODE_ENV ?? "development",
         },
-      ],
-      success_url: `${baseUrl}/labs/pta/my-pta?volunteerCheckout=success&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${baseUrl}/labs/pta/my-pta?volunteerCheckout=cancelled`,
-      metadata: {
-        product: "Unestra",
-        platformOwner: "APH Technologies, LLC",
-        paymentType: "pta-volunteer-buyout",
-        organizationId,
-        stripeConnectedAccountId,
-        buyoutPurchaseId: purchase.id,
-        pendingPaymentId: pending.id,
-        idempotencyReference: pending.idempotencyReference,
-        environment: process.env.NODE_ENV ?? "development",
       },
-    },
-    // RV-2: a deterministic, per-purchase-row idempotency key — protects
-    // this specific `session.create` call against being retried into two
-    // sessions if the network call itself is retried after an
-    // ambiguous/lost response. This is narrower than, and independent of,
-    // the DB constraint above: the constraint is what stops two DIFFERENT
-    // purchase rows from both reaching this line for the same obligation.
-    { stripeAccount: stripeConnectedAccountId, idempotencyKey: `pta-volunteer-buyout-checkout:${purchase.id}` }
-  );
-  if (!session.url) throw new Error("Stripe did not return a checkout URL");
+      // RV-2: a deterministic, per-purchase-row idempotency key — protects
+      // this specific `session.create` call against being retried into two
+      // sessions if the network call itself is retried after an
+      // ambiguous/lost response. This is narrower than, and independent of,
+      // the DB constraint above: the constraint is what stops two DIFFERENT
+      // purchase rows from both reaching this line for the same obligation.
+      { stripeAccount: stripeConnectedAccountId, idempotencyKey: `pta-volunteer-buyout-checkout:${purchase.id}` }
+    );
+    if (!session.url) throw new Error("Stripe did not return a checkout URL");
+  } catch (error) {
+    // The family never got this page, so don't make them wait to try again.
+    await prisma.ptaVolunteerBuyoutPurchase.updateMany({ where: { id: purchase.id, status: "PENDING" }, data: { status: "FAILED" } });
+    throw error;
+  }
 
-  // Deployment-gate review: this was previously an unconditional `update`.
-  // While THIS call was awaiting Stripe (a real network round-trip), another
-  // concurrent caller can legitimately observe this row with
-  // `providerSessionId` still null, conclude (correctly, at that instant)
-  // that there is no live session to reuse, and supersede it via
-  // `supersedePendingPurchases` -- flipping it to FAILED. An unconditional
-  // `update` here would then silently re-attach a real, live Stripe session
-  // URL to that now-FAILED row and hand it back to this caller: if the
-  // family paid through it, the webhook's `status: "PENDING"`
-  // compare-and-swap in `recordVolunteerBuyoutPurchase` would match zero
-  // rows and silently drop the payment -- Stripe collects real money, no
-  // charge/ledger credit is ever posted. The `updateMany` below closes that
-  // gap the same way every other write in this module is already
-  // guarded: attach only succeeds if the row is still the one PENDING row;
-  // if it lost that race, the caller is asked to retry (which routes it to
-  // whatever purchase row IS currently live) instead of ever being handed a
-  // URL for a row nothing will honor. The abandoned Stripe session itself
-  // is harmless -- nothing will ever direct anyone to pay it, and it
-  // expires on Stripe's own schedule like any other uncompleted session.
+  await attachStripeSession(pending.id, session.id);
+  // Attach only if this is still the family's current purchase. If another
+  // attempt replaced it while Stripe was answering, close this page and ask
+  // the family to try again, so that they never hold two payable pages.
   const attached = await prisma.ptaVolunteerBuyoutPurchase.updateMany({
     where: { id: purchase.id, status: "PENDING" },
     data: { pendingPaymentId: pending.id, providerSessionId: session.id },
   });
   if (attached.count === 0) {
+    await closePaymentPage(stripe, stripeConnectedAccountId, session.id).catch(() => null);
     throw new PtaError(
       "PTA_VOLUNTEER_CHECKOUT_IN_PROGRESS",
       "Another checkout for this household is already being prepared. Please try again in a moment."
     );
   }
-  await attachStripeSession(pending.id, session.id);
 
-  return { url: session.url };
+  return { url: session.url! };
 }
 
 export type RecordPurchaseOutcome = { outcome: "RECORDED" } | { outcome: "ALREADY_RECORDED" } | { outcome: "REJECTED"; reason: string };
 
-async function postStripePurchaseEntries(purchase: PtaVolunteerBuyoutPurchase) {
-  await postLedgerEntry({
+/** The two ledger lines of a paid purchase. Posting them again changes nothing: entries are unique per purchase. */
+async function postStripePurchaseEntries(purchase: PtaVolunteerBuyoutPurchase, tx?: Prisma.TransactionClient) {
+  const entry = {
     organizationId: purchase.organizationId,
     requirementPeriodId: purchase.requirementPeriodId,
     householdId: purchase.householdId,
+    approvalStatus: "APPROVED" as const,
+    sourceId: purchase.id,
+    tx,
+  };
+  await postLedgerEntry({
+    ...entry,
     entryType: "PURCHASE",
     minutes: purchase.hoursElectedMinutes,
     amountCents: purchase.baseAmountCents,
-    approvalStatus: "APPROVED",
     sourceType: "buyoutPurchase",
-    sourceId: purchase.id,
     description: `${purchase.electionType === "FULL_BUYOUT" ? "Full" : "Partial"} volunteer hour buyout`,
   });
   await postLedgerEntry({
-    organizationId: purchase.organizationId,
-    requirementPeriodId: purchase.requirementPeriodId,
-    householdId: purchase.householdId,
+    ...entry,
     entryType: "PAYMENT_ELECTRONIC",
     amountCents: purchase.totalCents,
-    approvalStatus: "APPROVED",
     sourceType: "buyoutPurchasePayment",
-    sourceId: purchase.id,
     description: "Volunteer hour buyout payment (Stripe)",
   });
 }
@@ -353,46 +402,65 @@ export async function recordVolunteerBuyoutPurchase(input: {
   stripeConnectedAccountId: string;
   providerPaymentIntentId: string | null;
   providerSessionId: string;
+  currency?: string | null;
 }): Promise<RecordPurchaseOutcome> {
   const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id: input.purchaseId, organizationId: input.organizationId } });
   if (!purchase) return { outcome: "REJECTED", reason: "purchase not found in this organization" };
-  if (purchase.status === "COMPLETED") {
+  if (purchase.status === "COMPLETED" || purchase.status === "REFUNDED") {
     // An earlier attempt may have stopped between completing the purchase and
-    // posting it. Posting again is harmless: entries are unique per purchase.
-    if (purchase.providerSessionId === input.providerSessionId) await postStripePurchaseEntries(purchase);
+    // posting it (before both were saved together). Posting again is harmless.
+    if (purchase.status === "COMPLETED" && purchase.providerSessionId === input.providerSessionId) await postStripePurchaseEntries(purchase);
     return { outcome: "ALREADY_RECORDED" };
   }
+
+  // Stripe has the family's money, so an officer must hear about it.
+  const reject = async (reason: string): Promise<RecordPurchaseOutcome> => {
+    await flagPayment({
+      organizationId: purchase.organizationId,
+      requirementPeriodId: purchase.requirementPeriodId,
+      householdId: purchase.householdId,
+      description: `Stripe received ${dollars(input.amountTotalCents)} for purchase ${purchase.id}, but it could not be credited (${reason}). Check the payment in Stripe.`,
+      sourceType: "buyoutPurchase",
+      sourceId: purchase.id,
+    });
+    return { outcome: "REJECTED", reason };
+  };
+  if ((input.currency ?? "usd") !== "usd") return reject(`paid in ${input.currency}`);
   if (purchase.totalCents !== input.amountTotalCents) {
-    return { outcome: "REJECTED", reason: `paid total ${input.amountTotalCents} != authorized total ${purchase.totalCents}` };
+    return reject(`paid total ${input.amountTotalCents} != authorized total ${purchase.totalCents}`);
   }
-  if (purchase.stripeConnectedAccountId !== input.stripeConnectedAccountId) {
-    return { outcome: "REJECTED", reason: "connected account mismatch" };
-  }
+  if (purchase.stripeConnectedAccountId !== input.stripeConnectedAccountId) return reject("connected account mismatch");
 
-  const updated = await prisma.ptaVolunteerBuyoutPurchase.updateMany({
-    where: { id: purchase.id, status: "PENDING" },
-    data: {
-      status: "COMPLETED",
-      completedAt: new Date(),
-      providerPaymentIntentId: input.providerPaymentIntentId,
-      providerSessionId: input.providerSessionId,
-    },
+  // FAILED is a page that was replaced but paid all the same: the money
+  // arrived, so it counts. Everything is saved together or not at all.
+  const requiredMinutes = await minutesRequired(purchase);
+  const recorded = await withFamilyLock(purchase.requirementPeriodId, purchase.householdId, async (tx) => {
+    const updated = await tx.ptaVolunteerBuyoutPurchase.updateMany({
+      where: { id: purchase.id, status: { in: ["PENDING", "FAILED"] } },
+      data: {
+        status: "COMPLETED",
+        completedAt: new Date(),
+        providerPaymentIntentId: input.providerPaymentIntentId,
+        providerSessionId: input.providerSessionId,
+      },
+    });
+    if (updated.count === 0) return false;
+
+    await postStripePurchaseEntries(purchase, tx);
+    await createAuditEvent({
+      organizationId: purchase.organizationId,
+      action: "pta.volunteer_hours.purchase_completed",
+      entityType: "pta_volunteer_buyout_purchase",
+      entityId: purchase.id,
+      metadata: { hoursElectedMinutes: purchase.hoursElectedMinutes, totalCents: purchase.totalCents },
+      tx,
+    });
+    await flagIfPaidTooMuch(purchase, requiredMinutes, tx);
+    return true;
   });
-  if (updated.count === 0) {
-    const current = await prisma.ptaVolunteerBuyoutPurchase.findUnique({ where: { id: purchase.id } });
-    return current?.status === "COMPLETED" ? { outcome: "ALREADY_RECORDED" } : { outcome: "REJECTED", reason: "lost settle race" };
-  }
+  if (!recorded) return { outcome: "ALREADY_RECORDED" };
 
-  await postStripePurchaseEntries(purchase);
-
-  await createAuditEvent({
-    organizationId: purchase.organizationId,
-    action: "pta.volunteer_hours.purchase_completed",
-    entityType: "pta_volunteer_buyout_purchase",
-    entityId: purchase.id,
-    metadata: { hoursElectedMinutes: purchase.hoursElectedMinutes, totalCents: purchase.totalCents },
-  });
-
+  await closeOtherPages(purchase);
   return { outcome: "RECORDED" };
 }
 
@@ -426,66 +494,90 @@ export async function recordOfflineVolunteerBuyoutPurchase(
   if (input.electionType !== "FULL_BUYOUT" && input.electionType !== "PARTIAL_BUYOUT") {
     throw new PtaError("PTA_VALIDATION_ERROR", "Only a buyout election can be recorded as a purchase.");
   }
-  const quote = await resolveLockedOrFreshQuote(organizationId, periodId, householdId, input);
-
+  await assertNotBilled(organizationId, periodId, householdId);
   await supersedePendingPurchases(organizationId, periodId, householdId, actor);
 
-  const purchase = await prisma.ptaVolunteerBuyoutPurchase.create({
-    data: {
+  const settledBefore = await settledCount(prisma, organizationId, periodId, householdId);
+  const quote = await resolveLockedOrFreshQuote(organizationId, periodId, householdId, input);
+
+  const purchase = await withFamilyLock(periodId, householdId, async (tx) => {
+    await assertNothingNewPaid(tx, settledBefore, organizationId, periodId, householdId);
+    // The same entry again within minutes is almost certainly a second press
+    // after a lost answer.
+    const same = await tx.ptaVolunteerBuyoutPurchase.findFirst({
+      where: {
+        organizationId,
+        requirementPeriodId: periodId,
+        householdId,
+        status: "COMPLETED",
+        paymentMethod: input.paymentMethod,
+        hoursElectedMinutes: quote.hoursElectedMinutes,
+        offlineReference: input.reference?.trim() || null,
+        createdAt: { gte: new Date(Date.now() - 10 * 60_000) },
+      },
+      select: { id: true },
+    });
+    if (same) {
+      throw tryAgain("This payment was already recorded a few minutes ago. If this is a separate payment, give it its own reference number.");
+    }
+    const created = await tx.ptaVolunteerBuyoutPurchase.create({
+      data: {
+        organizationId,
+        electionId: input.electionId ?? null,
+        requirementPeriodId: periodId,
+        householdId,
+        electionType: quote.electionType,
+        hoursElectedMinutes: quote.hoursElectedMinutes,
+        rateType: quote.electionType === "FULL_BUYOUT" ? "FULL_BUYOUT" : "PER_HOUR",
+        rateCents: quote.rateCents,
+        baseAmountCents: quote.totalCents,
+        coverageAmountCents: 0,
+        totalCents: quote.totalCents,
+        pricingWindowId: quote.pricingWindowId,
+        status: "COMPLETED",
+        paymentMethod: input.paymentMethod,
+        offlineReference: input.reference?.trim() || null,
+        offlineNotes: input.notes?.trim() || null,
+        recordedByUserId: actor.userId,
+        completedAt: new Date(),
+      },
+    });
+    const entry = {
       organizationId,
-      electionId: input.electionId ?? null,
       requirementPeriodId: periodId,
       householdId,
-      electionType: quote.electionType,
-      hoursElectedMinutes: quote.hoursElectedMinutes,
-      rateType: quote.electionType === "FULL_BUYOUT" ? "FULL_BUYOUT" : "PER_HOUR",
-      rateCents: quote.rateCents,
-      baseAmountCents: quote.totalCents,
-      coverageAmountCents: 0,
-      totalCents: quote.totalCents,
-      pricingWindowId: quote.pricingWindowId,
-      status: "COMPLETED",
-      paymentMethod: input.paymentMethod,
-      offlineReference: input.reference?.trim() || null,
-      offlineNotes: input.notes?.trim() || null,
-      recordedByUserId: actor.userId,
-      completedAt: new Date(),
-    },
+      approvalStatus: "APPROVED" as const,
+      sourceId: created.id,
+      tx,
+    };
+    await postLedgerEntry({
+      ...entry,
+      entryType: "PURCHASE",
+      minutes: created.hoursElectedMinutes,
+      amountCents: created.baseAmountCents,
+      sourceType: "buyoutPurchase",
+      description: `${created.electionType === "FULL_BUYOUT" ? "Full" : "Partial"} volunteer hour buyout (offline)`,
+    });
+    await postLedgerEntry({
+      ...entry,
+      entryType: "PAYMENT_OFFLINE",
+      amountCents: created.totalCents,
+      sourceType: "buyoutPurchasePayment",
+      description: `Offline payment (${input.paymentMethod}) recorded by administrator`,
+    });
+    await createAuditEvent({
+      organizationId,
+      actorUserId: actor.userId,
+      actorEmail: actor.userEmail ?? null,
+      action: "pta.volunteer_hours.offline_purchase_recorded",
+      entityType: "pta_volunteer_buyout_purchase",
+      entityId: created.id,
+      metadata: { paymentMethod: input.paymentMethod, totalCents: created.totalCents, hoursElectedMinutes: created.hoursElectedMinutes },
+      tx,
+    });
+    return created;
   });
 
-  await postLedgerEntry({
-    organizationId,
-    requirementPeriodId: periodId,
-    householdId,
-    entryType: "PURCHASE",
-    minutes: purchase.hoursElectedMinutes,
-    amountCents: purchase.baseAmountCents,
-    approvalStatus: "APPROVED",
-    sourceType: "buyoutPurchase",
-    sourceId: purchase.id,
-    description: `${purchase.electionType === "FULL_BUYOUT" ? "Full" : "Partial"} volunteer hour buyout (offline)`,
-  });
-  await postLedgerEntry({
-    organizationId,
-    requirementPeriodId: periodId,
-    householdId,
-    entryType: "PAYMENT_OFFLINE",
-    amountCents: purchase.totalCents,
-    approvalStatus: "APPROVED",
-    sourceType: "buyoutPurchasePayment",
-    sourceId: purchase.id,
-    description: `Offline payment (${input.paymentMethod}) recorded by administrator`,
-  });
-
-  await createAuditEvent({
-    organizationId,
-    actorUserId: actor.userId,
-    actorEmail: actor.userEmail ?? null,
-    action: "pta.volunteer_hours.offline_purchase_recorded",
-    entityType: "pta_volunteer_buyout_purchase",
-    entityId: purchase.id,
-    metadata: { paymentMethod: input.paymentMethod, totalCents: purchase.totalCents, hoursElectedMinutes: purchase.hoursElectedMinutes },
-  });
-
+  await closeOtherPages(purchase);
   return purchase;
 }

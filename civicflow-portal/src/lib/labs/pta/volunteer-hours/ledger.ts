@@ -20,6 +20,8 @@ export interface PostLedgerEntryInput {
   createdByUserId?: string | null;
   approvedByUserId?: string | null;
   reversalOfId?: string | null;
+  /** Post together with the caller's other changes, or not at all. */
+  tx?: Prisma.TransactionClient;
 }
 
 const REASON_REQUIRED_TYPES: PtaVolunteerLedgerEntryType[] = ["ADMIN_CREDIT", "WAIVER", "WRITE_OFF", "CORRECTED"];
@@ -58,6 +60,17 @@ export async function postLedgerEntry(input: PostLedgerEntryInput) {
     approvedByUserId: input.approvedByUserId ?? null,
     reversalOfId: input.reversalOfId ?? null,
   };
+
+  if (input.tx) {
+    // A failed insert would end the caller's transaction, so look first.
+    if (input.sourceId) {
+      const existing = await input.tx.ptaVolunteerLedgerEntry.findFirst({
+        where: { organizationId: input.organizationId, sourceType: input.sourceType ?? null, sourceId: input.sourceId, entryType: input.entryType },
+      });
+      if (existing) return existing;
+    }
+    return input.tx.ptaVolunteerLedgerEntry.create({ data });
+  }
 
   try {
     return await prisma.ptaVolunteerLedgerEntry.create({ data });
@@ -112,9 +125,10 @@ export interface HouseholdLedgerTotals {
 export async function getHouseholdLedgerTotals(
   organizationId: string,
   requirementPeriodId: string,
-  householdId: string
+  householdId: string,
+  db: Prisma.TransactionClient = prisma
 ): Promise<HouseholdLedgerTotals> {
-  const entries = await prisma.ptaVolunteerLedgerEntry.findMany({
+  const entries = await db.ptaVolunteerLedgerEntry.findMany({
     where: { organizationId, requirementPeriodId, householdId },
   });
 

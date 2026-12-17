@@ -27,19 +27,30 @@ const findFirstCharge = vi.fn();
 const updateCharge = vi.fn();
 const updateManyCharge = vi.fn();
 const findUniqueCharge = vi.fn();
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+const findPendingPayment = vi.fn();
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+    pendingPayment: { findUnique: (...a: unknown[]) => findPendingPayment(...a) },
     ptaVolunteerAssessmentCharge: {
+      findUniqueOrThrow: (...a: unknown[]) => findUniqueCharge(...a),
       findFirst: (...a: unknown[]) => findFirstCharge(...a),
       update: (...a: unknown[]) => updateCharge(...a),
       updateMany: (...a: unknown[]) => updateManyCharge(...a),
       findUnique: (...a: unknown[]) => findUniqueCharge(...a),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 const postLedgerEntry = vi.fn().mockResolvedValue({ id: "ledger-1" });
 vi.mock("../ledger", () => ({ postLedgerEntry: (...a: unknown[]) => postLedgerEntry(...a) }));
+
+const flagPayment = vi.fn().mockResolvedValue(undefined);
+vi.mock("../payment-review", () => ({
+  dollars: (cents: number) => `$${(cents / 100).toFixed(2)}`,
+  flagPayment: (...a: unknown[]) => flagPayment(...a),
+}));
 
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...a: unknown[]) => createAuditEvent(...a) }));
@@ -54,6 +65,8 @@ beforeEach(() => {
   createPendingPayment.mockResolvedValue({ id: "pending-1", idempotencyReference: "idem-1" });
   stripeSessionsCreate.mockResolvedValue({ id: "cs_test_1", url: "https://checkout.stripe.com/cs_test_1" });
   updateCharge.mockResolvedValue({});
+  updateManyCharge.mockResolvedValue({ count: 1 });
+  findPendingPayment.mockResolvedValue(null);
 });
 
 const charge = {
@@ -135,7 +148,7 @@ describe("recordVolunteerAssessmentPayment — webhook idempotency", () => {
   });
 
   it("returns ALREADY_RECORDED without double-posting when already PAID", async () => {
-    findFirstCharge.mockResolvedValue({ ...charge, status: "PAID" });
+    findFirstCharge.mockResolvedValue({ ...charge, status: "PAID", providerPaymentIntentId: "pi_1" });
     const { recordVolunteerAssessmentPayment } = await import("../assessment-payments");
     const result = await recordVolunteerAssessmentPayment({
       organizationId: "org-1",
@@ -184,7 +197,7 @@ describe("recordVolunteerAssessmentPayment — webhook idempotency", () => {
   it("FC-9: loses the settle race gracefully — a concurrent webhook already completed it, no double PAID transition, no double ledger post", async () => {
     findFirstCharge.mockResolvedValue(charge); // findFirst still sees PENDING (read before the race)
     updateManyCharge.mockResolvedValue({ count: 0 }); // but the compare-and-swap update matches nothing -- lost the race
-    findUniqueCharge.mockResolvedValue({ ...charge, status: "PAID" }); // the winner already flipped it to PAID
+    findUniqueCharge.mockResolvedValue({ ...charge, status: "PAID", providerPaymentIntentId: "pi_1" }); // the winner already flipped it to PAID
     const { recordVolunteerAssessmentPayment } = await import("../assessment-payments");
     const result = await recordVolunteerAssessmentPayment({
       organizationId: "org-1",

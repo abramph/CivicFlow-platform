@@ -37,6 +37,21 @@ async function invoiceIsOurs(invoice: Stripe.Invoice, subscriptionId: string, ac
   }
 }
 
+/** Volunteer payments that our checks refused go on the officers' review list too. */
+async function flagVolunteerPayment(session: Stripe.Checkout.Session, organizationId: string, reason: string) {
+  const type = session.metadata?.paymentType;
+  if (type !== "pta-volunteer-buyout" && type !== "pta-volunteer-assessment") return;
+  const { flagVolunteerPaymentNotCredited } = await import("@/lib/labs/pta/volunteer-hours/payment-review");
+  await flagVolunteerPaymentNotCredited({
+    organizationId,
+    metadata: session.metadata,
+    amountTotalCents: session.amount_total ?? 0,
+    providerPaymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? null),
+    providerSessionId: session.id,
+    reason,
+  });
+}
+
 /** What a charge we can't match was for, if our own checkout made it. */
 async function purposeOfCharge(charge: Stripe.Charge, paymentIntentId: string, account: { organizationId: string; stripeAccountId: string; accountMode: string | null }) {
   if (charge.metadata?.paymentType) return charge.metadata.paymentType;
@@ -132,6 +147,7 @@ export async function processConnectEvent(
             })
           );
           context.review("The amount paid differs from what was authorized; nothing was recorded");
+          await flagVolunteerPayment(session, organizationId, settlement.reason);
           await createAuditEvent({
             organizationId,
             action: "update",
@@ -146,6 +162,7 @@ export async function processConnectEvent(
             JSON.stringify({ event: "cost_policy_currency_rejected", sessionId: session.id, organizationId, currency: session.currency })
           );
           context.review("The payment was in another currency; nothing was recorded");
+          await flagVolunteerPayment(session, organizationId, `paid in ${session.currency}`);
           break;
         }
         if (settlement.outcome === "SETTLED" || settlement.outcome === "ALREADY_COMPLETED") {
@@ -331,6 +348,7 @@ export async function processConnectEvent(
           providerPaymentIntentId:
             typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? null),
           providerSessionId: session.id,
+          currency: session.currency,
         });
         if (result.outcome === "REJECTED") {
           console.error(
@@ -370,6 +388,7 @@ export async function processConnectEvent(
           providerPaymentIntentId:
             typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? null),
           providerSessionId: session.id,
+          currency: session.currency,
         });
         if (result.outcome === "REJECTED") {
           console.error(
@@ -555,6 +574,17 @@ export async function processConnectEvent(
           where: { organizationId, providerPaymentIntentId: paymentIntentId, stripeConnectedAccountId: connectedAccountId },
           select: { id: true },
         });
+        if (!contribution) {
+          // A volunteer payment refunded in Stripe itself, not through
+          // Unestra: its officers are told if more went back than is recorded.
+          const { flagMoneyReturned } = await import("@/lib/labs/pta/volunteer-hours/payment-review");
+          await flagMoneyReturned({
+            organizationId,
+            stripeConnectedAccountId: connectedAccountId,
+            providerPaymentIntentId: paymentIntentId,
+            returnedCents: charge.amount_refunded,
+          });
+        }
         const purpose = contribution ? null : await purposeOfCharge(charge, paymentIntentId, accountRow);
         if (purpose) {
           if (["giving", "public-giving"].includes(purpose)) {
@@ -602,7 +632,30 @@ export async function processConnectEvent(
           await applyDisputeStatus({ organizationId, providerPaymentIntentId: paymentIntentId, disputeStatus: dispute.status ?? "unknown" });
         } else {
           context.review("A disputed payment doesn't match any gift we have recorded");
+          if (event.type === "charge.dispute.created") {
+            const { flagMoneyReturned } = await import("@/lib/labs/pta/volunteer-hours/payment-review");
+            await flagMoneyReturned({
+              organizationId,
+              stripeConnectedAccountId: connectedAccountId,
+              providerPaymentIntentId: paymentIntentId,
+              returnedCents: dispute.amount,
+              disputeId: dispute.id,
+            });
+          }
         }
+      }
+      break;
+    }
+
+    // A volunteer buyout refund that Stripe accepted and the bank later
+    // refused: the family has neither the money nor the hours.
+    case "refund.updated":
+    // Newer than the installed Stripe library's list of events.
+    case "refund.failed" as "refund.updated": {
+      const refund = event.data.object as Stripe.Refund;
+      if (refund.status === "failed" || refund.status === "canceled") {
+        const { flagRefundFailed } = await import("@/lib/labs/pta/volunteer-hours/payment-review");
+        await flagRefundFailed({ organizationId, refundId: refund.id, cents: refund.amount });
       }
       break;
     }

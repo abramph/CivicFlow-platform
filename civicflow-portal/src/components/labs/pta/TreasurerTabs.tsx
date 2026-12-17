@@ -10,6 +10,8 @@ export const TREASURER_TABS = [
   { href: "/labs/pta/finance/reimbursements", label: "Reimbursements" },
 ] as const;
 
+const VOLUNTEER_PAYMENTS_TAB = { href: "/labs/pta/finance/volunteer-payments", label: "Volunteer payments" } as const;
+
 /**
  * feature/pta-treasurer-expenditure-experience (E1) — internal Treasurer
  * navigation. Deliberately real <Link> anchors driven by the current
@@ -19,7 +21,13 @@ export const TREASURER_TABS = [
  * with no custom key handling needed. Active state is both visual (styling)
  * and programmatic (aria-selected), so it's conveyed to assistive tech too.
  */
-export function TreasurerTabs({ canReadExpenditures = true }: { canReadExpenditures?: boolean }) {
+export function TreasurerTabs({
+  canReadExpenditures = true,
+  canHandleVolunteerPayments = false,
+}: {
+  canReadExpenditures?: boolean;
+  canHandleVolunteerPayments?: boolean;
+}) {
   const pathname = usePathname();
   // Overview/Budget/Reimbursements all gate on the same budget:read
   // permission that gets a viewer into this shell in the first place, so
@@ -29,7 +37,10 @@ export function TreasurerTabs({ canReadExpenditures = true }: { canReadExpenditu
   // unconditionally, it would dead-end a STAFF viewer at
   // /dashboard?error=forbidden. Hiding it here keeps the nav honest about
   // what a direct link to it would actually do.
-  const tabs = TREASURER_TABS.filter((tab) => canReadExpenditures || tab.href !== "/labs/pta/finance/expenditures");
+  const tabs = [
+    ...TREASURER_TABS.filter((tab) => canReadExpenditures || tab.href !== "/labs/pta/finance/expenditures"),
+    ...(canHandleVolunteerPayments ? [VOLUNTEER_PAYMENTS_TAB] : []),
+  ];
 
   return (
     <div role="tablist" aria-label="Treasurer sections" className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">

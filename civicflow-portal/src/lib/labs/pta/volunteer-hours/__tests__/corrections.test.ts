@@ -23,10 +23,14 @@ const findUniqueStripeAccount = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $transaction: (work: (tx: unknown) => unknown) => work({
+        ptaVolunteerBuyoutPurchase: { updateMany: (...a: unknown[]) => updatePurchase(...a) },
+        ptaVolunteerLedgerEntry: { findFirst: async () => null },
+      }),
     ptaVolunteerAssessmentCharge: { findFirst: (...a: unknown[]) => findFirstAssessmentCharge(...a) },
     ptaVolunteerBuyoutPurchase: {
       findFirst: (...a: unknown[]) => findFirstPurchase(...a),
-      update: (...a: unknown[]) => updatePurchase(...a),
+      updateMany: (...a: unknown[]) => updatePurchase(...a),
     },
     ptaVolunteerReviewFlag: {
       create: (...a: unknown[]) => createReviewFlagMock(...a),
@@ -42,13 +46,16 @@ const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...a: unknown[]) => createAuditEvent(...a) }));
 
 const stripeRefundsCreate = vi.fn();
+const stripeRefundsList = vi.fn();
 vi.mock("@/lib/payments/stripe-connect", () => ({
-  getStripeForMode: vi.fn().mockResolvedValue({ refunds: { create: (...a: unknown[]) => stripeRefundsCreate(...a) } }),
+  getStripeForMode: vi.fn().mockResolvedValue({ refunds: { create: (...a: unknown[]) => stripeRefundsCreate(...a), list: (...a: unknown[]) => stripeRefundsList(...a) } }),
 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
   createReviewFlagMock.mockResolvedValue({ id: "flag-1" });
+  updatePurchase.mockResolvedValue({ count: 1 });
+  stripeRefundsList.mockResolvedValue({ data: [] });
 });
 
 const actor = { userId: "officer-1", userEmail: "officer@example.com" };
@@ -119,7 +126,7 @@ describe("refundPurchasedHours — validation", () => {
   it("requires a reason", async () => {
     const { refundPurchasedHours } = await import("../corrections");
     await expect(
-      refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 60, refundAmountCents: 1500, reason: "  " }, actor)
+      refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 60, refundAmountCents: 1500, refundedSoFarCents: 0, reason: "  " }, actor)
     ).rejects.toMatchObject({ code: "PTA_VALIDATION_ERROR" });
   });
 
@@ -127,7 +134,7 @@ describe("refundPurchasedHours — validation", () => {
     findFirstPurchase.mockResolvedValue(purchase);
     const { refundPurchasedHours } = await import("../corrections");
     await expect(
-      refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 600, refundAmountCents: 1000, reason: "x" }, actor)
+      refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 600, refundAmountCents: 1000, refundedSoFarCents: 0, reason: "x" }, actor)
     ).rejects.toMatchObject({ code: "PTA_VALIDATION_ERROR" });
   });
 
@@ -135,7 +142,7 @@ describe("refundPurchasedHours — validation", () => {
     findFirstPurchase.mockResolvedValue(purchase);
     const { refundPurchasedHours } = await import("../corrections");
     await expect(
-      refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 60, refundAmountCents: 999_999, reason: "x" }, actor)
+      refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 60, refundAmountCents: 999_999, refundedSoFarCents: 0, reason: "x" }, actor)
     ).rejects.toMatchObject({ code: "PTA_VALIDATION_ERROR" });
   });
 
@@ -143,7 +150,7 @@ describe("refundPurchasedHours — validation", () => {
     findFirstPurchase.mockResolvedValue({ ...purchase, status: "PENDING" });
     const { refundPurchasedHours } = await import("../corrections");
     await expect(
-      refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 60, refundAmountCents: 1500, reason: "x" }, actor)
+      refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 60, refundAmountCents: 1500, refundedSoFarCents: 0, reason: "x" }, actor)
     ).rejects.toMatchObject({ code: "PTA_VALIDATION_ERROR" });
   });
 });
@@ -157,11 +164,11 @@ describe("refundPurchasedHours — Stripe path", () => {
     getHouseholdLedgerTotals.mockResolvedValue({ ...emptyTotals, verifiedMinutes: 1200 });
 
     const { refundPurchasedHours } = await import("../corrections");
-    await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 240, refundAmountCents: 6_000, reason: "family cancelled" }, actor);
+    await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 240, refundAmountCents: 6_000, refundedSoFarCents: 0, reason: "family cancelled" }, actor);
 
     expect(stripeRefundsCreate).toHaveBeenCalledWith(
       expect.objectContaining({ payment_intent: "pi_1", amount: 6_000 }),
-      { stripeAccount: "acct_123" }
+      { stripeAccount: "acct_123", idempotencyKey: expect.stringContaining("pta-volunteer-buyout-refund:purchase-1:") }
     );
     expect(postLedgerEntry).toHaveBeenCalledWith(expect.objectContaining({ entryType: "PURCHASE_REFUND", minutes: 240, amountCents: 6_000, sourceId: "re_123" }));
     expect(postLedgerEntry).toHaveBeenCalledWith(expect.objectContaining({ entryType: "REFUND", amountCents: 6_000, sourceId: "re_123" }));
@@ -175,7 +182,7 @@ describe("refundPurchasedHours — Stripe path", () => {
     getHouseholdLedgerTotals.mockResolvedValue(emptyTotals);
 
     const { refundPurchasedHours } = await import("../corrections");
-    await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 480, refundAmountCents: 12_000, reason: "full refund" }, actor);
+    await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 480, refundAmountCents: 12_000, refundedSoFarCents: 0, reason: "full refund" }, actor);
 
     expect(updatePurchase).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "REFUNDED" }) }));
   });
@@ -188,7 +195,7 @@ describe("refundPurchasedHours — offline path & deficit warning", () => {
     getHouseholdLedgerTotals.mockResolvedValue({ ...emptyTotals, verifiedMinutes: 1200 });
 
     const { refundPurchasedHours } = await import("../corrections");
-    await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 240, refundAmountCents: 6_000, reason: "goodwill" }, actor);
+    await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 240, refundAmountCents: 6_000, refundedSoFarCents: 0, reason: "goodwill" }, actor);
 
     expect(stripeRefundsCreate).not.toHaveBeenCalled();
   });
@@ -199,7 +206,7 @@ describe("refundPurchasedHours — offline path & deficit warning", () => {
     getHouseholdLedgerTotals.mockResolvedValue({ ...emptyTotals, verifiedMinutes: 600, purchasedMinutes: 0 }); // after reversing purchase, only 600 verified vs 1200 required
 
     const { refundPurchasedHours } = await import("../corrections");
-    const result = await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 480, refundAmountCents: 12_000, reason: "family disputed" }, actor);
+    const result = await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 480, refundAmountCents: 12_000, refundedSoFarCents: 0, reason: "family disputed" }, actor);
 
     expect(result.deficitWarning).toBe(true);
     expect(createReviewFlagMock).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ flagType: "REFUND_CREATES_DEFICIT" }) }));
@@ -211,7 +218,7 @@ describe("refundPurchasedHours — offline path & deficit warning", () => {
     getHouseholdLedgerTotals.mockResolvedValue({ ...emptyTotals, verifiedMinutes: 1200 });
 
     const { refundPurchasedHours } = await import("../corrections");
-    const result = await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 240, refundAmountCents: 6_000, reason: "partial refund" }, actor);
+    const result = await refundPurchasedHours("org-1", "purchase-1", { refundMinutes: 240, refundAmountCents: 6_000, refundedSoFarCents: 0, reason: "partial refund" }, actor);
 
     expect(result.deficitWarning).toBe(false);
   });

@@ -6473,7 +6473,7 @@ model PtaVolunteerBuyoutPurchase {
   /// Links to the generic COST-POLICY v2 pending-payment record this
   /// purchase settles through (Stripe path only).
   pendingPaymentId         String?
-  providerPaymentIntentId  String?
+  providerPaymentIntentId  String?                           @unique
   providerSessionId        String?                           @unique
   offlineReference         String?
   offlineNotes             String?
@@ -6656,7 +6656,7 @@ model PtaVolunteerAssessmentCharge {
   paymentMethod            PtaVolunteerPurchasePaymentMethod?
   stripeConnectedAccountId String?
   pendingPaymentId         String?
-  providerPaymentIntentId  String?
+  providerPaymentIntentId  String?                            @unique
   providerSessionId        String?                            @unique
   offlineReference         String?
   offlineNotes             String?
@@ -6699,6 +6699,9 @@ enum PtaVolunteerReviewFlagType {
   /// Refunding purchased hours would leave the household below their
   /// requirement with insufficient time to make it up.
   REFUND_CREATES_DEFICIT
+  /// Stripe received money that may be a second payment, or that could not
+  /// be credited. An officer decides whether to refund it.
+  PAYMENT_NEEDS_REVIEW
 }
 
 enum PtaVolunteerReviewFlagStatus {

@@ -6,6 +6,16 @@ vi.mock("../elections", () => ({ resolveLockedOrFreshQuote: (...a: unknown[]) =>
 const postLedgerEntry = vi.fn().mockResolvedValue({ id: "ledger-1" });
 vi.mock("../ledger", () => ({ postLedgerEntry: (...a: unknown[]) => postLedgerEntry(...a) }));
 
+const flagPayment = vi.fn().mockResolvedValue(undefined);
+const flagIfPaidTooMuch = vi.fn().mockResolvedValue(undefined);
+vi.mock("../payment-review", () => ({
+  dollars: (cents: number) => `$${(cents / 100).toFixed(2)}`,
+  flagPayment: (...a: unknown[]) => flagPayment(...a),
+  minutesRequired: async () => 1200,
+  checkingPayment: (_payment: unknown, work: () => unknown) => work(),
+  flagIfPaidTooMuch: (...a: unknown[]) => flagIfPaidTooMuch(...a),
+}));
+
 const resolveConnectedAccountForCharges = vi.fn();
 const getStripeForMode = vi.fn();
 vi.mock("@/lib/payments/stripe-connect", () => ({
@@ -35,9 +45,14 @@ const findManyPurchase = vi.fn();
 const updateManyPurchase = vi.fn();
 const findUniquePurchase = vi.fn();
 const updatePurchase = vi.fn();
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+const countPurchase = vi.fn();
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+    $executeRaw: async () => 1,
+    ptaVolunteerAssessmentCharge: { findFirst: async () => null },
     ptaVolunteerBuyoutPurchase: {
+      count: (...a: unknown[]) => countPurchase(...a),
       create: (...a: unknown[]) => createPurchase(...a),
       findFirst: (...a: unknown[]) => findFirstPurchase(...a),
       findMany: (...a: unknown[]) => findManyPurchase(...a),
@@ -45,8 +60,9 @@ vi.mock("@/lib/prisma", () => ({
       updateMany: (...a: unknown[]) => updateManyPurchase(...a),
       update: (...a: unknown[]) => updatePurchase(...a),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...a: unknown[]) => createAuditEvent(...a) }));
@@ -71,6 +87,7 @@ beforeEach(() => {
   stripeSessionsCreate.mockResolvedValue({ id: "cs_test_1", url: "https://checkout.stripe.com/cs_test_1" });
   stripeSessionsRetrieve.mockResolvedValue(null);
   updatePurchase.mockResolvedValue({});
+  countPurchase.mockResolvedValue(0);
   findFirstPurchase.mockResolvedValue(null);
   findManyPurchase.mockResolvedValue([]);
   // Deployment-gate review: default to a successful compare-and-swap. This
@@ -180,7 +197,7 @@ describe("createVolunteerBuyoutCheckout", () => {
 
   it("RV-2: reuses a still-open PENDING purchase's existing Stripe session instead of creating a second one", async () => {
     resolveLockedOrFreshQuote.mockResolvedValue({ electionType: "FULL_BUYOUT", hoursElectedMinutes: 1200, rateCents: 25_000, totalCents: 25_000, pricingWindowId: "window-1" });
-    findFirstPurchase.mockResolvedValue({ id: "existing-pending-1", providerSessionId: "cs_existing" });
+    findFirstPurchase.mockResolvedValue({ id: "existing-pending-1", providerSessionId: "cs_existing", electionType: "FULL_BUYOUT", hoursElectedMinutes: 1200, coverageAmountCents: 0 });
     stripeSessionsRetrieve.mockResolvedValue({ status: "open", url: "https://checkout.stripe.com/cs_existing" });
 
     const { createVolunteerBuyoutCheckout } = await import("../purchases");
@@ -231,7 +248,7 @@ describe("createVolunteerBuyoutCheckout", () => {
     });
     createPurchase.mockRejectedValueOnce(duplicatePendingError);
     // First findFirst (pre-create reuse check) finds nothing; second (post-P2002 refetch) finds the winner.
-    findFirstPurchase.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "winner-pending-1", providerSessionId: "cs_winner" });
+    findFirstPurchase.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "winner-pending-1", providerSessionId: "cs_winner", hoursElectedMinutes: 1200 });
     stripeSessionsRetrieve.mockResolvedValue({ status: "open", url: "https://checkout.stripe.com/cs_winner" });
 
     const { createVolunteerBuyoutCheckout } = await import("../purchases");
