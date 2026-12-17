@@ -19,6 +19,7 @@ export default async function GivingOperationsPage() {
     return (
       <main className="space-y-6">
         <PageHeader title="Giving Operations" description="Enable Contributions & Giving in Settings first." />
+        {can("contributions:recurring:manage") ? <StaffRecurringGifts /> : null}
       </main>
     );
   }

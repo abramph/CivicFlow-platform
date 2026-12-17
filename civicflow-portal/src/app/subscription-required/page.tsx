@@ -115,6 +115,11 @@ export default async function SubscriptionRequiredPage() {
 
       <div className="mt-10 flex items-center gap-4">
         <LogoutButton />
+        {can("contributions:recurring:manage") ? (
+          <a href="/giving/recurring" className="text-sm text-slate-600 hover:underline">
+            Stop a donor&apos;s recurring gift
+          </a>
+        ) : null}
         <a href={`mailto:${SUPPORT_EMAIL}`} className="text-sm text-slate-600 hover:underline">
           Contact Support
         </a>

@@ -219,6 +219,12 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
           providerStatus: sub.status,
           cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
           deleted: false,
+          // Fault 4: a gift whose set-up notice was lost is linked here.
+          setup: {
+            scheduleId: sub.metadata.scheduleId,
+            organizationId: sub.metadata.organizationId ?? null,
+            providerCustomerId: typeof sub.customer === "string" ? sub.customer : (sub.customer?.id ?? null),
+          },
         });
         break;
       }

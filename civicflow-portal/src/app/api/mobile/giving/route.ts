@@ -3,6 +3,7 @@ import { requireMobileMembership } from "@/lib/mobile-auth";
 import { getGivingSettings } from "@/lib/giving/module";
 import { getProcessingCostCoverageSettings } from "@/lib/giving/processing-cost-coverage";
 import { listMySchedules } from "@/lib/giving/recurring";
+import { pendingCancellations } from "@/lib/giving/recurring-cancellation";
 import { listMyPledges } from "@/lib/giving/pledges";
 import { prisma } from "@/lib/prisma";
 import { ValidationError } from "@/lib/validation";
@@ -82,6 +83,7 @@ export async function GET(request: Request) {
       }),
     ]);
 
+    const waiting = await pendingCancellations(schedules);
     return Response.json({
       ok: true,
       data: {
@@ -123,6 +125,7 @@ export async function GET(request: Request) {
           nextContributionDate: schedule.nextContributionDate?.toISOString() ?? null,
           paymentMethodDescriptor: schedule.paymentMethodDescriptor,
           coverProcessingCosts: schedule.coverProcessingCosts,
+          cancellationRequestedAt: waiting.get(schedule.id)?.toISOString() ?? null,
         })),
         pledges: pledges.map((pledge) => ({
           id: pledge.id,

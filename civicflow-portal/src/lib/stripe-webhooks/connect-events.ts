@@ -621,6 +621,14 @@ export async function processConnectEvent(
           providerStatus: sub.status,
           cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
           deleted: false,
+          // Fault 4: a gift whose set-up notice was lost is linked here. The
+          // organization and account are the verified ones, never metadata.
+          setup: {
+            scheduleId: sub.metadata.scheduleId,
+            organizationId,
+            providerCustomerId: typeof sub.customer === "string" ? sub.customer : (sub.customer?.id ?? null),
+            stripeConnectedAccountId: connectedAccountId,
+          },
         }, eventAccount);
         if (synced === "OTHER_ACCOUNT") context.review("A recurring gift of another organization or account was named");
       }

@@ -35,7 +35,7 @@ const stripe = vi.hoisted(() => {
       cancel: async (id: string) => {
         state.cancels += 1;
         check(id);
-        if (state.subs.get(id) === "canceled") throw error("resource_missing", 404); // as Stripe does
+        if (["canceled", "incomplete_expired"].includes(state.subs.get(id)!)) throw error("resource_missing", 404); // as Stripe does
         state.subs.set(id, "canceled");
         if (state.fault === "answer_lost") throw error("api_connection_error", 0);
         return { id, status: "canceled" };
@@ -337,18 +337,23 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
       const sub = `sub_late_${stamp}_${fault}`;
       state.subs.set(sub, "active");
       state.fault = fault;
-      await linkScheduleFromCheckout({ scheduleId: row.id, organizationId: orgA, providerSubscriptionId: sub, providerCustomerId: null, stripeConnectedAccountId: "acct_simulated" });
+      const notice = () => linkScheduleFromCheckout({ scheduleId: row.id, organizationId: orgA, providerSubscriptionId: sub, providerCustomerId: null, stripeConnectedAccountId: "acct_simulated" });
+      if (fault) await expect(notice()).rejects.toThrow(/NOT cancelled/); // so that it is delivered again
+      else await notice();
       state.fault = "";
       expect(state.subs.get(sub)).toBe(fault ? "active" : "canceled");
       expect((await read(row.id)).status).toBe(fault ? "ACTIVE" : "CANCELLED");
-      expect(state.mails).toHaveLength(fault ? 0 : 1); // told only when it is really stopped
-      state.mails = [];
-      // The same notice again: nothing is revived, nobody is told twice.
-      if (!fault) await linkScheduleFromCheckout({ scheduleId: row.id, organizationId: orgA, providerSubscriptionId: sub, providerCustomerId: null, stripeConnectedAccountId: "acct_simulated" });
-      expect(state.mails).toEqual([]);
-      expect((await read(row.id)).status).toBe(fault ? "ACTIVE" : "CANCELLED");
+      expect(state.mails).toHaveLength(1);
+      expect(state.mails[0].text).toContain(fault ? "still running at the payment provider" : "is cancelled");
       const { listGiftsOfPerson } = await import("@/lib/giving/recurring-cancellation");
       expect((await listGiftsOfPerson(donor)).find((g) => g.id === row.id)?.cancellationRequestedAt != null).toBe(Boolean(fault));
+      state.mails = [];
+      // The same notice again: it finishes what had failed, and otherwise nobody is told twice.
+      await notice();
+      expect(state.subs.get(sub)).toBe("canceled");
+      expect(await read(row.id)).toMatchObject({ status: "CANCELLED", cancelReason: "not_given" });
+      expect(state.mails).toHaveLength(fault ? 1 : 0);
+      expect(await audits(row.id, "giving.recurring_started")).toBe(0);
     }
   });
 
@@ -376,9 +381,8 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
       const notice = { providerSubscriptionId: row.providerSubscriptionId, providerStatus: "canceled", cancelAtPeriodEnd: false, deleted: true };
       state.invoices = [{ id: `in_first_${noticeFirst}`, subscription: row.providerSubscriptionId, status: "open", auto_advance: true, payment_intent: null }];
       state.fault = "invoices_down";
-      const answers = noticeFirst
-        ? await Promise.all([web(row.id), syncScheduleFromSubscription(notice)])
-        : [await web(row.id), await syncScheduleFromSubscription(notice)];
+      const failing = () => syncScheduleFromSubscription(notice).catch(() => null);
+      const answers = noticeFirst ? await Promise.all([web(row.id), failing()]) : [await web(row.id), await failing()];
       expect((answers[0] as Response).status).toBe(503);
       // The state a request leaves when the process stops halfway.
       await prisma.recurringContributionSchedule.update({ where: { id: row.id }, data: { status: "CANCELLED", cancelledAt: new Date() } });
@@ -386,13 +390,109 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
         expect(list.find((g: { id: string }) => g.id === row.id)?.cancellationRequestedAt).toBeTruthy();
       }
       expect(state.mails).toEqual([]);
+      // While that goes on failing, the notice isn't taken as done.
+      await expect(syncScheduleFromSubscription(notice)).rejects.toThrow(/NOT cancelled/);
       state.fault = "";
-      expect((await web(row.id)).status).toBe(200);
+      if (noticeFirst) await syncScheduleFromSubscription(notice);
+      else expect((await web(row.id)).status).toBe(200);
       expect(state.invoices[0].status).toBe("void");
       expect(state.mails).toHaveLength(1);
       expect((await listGiftsOfPerson(donor)).find((g) => g.id === row.id)?.cancellationRequestedAt).toBeNull();
       expect((await listRunningGifts(orgA)).some((g) => g.id === row.id)).toBe(false);
     }
+  });
+
+  describe("closed in Unestra, but running at Stripe", () => {
+    const closed = (extra: Record<string, unknown> = {}) => gift({ status: "CANCELLED", cancelledAt: new Date(), cancelReason: "not_given", nextContributionDate: null, ...extra });
+    const paid = (sub: string, invoice: string) => ({ providerSubscriptionId: sub, providerInvoiceId: `${invoice}_${stamp}`, amountPaidCents: 2500, currency: "usd", periodEnd: 1_900_000_000, paymentIntentId: `pi_${invoice}_${stamp}` });
+
+    it("a payment on it is recorded, and the gift is stopped, also when that only works at the second delivery", async () => {
+      const giving = await import("@/lib/giving/recurring");
+      const row = await closed();
+      state.fault = "down";
+      await expect(giving.recordRecurringInvoicePaid(paid(row.providerSubscriptionId, "in_closed"))).rejects.toThrow();
+      expect(await prisma.contribution.count({ where: { recurringScheduleId: row.id } })).toBe(1);
+      state.fault = "";
+      expect((await giving.recordRecurringInvoicePaid(paid(row.providerSubscriptionId, "in_closed"))).outcome).toBe("DUPLICATE");
+      expect(await prisma.contribution.count({ where: { recurringScheduleId: row.id } })).toBe(1);
+      expect(state.subs.get(row.providerSubscriptionId)).toBe("canceled");
+      expect((await read(row.id)).status).toBe("CANCELLED");
+    });
+
+    it("a notice about the subscription stops it, and so does asking again", async () => {
+      const { syncScheduleFromSubscription } = await import("@/lib/giving/recurring");
+      const [first, second] = [await closed(), await closed()];
+      await syncScheduleFromSubscription({ providerSubscriptionId: first.providerSubscriptionId, providerStatus: "active", cancelAtPeriodEnd: false, deleted: false });
+      expect((await web(second.id)).status).toBe(200);
+      for (const row of [first, second]) {
+        expect(state.subs.get(row.providerSubscriptionId)).toBe("canceled");
+        expect((await read(row.id)).status).toBe("CANCELLED");
+      }
+    });
+
+    it("the set-up notice never came: asking again finds it, and any later notice about the subscription links it", async () => {
+      const { syncScheduleFromSubscription } = await import("@/lib/giving/recurring");
+      const asked = await closed({ providerSubscriptionId: null, stripeConnectedAccountId: null });
+      state.subs.set("sub_hidden", "active");
+      state.customers = [{ customer: `cus_lost_${stamp}`, id: "sub_hidden", metadata: { scheduleId: asked.id } }];
+      expect((await web(asked.id)).status).toBe(200);
+      expect(state.subs.get("sub_hidden")).toBe("canceled");
+
+      const [late, fresh] = [await closed({ providerSubscriptionId: null }), await gift({ status: "PENDING_SETUP", providerSubscriptionId: null })];
+      const notice = (scheduleId: string, organizationId: string, sub: string, providerStatus = "active") =>
+        syncScheduleFromSubscription({ providerSubscriptionId: sub, providerStatus, cancelAtPeriodEnd: false, deleted: false, setup: { scheduleId, organizationId, providerCustomerId: null, stripeConnectedAccountId: "acct_simulated" } });
+      for (const sub of ["sub_l", "sub_f"]) state.subs.set(sub, "active");
+      expect(await notice(late.id, orgB, "sub_l")).toBe("NOT_GIVING"); // another organization's account
+      expect(await notice(fresh.id, orgA, "sub_f", "incomplete")).toBe("NOT_GIVING");
+      expect(state.subs.get("sub_l")).toBe("active");
+      await notice(late.id, orgA, "sub_l");
+      expect(state.subs.get("sub_l")).toBe("canceled");
+      expect((await read(late.id)).status).toBe("CANCELLED");
+      await notice(fresh.id, orgA, "sub_f");
+      expect(await read(fresh.id)).toMatchObject({ status: "ACTIVE", providerSubscriptionId: "sub_f" });
+      expect(state.subs.get("sub_f")).toBe("active"); // nobody asked to stop this one
+      // A second subscription can't take over a gift that is linked.
+      expect(await notice(fresh.id, orgA, "sub_other")).toBe("NOT_GIVING");
+    });
+
+    it("a request that failed while the gift was being set up is finished when the set-up notice comes", async () => {
+      const { linkScheduleFromCheckout } = await import("@/lib/giving/recurring");
+      const row = await gift({ status: "PENDING_SETUP", providerSubscriptionId: null });
+      state.fault = "down";
+      expect((await staff(row.id)).status).toBe(503);
+      state.fault = "";
+      state.subs.set("sub_after_request", "active");
+      await linkScheduleFromCheckout({ scheduleId: row.id, organizationId: orgA, providerSubscriptionId: "sub_after_request", providerCustomerId: null, stripeConnectedAccountId: "acct_simulated" });
+      expect(state.subs.get("sub_after_request")).toBe("canceled");
+      expect(await read(row.id)).toMatchObject({ status: "CANCELLED", cancelReason: "cancelled_by_staff" });
+      expect(state.mails[0].text).toContain("by Gift Stop a");
+    });
+
+    it("two requests at once, one finding nothing: the gift found by the other isn't hidden when stopping it fails", async () => {
+      const row = await gift({ status: "PENDING_SETUP", providerSubscriptionId: null });
+      state.subs.set("sub_interleaved", "active");
+      state.customers = [{ customer: `cus_lost_${stamp}`, id: "sub_interleaved", metadata: { scheduleId: row.id } }];
+      state.duringList = async () => {
+        await prisma.recurringContributionSchedule.update({ where: { id: row.id }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelReason: "not_given" } });
+        state.fault = "down"; // from here on
+      };
+      const response = await web(row.id);
+      state.duringList = null;
+      state.fault = "";
+      expect(response.status).toBe(503);
+      expect((await read(row.id)).status).toBe("ACTIVE");
+      expect((await web(row.id)).status).toBe(200);
+      expect(state.subs.get("sub_interleaved")).toBe("canceled");
+    });
+
+    it("linked but still being set up, and a first payment that expired: both can be closed", async () => {
+      const [linked, expired] = [await gift({ status: "PENDING_SETUP" }), await gift()];
+      state.subs.set(expired.providerSubscriptionId, "incomplete_expired");
+      expect((await web(linked.id)).status).toBe(200);
+      expect(state.subs.get(linked.providerSubscriptionId)).toBe("canceled");
+      expect((await web(expired.id)).status).toBe(200);
+      expect((await read(expired.id)).status).toBe("CANCELLED");
+    });
   });
 
   it("a payment, a failure notice and a cancellation at the same moment: it stays cancelled", async () => {
