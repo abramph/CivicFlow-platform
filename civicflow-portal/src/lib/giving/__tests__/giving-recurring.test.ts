@@ -25,13 +25,14 @@ vi.mock("@/lib/prisma", () => {
       findMany: vi.fn().mockResolvedValue([]),
       create: (...a: unknown[]) => createSchedule(...a),
       update: (...a: unknown[]) => updateSchedule(...a),
-      updateMany: (...a: unknown[]) => updateSchedule(...a),
+      updateMany: async (...a: unknown[]) => (updateSchedule(...a), { count: 1 }),
     },
     contribution: {
       findFirst: (...a: unknown[]) => findFirstContribution(...a),
       create: (...a: unknown[]) => createContribution(...a),
       count: (...a: unknown[]) => countContributions(...a),
     },
+    auditEvent: { findMany: async () => [] },
     subscription: { upsert: (...a: unknown[]) => saasSubscriptionUpsert(...a), updateMany: (...a: unknown[]) => saasSubscriptionUpsert(...a) },
   };
   return { prisma };

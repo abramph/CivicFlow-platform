@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   subs: new Map<string, string>(),
   invoices: [] as { id: string; subscription: string; status: string; auto_advance: boolean; payment_intent: { status: string } | null }[],
   cancels: 0,
+  customers: [] as { customer: string; id: string; metadata: { scheduleId: string } }[],
   fault: "" as "" | "down" | "answer_lost" | "disconnected" | "invoices_down",
 }));
 const stripe = vi.hoisted(() => {
@@ -39,7 +40,12 @@ const stripe = vi.hoisted(() => {
         return { id, status: "canceled" };
       },
       retrieve: async (id: string) => (check(id), { id, status: state.subs.get(id) }),
+      list: async ({ customer }: { customer: string }) => {
+        if (state.fault === "down") throw error("api_connection_error", 0);
+        return { data: state.customers.filter((c) => c.customer === customer) };
+      },
     },
+    checkout: { sessions: { list: async () => ({ data: [] }) } },
     invoices: {
       list: async (q: { subscription: string; status: string }) => {
         if (state.fault === "invoices_down") throw error("api_connection_error", 0);
@@ -130,10 +136,10 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
     admin = await user("admin");
     await prisma.organizationMembership.create({ data: { userId: other, organizationId: orgA, role: "MEMBER", status: "active" } });
   });
-  beforeEach(() => Object.assign(state, { fault: "", mails: [], invoices: [], cancels: 0, session: null, mobileUser: null }));
+  beforeEach(() => Object.assign(state, { fault: "", mails: [], invoices: [], customers: [], cancels: 0, session: null, mobileUser: null }));
   afterAll(async () => {
     const where = { organizationId: { in: [orgA, orgB] } };
-    for (const model of ["contribution", "recurringContributionSchedule", "subscription", "fund", "auditEvent", "organizationMembership", "orgRolePermissionSet", "contributionSequence"]) {
+    for (const model of ["contribution", "recurringContributionSchedule", "organizationMemberStripeCustomer", "subscription", "fund", "auditEvent", "organizationMembership", "orgRolePermissionSet", "contributionSequence"]) {
       await prisma?.[model]?.deleteMany({ where }).catch(() => undefined);
     }
     await prisma?.organization.deleteMany({ where: { id: { in: [orgA, orgB] } } });
@@ -274,6 +280,68 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
     });
     expect(paid.outcome).toBe("RECORDED");
     expect(await read(row.id)).toMatchObject({ status: "CANCELLED", nextContributionDate: null });
+  });
+
+  it("the setup notice got lost: the gift is found at Stripe and stopped", async () => {
+    const row = await gift({ status: "PENDING_SETUP", providerSubscriptionId: null, stripeConnectedAccountId: null });
+    await prisma.organizationMemberStripeCustomer.create({ data: { organizationId: orgA, userId: donor, stripeConnectedAccountId: "acct_simulated", stripeCustomerId: `cus_lost_${stamp}` } });
+    const { listGiftsOfPerson } = await import("@/lib/giving/recurring-cancellation");
+    expect((await listGiftsOfPerson(donor)).map((g) => g.id)).toContain(row.id);
+    state.subs.set("sub_lost", "active");
+    state.customers = [{ customer: `cus_lost_${stamp}`, id: "sub_lost", metadata: { scheduleId: row.id } }];
+    state.fault = "down";
+    expect((await web(row.id)).status).toBe(503);
+    state.fault = "";
+    expect((await web(row.id)).status).toBe(200);
+    expect(state.subs.get("sub_lost")).toBe("canceled");
+    expect(await read(row.id)).toMatchObject({ status: "CANCELLED", providerSubscriptionId: "sub_lost" });
+  });
+
+  it("cancelled before the payment page was finished: what starts later is stopped, or shown as still running", async () => {
+    const { linkScheduleFromCheckout } = await import("@/lib/giving/recurring");
+    for (const fault of ["", "down"] as const) {
+      const row = await gift({ status: "PENDING_SETUP", providerSubscriptionId: null });
+      expect((await web(row.id)).status).toBe(200);
+      expect(state.mails).toEqual([]);
+      const sub = `sub_late_${stamp}_${fault}`;
+      state.subs.set(sub, "active");
+      state.fault = fault;
+      await linkScheduleFromCheckout({ scheduleId: row.id, organizationId: orgA, providerSubscriptionId: sub, providerCustomerId: null, stripeConnectedAccountId: "acct_simulated" });
+      state.fault = "";
+      expect(state.subs.get(sub)).toBe(fault ? "active" : "canceled");
+      expect((await read(row.id)).status).toBe(fault ? "ACTIVE" : "CANCELLED");
+      const { listGiftsOfPerson } = await import("@/lib/giving/recurring-cancellation");
+      expect((await listGiftsOfPerson(donor)).find((g) => g.id === row.id)?.cancellationRequestedAt != null).toBe(Boolean(fault));
+    }
+  });
+
+  it("Stripe's notice arrives while a request waits: the unpaid renewal is stopped and the donor is told", async () => {
+    const row = await gift({ status: "PAYMENT_FAILED" });
+    state.invoices = [{ id: "in_wait", subscription: row.providerSubscriptionId, status: "open", auto_advance: true, payment_intent: null }];
+    state.fault = "invoices_down";
+    expect((await web(row.id)).status).toBe(503);
+    state.fault = "";
+    const { syncScheduleFromSubscription } = await import("@/lib/giving/recurring");
+    const notice = { providerSubscriptionId: row.providerSubscriptionId, providerStatus: "canceled", cancelAtPeriodEnd: false, deleted: true };
+    await syncScheduleFromSubscription(notice);
+    await syncScheduleFromSubscription(notice);
+    expect(state.invoices[0].status).toBe("void");
+    expect((await read(row.id)).status).toBe("CANCELLED");
+    expect(state.mails).toHaveLength(1);
+  });
+
+  it("a payment, a failure notice and a cancellation at the same moment: it stays cancelled", async () => {
+    const giving = await import("@/lib/giving/recurring");
+    for (let i = 0; i < 8; i++) {
+      const row = await gift();
+      const sub = row.providerSubscriptionId;
+      await Promise.all([
+        giving.recordRecurringInvoicePaid({ providerSubscriptionId: sub, providerInvoiceId: `in_race_${stamp}_${i}`, amountPaidCents: 2500, currency: "usd", periodEnd: 1_900_000_000, paymentIntentId: `pi_race_${stamp}_${i}` }),
+        giving.markRecurringInvoiceFailed({ providerSubscriptionId: sub, requiresAction: false }),
+        web(row.id),
+      ]);
+      expect(await read(row.id)).toMatchObject({ status: "CANCELLED", nextContributionDate: null });
+    }
   });
 
   it("leaves the organization's own plan and the person's other gifts alone", async () => {

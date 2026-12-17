@@ -64,7 +64,7 @@ export function StopRecurringGifts({ gifts }: { gifts: RecurringGiftView[] }) {
                 ? `${formatEnumLabel(gift.status)}${gift.cancelledAt ? ` on ${formatDate(gift.cancelledAt)}` : ""}`
                 : gift.cancellationRequestedAt
                   ? `Cancellation requested on ${formatDate(gift.cancellationRequestedAt)}, not confirmed yet. Payments may continue until it is.`
-                  : formatEnumLabel(gift.status)}
+                  : gift.status === "PENDING_SETUP" ? "Setup not finished" : formatEnumLabel(gift.status)}
             </p>
             {over ? null : confirming === gift.id ? (
               <div className="flex gap-2">

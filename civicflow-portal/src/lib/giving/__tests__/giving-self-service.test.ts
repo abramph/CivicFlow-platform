@@ -164,7 +164,7 @@ describe("cancel (§15/§112)", () => {
     expect(subscriptionsCancel).toHaveBeenCalledWith("sub_1", undefined);
     expect(updateScheduleRow.mock.calls[0][0].data).toMatchObject({ status: "CANCELLED", cancelReason: "prefer_manual_giving" });
 
-    findFirstSchedule.mockResolvedValueOnce({ ...ownSchedule, status: "CANCELLED" });
+    findFirstSchedule.mockResolvedValueOnce({ ...ownSchedule, status: "CANCELLED", cancelReason: "prefer_manual_giving" });
     await cancelSchedule({ ...caller });
     expect(subscriptionsCancel).toHaveBeenCalledTimes(1);
   });

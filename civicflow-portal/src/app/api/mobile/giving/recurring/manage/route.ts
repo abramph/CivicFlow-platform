@@ -8,6 +8,7 @@ import {
   retryFailedPayment,
   setProcessingCostCoverage,
 } from "@/lib/giving/recurring-self-service";
+import { requireRateLimit } from "@/lib/rate-limit";
 import { parseJsonBody, z } from "@/lib/validation";
 
 const bodySchema = z.object({
@@ -34,6 +35,8 @@ export async function POST(request: Request) {
     // not a current membership. Ownership is checked in the lib.
     if (input.action === "cancel") {
       const { userId } = await requireMobileAuth(request);
+      const rateLimited = await requireRateLimit({ scope: "api:mobile:giving:recurring-cancel", request, limit: 20, windowMs: 60_000, key: userId });
+      if (rateLimited) return rateLimited;
       await cancelSchedule({
         organizationId: input.organizationId,
         contributorUserId: userId,
