@@ -18,6 +18,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     fund: { findMany: (...a: unknown[]) => findManyFunds(...a) },
+    auditEvent: { findMany: async () => [] },
     contribution: { findMany: (...a: unknown[]) => findManyContributions(...a) },
     contributionStatement: {
       findMany: (...a: unknown[]) => findManyStatements(...a),

@@ -21,7 +21,7 @@ const state = vi.hoisted(() => ({
   cancels: 0,
   duringList: null as null | (() => Promise<unknown>),
   customers: [] as { customer: string; id: string; metadata: { scheduleId: string } }[],
-  fault: "" as "" | "down" | "answer_lost" | "disconnected" | "invoices_down",
+  fault: "" as "" | "down" | "cancel_down" | "answer_lost" | "disconnected" | "invoices_down",
 }));
 const stripe = vi.hoisted(() => {
   const error = (code: string, statusCode: number) => Object.assign(new Error(code), { code, statusCode });
@@ -35,6 +35,7 @@ const stripe = vi.hoisted(() => {
       cancel: async (id: string) => {
         state.cancels += 1;
         check(id);
+        if (state.fault === "cancel_down") throw error("api_connection_error", 0);
         if (["canceled", "incomplete_expired"].includes(state.subs.get(id)!)) throw error("resource_missing", 404); // as Stripe does
         state.subs.set(id, "canceled");
         if (state.fault === "answer_lost") throw error("api_connection_error", 0);
@@ -416,6 +417,50 @@ describe.skipIf(!RUN)("stopping a recurring gift", () => {
       expect((await giving.recordRecurringInvoicePaid(paid(row.providerSubscriptionId, "in_closed"))).outcome).toBe("DUPLICATE");
       expect(await prisma.contribution.count({ where: { recurringScheduleId: row.id } })).toBe(1);
       expect(state.subs.get(row.providerSubscriptionId)).toBe("canceled");
+      expect((await read(row.id)).status).toBe("CANCELLED");
+    });
+
+    it("Stripe answers the question but not the cancellation: the next notice finishes it, whatever it is about", async () => {
+      const giving = await import("@/lib/giving/recurring");
+      const update = (sub: string) => giving.syncScheduleFromSubscription({ providerSubscriptionId: sub, providerStatus: "active", cancelAtPeriodEnd: false, deleted: false });
+      for (const [i, again] of [
+        (sub: string) => giving.recordRecurringInvoicePaid(paid(sub, "in_half_0")), // the same notice
+        (sub: string) => giving.recordRecurringInvoicePaid(paid(sub, "in_half_next")), // the next month
+        update,
+      ].entries()) {
+        state.mails = [];
+        const row = await closed();
+        state.fault = "cancel_down";
+        await expect(giving.recordRecurringInvoicePaid(paid(row.providerSubscriptionId, `in_half_${i}`))).rejects.toThrow(/NOT cancelled/);
+        expect((await read(row.id)).status).toBe("ACTIVE");
+        await expect(again(row.providerSubscriptionId)).rejects.toThrow(/NOT cancelled/);
+        expect(state.mails.map((m) => m.text.includes("still running"))).toEqual([true]); // told once
+        expect(await audits(row.id, "giving.recurring_cancel_requested")).toBe(1);
+        state.fault = "";
+        await again(row.providerSubscriptionId);
+        expect(state.subs.get(row.providerSubscriptionId)).toBe("canceled");
+        expect((await read(row.id)).status).toBe("CANCELLED");
+        expect(state.mails).toHaveLength(2);
+      }
+    });
+
+    it("a checkout can't replace the subscription of a running gift, and one set-up is noted once", async () => {
+      const giving = await import("@/lib/giving/recurring");
+      const link = (scheduleId: string, sub: string) => giving.linkScheduleFromCheckout({ scheduleId, organizationId: orgA, providerSubscriptionId: sub, providerCustomerId: null, stripeConnectedAccountId: "acct_simulated" });
+      const row = await gift();
+      expect(await link(row.id, "sub_replacement")).toBe("REJECTED");
+      expect((await read(row.id)).providerSubscriptionId).toBe(row.providerSubscriptionId);
+      const fresh = await gift({ status: "PENDING_SETUP", providerSubscriptionId: null });
+      expect([await link(fresh.id, "sub_fresh"), await link(fresh.id, "sub_fresh")]).toEqual(["LINKED", "LINKED"]);
+      expect(await audits(fresh.id, "giving.recurring_started")).toBe(1);
+    });
+
+    it("asking again while Stripe is away doesn't claim that it was checked", async () => {
+      const row = await closed();
+      state.fault = "down";
+      const response = await web(row.id);
+      expect(response.status).toBe(503);
+      expect((await response.json()).error).toMatch(/couldn't check/);
       expect((await read(row.id)).status).toBe("CANCELLED");
     });
 

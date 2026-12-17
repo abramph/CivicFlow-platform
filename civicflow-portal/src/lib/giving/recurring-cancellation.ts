@@ -86,7 +86,7 @@ function failureOf(error: unknown): CancelFailure {
  * Stripe, when the notice about it got lost. Finds it by the gift's own id,
  * links it, and closes payment pages that are still open.
  */
-async function findUnlinkedSubscription(schedule: { id: string; organizationId: string; contributorUserId: string }) {
+async function findUnlinkedSubscription(schedule: { id: string; organizationId: string; contributorUserId: string; status: string }) {
   const own = { organizationId: schedule.organizationId, userId: schedule.contributorUserId };
   const [connected, platform] = await Promise.all([
     prisma.organizationMemberStripeCustomer.findMany({ where: own, select: { stripeCustomerId: true, stripeConnectedAccountId: true } }),
@@ -106,7 +106,7 @@ async function findUnlinkedSubscription(schedule: { id: string; organizationId: 
       }
       const { data } = await stripe.subscriptions.list({ customer, status: "all", limit: 100 }, stripeAccountOptions);
       const own = data.filter((item) => item.metadata?.scheduleId === schedule.id);
-      const found = own.find((item) => !ENDED.includes(item.status)) ?? own[0];
+      const found = own.find((item) => !ENDED.includes(item.status)) ?? (schedule.status === "PENDING_SETUP" ? own[0] : undefined);
       if (!found) continue;
       const link = {
         providerSubscriptionId: found.id,
@@ -114,12 +114,12 @@ async function findUnlinkedSubscription(schedule: { id: string; organizationId: 
         stripeConnectedAccountId,
         ...(stripeConnectedAccountId ? { providerAccountContext: "CONNECTED_ACCOUNT_PAYMENT" as const } : {}),
       };
-      await prisma.recurringContributionSchedule.update({ where: { id: schedule.id }, data: link });
       // From here on it is an ordinary running gift, also if stopping it fails.
-      // Another request may have closed it a moment ago, having found nothing.
+      // Another request may have closed it a moment ago, having found nothing;
+      // one that has linked it is already stopping it.
       await prisma.recurringContributionSchedule.updateMany({
-        where: { id: schedule.id, status: { in: ["PENDING_SETUP", "CANCELLED"] } },
-        data: { status: "ACTIVE", cancelledAt: null, cancelReason: null },
+        where: { id: schedule.id, providerSubscriptionId: null, status: { in: ["PENDING_SETUP", "CANCELLED"] } },
+        data: { ...link, status: "ACTIVE", cancelledAt: null, cancelReason: null },
       });
       return { link };
     } catch (error) {
@@ -158,7 +158,7 @@ export interface CancelActor {
 }
 
 /** The caller has already checked that a staff actor may manage recurring gifts. */
-export async function cancelRecurringGift(input: { organizationId: string; scheduleId: string; actor: CancelActor; reason?: string | null }) {
+export async function cancelRecurringGift(input: { organizationId: string; scheduleId: string; actor: CancelActor; reason?: string | null; alreadyOnRecord?: boolean }) {
   const { organizationId, actor } = input;
   let schedule = await prisma.recurringContributionSchedule.findFirst({
     where: { id: input.scheduleId, organizationId, ...(actor.kind === "donor" ? { contributorUserId: actor.userId } : {}) },
@@ -169,7 +169,9 @@ export async function cancelRecurringGift(input: { organizationId: string; sched
   // unpaid renewal to stop, so it goes on below. Otherwise it is over, unless
   // Stripe says that it is running after all.
   if (schedule.status === "CANCELLED" && (schedule.cancelReason || !schedule.providerSubscriptionId)) {
-    const link = await runningAfterAll(schedule).catch(() => null);
+    const link = await runningAfterAll(schedule).catch(() => {
+      throw new FinanceError("This recurring gift is cancelled in Unestra, but we couldn't check that with the payment provider just now. Please try again in a few minutes.", 503);
+    });
     if (!link) return schedule;
     await reopen(schedule, link);
     schedule = { ...schedule, ...link, status: "ACTIVE" };
@@ -178,7 +180,7 @@ export async function cancelRecurringGift(input: { organizationId: string; sched
   const reason = input.reason ?? (actor.kind === "staff" ? "cancelled_by_staff" : "not_given");
 
   // First of all, so that Stripe's notice or a restart can't hide it.
-  await audit(schedule, actor, "giving.recurring_cancel_requested", { reason });
+  if (!input.alreadyOnRecord) await audit(schedule, actor, "giving.recurring_cancel_requested", { reason });
 
   let result: StripeCancellation | null = null;
   if (schedule.status === "PENDING_SETUP" && !schedule.providerSubscriptionId) {
@@ -206,7 +208,12 @@ export async function cancelRecurringGift(input: { organizationId: string; sched
     if (now) return { ...schedule, ...now };
     logGivingEvent("GIVING_RECURRING_CANCEL_FAILED", { organizationId, scheduleId: schedule.id, reason: result.reason });
     await audit(schedule, actor, "giving.recurring_cancel_failed", { reason: result.reason });
-    throw new FinanceError(notConfirmedMessage(result.reason, schedule.organization.name), 503);
+    const name = schedule.organization.name;
+    const message =
+      schedule.status === "PENDING_SETUP" && !schedule.providerSubscriptionId && result.reason !== "stripe_unavailable"
+        ? `This recurring gift is NOT closed yet: its set-up wasn't finished, and Unestra can't check an earlier payment account of ${name}. Please ask ${name} to check that nothing is running there. Your request is saved.`
+        : notConfirmedMessage(result.reason, name);
+    throw new FinanceError(message, 503);
   }
 
   // Of several requests, and Stripe's own notice, one finishes the work. A
@@ -234,6 +241,7 @@ interface ClosedGift {
   id: string;
   organizationId: string;
   contributorUserId: string;
+  status: string;
   providerSubscriptionId: string | null;
   stripeConnectedAccountId: string | null;
   cancelledAt: Date | null;
@@ -242,7 +250,11 @@ interface ClosedGift {
 
 /** For a gift Unestra has closed: its subscription, if Stripe still runs it. */
 async function runningAfterAll(schedule: ClosedGift): Promise<GiftLink | null> {
-  if (!schedule.providerSubscriptionId) return (await findUnlinkedSubscription(schedule)).link ?? null;
+  if (!schedule.providerSubscriptionId) {
+    const { link, failure } = await findUnlinkedSubscription(schedule);
+    if (failure) throw new Error(failure);
+    return link ?? null;
+  }
   const { stripe, stripeAccountOptions } = await getStripeForSchedule(schedule);
   const { status } = await stripe.subscriptions.retrieve(schedule.providerSubscriptionId, stripeAccountOptions);
   return ENDED.includes(status) ? null : { providerSubscriptionId: schedule.providerSubscriptionId };
@@ -271,15 +283,18 @@ export async function stopClosedGift(schedule: ClosedGift, link: GiftLink) {
   await audit(schedule, actor, "giving.recurring_cancel_requested", { reason, via: "running_after_cancellation" });
   if (!(await reopen(schedule, link))) return;
   try {
-    await cancelRecurringGift({ organizationId: schedule.organizationId, scheduleId: schedule.id, actor, reason });
+    await cancelRecurringGift({ organizationId: schedule.organizationId, scheduleId: schedule.id, actor, reason, alreadyOnRecord: true });
   } catch (error) {
     await tellStillRunning(schedule.id);
     throw error;
   }
 }
 
-/** After a notice about a gift that is closed here: stops it if it still runs. */
+/** After a notice about a gift: stops it if someone asked for that and it
+ * isn't done, also when an earlier delivery of the notice reopened it and then
+ * failed; and if it is closed here but still runs. */
 export async function stopIfStillRunning(scheduleId: string) {
+  if (await finishIfWaiting(scheduleId)) return;
   const schedule = await prisma.recurringContributionSchedule.findUnique({ where: { id: scheduleId } });
   if (schedule?.status !== "CANCELLED" || !schedule.providerSubscriptionId) return;
   const link = await runningAfterAll(schedule);
@@ -303,7 +318,7 @@ export async function finishIfWaiting(scheduleId: string) {
 async function finishWaitingCancellation(schedule: { id: string; organizationId: string }) {
   const asked = await lastRequest(schedule.id);
   if (!asked) return;
-  await cancelRecurringGift({ organizationId: schedule.organizationId, scheduleId: schedule.id, ...asked });
+  await cancelRecurringGift({ organizationId: schedule.organizationId, scheduleId: schedule.id, ...asked, alreadyOnRecord: true });
 }
 
 async function lastRequest(scheduleId: string): Promise<{ actor: CancelActor; reason?: string } | null> {
