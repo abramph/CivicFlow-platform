@@ -126,8 +126,8 @@ get_header();
 								<ul>
 									<li>Unlimited members</li>
 									<li>15 administrative seats</li>
-									<li>Funds & recurring giving</li>
-									<li>Pledges & statements</li>
+									<li>Tithes, offerings & recurring giving</li>
+									<li>Contribution receipts & annual giving statements</li>
 								</ul>
 							</div>
 							<div class="sg-plan-card">
