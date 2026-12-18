@@ -1,6 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePermission } from "@/lib/auth-guards";
-import { ensureContributionsEnabled } from "@/lib/giving/module";
+import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "@/lib/giving/module";
 import { generateHouseholdStatement, generateStatement, statementExceptions } from "@/lib/giving/statements";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, z } from "@/lib/validation";
@@ -9,7 +9,7 @@ import { parseJsonBody, z } from "@/lib/validation";
 export async function GET(request: Request) {
   return withApiErrorHandling(async () => {
     const { organizationId } = await requirePermission("contributions:statements:generate", "throw");
-    await ensureContributionsEnabled(organizationId);
+    await ensureGivingRecordsAccessible(organizationId);
     const { searchParams } = new URL(request.url);
     const year = Number(searchParams.get("year")) || new Date().getFullYear();
 

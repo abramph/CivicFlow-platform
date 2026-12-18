@@ -14,7 +14,11 @@ const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
-    organization: { findUnique: (...a: unknown[]) => findUniqueOrg(...a) },
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: {
+      findUnique: (...a: unknown[]) =>
+        Promise.resolve(findUniqueOrg(...a)).then((org) => (org ? { primaryVertical: "CHURCH", ...(org as object) } : org)),
+    },
     contribution: {
       findMany: (...a: unknown[]) => findManyContributions(...a),
       count: (...a: unknown[]) => countContributions(...a),

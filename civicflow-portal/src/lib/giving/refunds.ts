@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
-import { ensureContributionsEnabled } from "./module";
+import { ensureGivingRecordsAccessible } from "./module";
 import { logGivingEvent } from "./telemetry";
 
 /**
@@ -33,7 +33,7 @@ export async function issueRefund(input: {
   actorUserId: string;
   actorEmail?: string | null;
 }) {
-  await ensureContributionsEnabled(input.organizationId);
+  await ensureGivingRecordsAccessible(input.organizationId);
   const reason = input.reason.trim();
   if (!reason) throw new FinanceError("A reason is required to refund.");
 
@@ -284,7 +284,7 @@ export async function adjustContribution(input: {
   actorUserId: string;
   actorEmail?: string | null;
 }) {
-  await ensureContributionsEnabled(input.organizationId);
+  await ensureGivingRecordsAccessible(input.organizationId);
   const reason = input.reason.trim();
   if (!reason) throw new FinanceError("A reason is required for an adjustment.");
   const contribution = await prisma.contribution.findFirst({

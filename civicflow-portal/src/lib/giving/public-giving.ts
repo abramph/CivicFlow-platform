@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
+import { givingAllowedFor } from "@/lib/organization-modules";
 import { validateGivingRequest } from "./checkout";
 import { logGivingEvent } from "./telemetry";
 import { resolveCoverageSplit } from "./processing-cost-coverage";
@@ -20,9 +21,12 @@ import { resolveCoverageSplit } from "./processing-cost-coverage";
 export async function getPublicGivingPage(slug: string) {
   const organization = await prisma.organization.findUnique({
     where: { slug },
-    select: { id: true, name: true, logoUrl: true },
+    select: { id: true, name: true, logoUrl: true, primaryVertical: true },
   });
   if (!organization) return null;
+  // Giving is a church module (src/lib/organization-modules.ts): no public
+  // giving page for any other organization type.
+  if (!givingAllowedFor(organization.primaryVertical)) return null;
   const settings = await prisma.orgSettings.findUnique({
     where: { organizationId: organization.id },
     select: {
@@ -111,8 +115,11 @@ export async function getPublicGivingPage(slug: string) {
  * on any), then the shared giving validation PLUS fund.isPublic — a
  * non-public fund 404s without confirming it exists. */
 export async function validatePublicGivingRequest(input: { slug: string; fundId: string; amount: number }) {
-  const organization = await prisma.organization.findUnique({ where: { slug: input.slug }, select: { id: true } });
-  if (!organization) throw new FinanceError("Page not found.", 404);
+  const organization = await prisma.organization.findUnique({
+    where: { slug: input.slug },
+    select: { id: true, primaryVertical: true },
+  });
+  if (!organization || !givingAllowedFor(organization.primaryVertical)) throw new FinanceError("Page not found.", 404);
   const settings = await prisma.orgSettings.findUnique({
     where: { organizationId: organization.id },
     select: { contributionsEnabled: true, publicGivingEnabled: true },

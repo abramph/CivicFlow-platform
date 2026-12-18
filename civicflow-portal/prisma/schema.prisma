@@ -8221,3 +8221,33 @@ model ScheduledJobRun {
   @@index([jobKey, startedAt])
   @@index([status])
 }
+
+/// Account deletion that could not finish because a recurring gift's state at
+/// Stripe could not be established reliably. Nothing is deleted or
+/// anonymized while it is pending; platform administrators review it. One row
+/// per person: a later attempt updates it, a later successful deletion marks
+/// it COMPLETED. It never marks a gift cancelled.
+enum AccountDeletionReviewStatus {
+  PENDING_RESOLUTION
+  RESOLVED
+  COMPLETED
+}
+
+model AccountDeletionReview {
+  id               String                      @id @default(cuid())
+  userId           String                      @unique
+  status           AccountDeletionReviewStatus @default(PENDING_RESOLUTION)
+  /// [{ scheduleId, organizationId, organizationName, fundName, category, reason }]
+  /// — category and Stripe's error code only; no payment details.
+  issues           Json
+  attempts         Int                         @default(1)
+  firstRequestedAt DateTime                    @default(now())
+  lastAttemptAt    DateTime                    @default(now())
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+  resolutionNote   String?
+  createdAt        DateTime                    @default(now())
+  updatedAt        DateTime                    @updatedAt
+
+  @@index([status, lastAttemptAt])
+}

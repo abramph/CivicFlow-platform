@@ -1,7 +1,7 @@
 import type { DuesPaymentMethod } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
-import { ensureContributionsEnabled } from "./module";
+import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "./module";
 import { entryLock, normalizeReference, recentEntryCutoff, SAME_ENTRY_MESSAGE, SAME_REFERENCE_MESSAGE } from "@/lib/payments/duplicate-entry";
 
 /**
@@ -176,7 +176,7 @@ export async function correctOfflineContribution(input: ActorInput & {
   reason: string;
   corrected: Omit<OfflineContributionInput, keyof ActorInput | "organizationId">;
 }) {
-  await ensureContributionsEnabled(input.organizationId);
+  await ensureGivingRecordsAccessible(input.organizationId);
   const reason = input.reason.trim();
   if (!reason) throw new FinanceError("A correction reason is required.");
 

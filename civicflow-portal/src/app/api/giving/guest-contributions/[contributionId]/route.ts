@@ -1,6 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePermission } from "@/lib/auth-guards";
-import { ensureContributionsEnabled } from "@/lib/giving/module";
+import { ensureGivingRecordsAccessible } from "@/lib/giving/module";
 import { resolveGuestContribution } from "@/lib/giving/public-giving";
 import { parseJsonBody, z } from "@/lib/validation";
 
@@ -15,7 +15,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ con
   return withApiErrorHandling(async () => {
     const { contributionId } = await params;
     const { organizationId, session } = await requirePermission("contributions:offline:create", "throw");
-    await ensureContributionsEnabled(organizationId);
+    await ensureGivingRecordsAccessible(organizationId);
     const input = await parseJsonBody(request, postSchema);
     await resolveGuestContribution({
       organizationId,

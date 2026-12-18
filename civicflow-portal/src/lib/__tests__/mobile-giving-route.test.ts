@@ -16,6 +16,8 @@ vi.mock("@/lib/mobile-auth", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // Giving is a church module: the organization in these tests is a church.
+    organization: { findUnique: async () => ({ primaryVertical: "CHURCH" }) },
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     fund: { findMany: (...a: unknown[]) => findManyFunds(...a) },
     auditEvent: { findMany: async () => [] },

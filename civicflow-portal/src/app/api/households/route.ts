@@ -1,6 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePermission } from "@/lib/auth-guards";
-import { ensureContributionsEnabled } from "@/lib/giving/module";
+import { ensureGivingRecordsAccessible } from "@/lib/giving/module";
 import { createHousehold } from "@/lib/giving/households";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, z } from "@/lib/validation";
@@ -12,7 +12,7 @@ import { parseJsonBody, z } from "@/lib/validation";
 export async function GET() {
   return withApiErrorHandling(async () => {
     const { organizationId } = await requirePermission("members:read", "throw");
-    await ensureContributionsEnabled(organizationId);
+    await ensureGivingRecordsAccessible(organizationId);
     const households = await prisma.household.findMany({
       where: { organizationId },
       orderBy: { name: "asc" },

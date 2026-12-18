@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { ensureContributionsEnabled } from "./module";
+import { ensureGivingRecordsAccessible } from "./module";
 
 /**
  * CORE-GIVE-I (§37) — the organization finance dashboard. AGGREGATES ONLY:
@@ -37,7 +37,7 @@ export interface FinanceDashboard {
 }
 
 export async function getFinanceDashboard(organizationId: string): Promise<FinanceDashboard> {
-  await ensureContributionsEnabled(organizationId);
+  await ensureGivingRecordsAccessible(organizationId);
 
   const now = new Date();
   const yearStart = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));

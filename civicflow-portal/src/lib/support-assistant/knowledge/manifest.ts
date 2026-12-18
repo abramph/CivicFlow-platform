@@ -259,7 +259,7 @@ export const KNOWLEDGE_DOCUMENTS: KnowledgeDocument[] = [
     visibility: "in_app",
     owner: "product",
     keywords: ["payment link", "shareable link", "pay link", "checkout link"],
-    text: "Payment Links let an organization create a shareable public page for anyone to pay without logging in, for purposes like a fixed dues amount, a general contribution, or a campaign donation. See the Payment Links section for current details on which payment methods a given link supports.",
+    text: "Payment Links let an organization create a shareable public page for anyone to pay without logging in, for purposes like a fixed dues amount, an event payment, or a fundraising campaign. See the Payment Links section for current details on which payment methods a given link supports.",
   },
   {
     id: "pta-households",

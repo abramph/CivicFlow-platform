@@ -9,6 +9,7 @@ import { getEffectivePermissions } from "@/lib/role-permissions";
 import { setupBannerDismissCookieName } from "@/lib/dashboard-setup";
 import { DismissSetupBannerButton } from "@/components/app/DismissSetupBannerButton";
 import { getVerticalTerminology, getQuickActions, getHelpTopics, getEmptyStateCopy } from "@/lib/vertical-terminology";
+import { getGivingSettings } from "@/lib/giving/module";
 import { getFinanceDashboard } from "@/lib/giving/finance-dashboard";
 import { getLandingRoute } from "@/lib/vertical-navigation";
 import { getUnionCaseDashboardCounts } from "@/lib/union/cases";
@@ -424,7 +425,7 @@ export default async function DashboardPage() {
 
   // CORE-GIVE-I (§54): permission-gated giving + groups snapshots.
   const givingSettingsRow = canSeeGivingSummary
-    ? await prisma.orgSettings.findUnique({ where: { organizationId: orgId }, select: { contributionsEnabled: true } })
+    ? await getGivingSettings(orgId)
     : null;
   const givingDashboard = givingSettingsRow?.contributionsEnabled ? await getFinanceDashboard(orgId) : null;
   const activeGroupsCount = canSeeGroups

@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
+import { givingAllowedFor } from "@/lib/organization-modules";
 
 /**
  * CORE-GIVE-A — the Contributions & Giving module gate + terminology
@@ -9,7 +10,48 @@ import { FinanceError } from "@/lib/finance-errors";
 
 export const DEFAULT_TERMINOLOGY = "Contributions";
 
+/**
+ * Giving is a church module (src/lib/organization-modules.ts). The stored
+ * `contributionsEnabled` switch only counts for an organization whose stored
+ * type allows Giving; for any other type the module reads as off everywhere,
+ * whatever the stored switch says.
+ */
+async function givingAllowedForOrganization(organizationId: string): Promise<boolean> {
+  const org = await prisma.organization.findUnique({
+    where: { id: organizationId },
+    select: { primaryVertical: true },
+  });
+  return org ? givingAllowedFor(org.primaryVertical) : false;
+}
+
+/**
+ * Giving rows made before the church-only rule: fund or program gifts,
+ * gifts from a recurring schedule or the public page, recurring schedules,
+ * statements. Their history stays readable and correctable.
+ */
+export async function hasGivingHistory(organizationId: string): Promise<boolean> {
+  const [gift, schedule, statement] = await Promise.all([
+    prisma.contribution.findFirst({
+      where: {
+        organizationId,
+        OR: [
+          { fundId: { not: null } },
+          { contributionProgramId: { not: null } },
+          { recurringScheduleId: { not: null } },
+          { contributionNumber: { not: null } },
+          { source: "PUBLIC_PAGE" },
+        ],
+      },
+      select: { id: true },
+    }),
+    prisma.recurringContributionSchedule.findFirst({ where: { organizationId }, select: { id: true } }),
+    prisma.contributionStatement.findFirst({ where: { organizationId }, select: { id: true } }),
+  ]);
+  return Boolean(gift || schedule || statement);
+}
+
 export async function getGivingSettings(organizationId: string) {
+  const givingAllowed = await givingAllowedForOrganization(organizationId);
   const settings = await prisma.orgSettings.findUnique({
     where: { organizationId },
     select: {
@@ -25,11 +67,13 @@ export async function getGivingSettings(organizationId: string) {
     },
   });
   return {
-    contributionsEnabled: settings?.contributionsEnabled ?? false,
+    /** The organization's type allows the church Giving module at all. */
+    givingAllowed,
+    contributionsEnabled: givingAllowed && (settings?.contributionsEnabled ?? false),
     terminology: settings?.contributionTerminology?.trim() || DEFAULT_TERMINOLOGY,
-    householdGivingEnabled: settings?.householdGivingEnabled ?? false,
+    householdGivingEnabled: givingAllowed && (settings?.householdGivingEnabled ?? false),
     householdGivingPrivacyMode: settings?.householdGivingPrivacyMode ?? "INDIVIDUAL_PRIVATE",
-    publicGivingEnabled: settings?.publicGivingEnabled ?? false,
+    publicGivingEnabled: givingAllowed && (settings?.publicGivingEnabled ?? false),
     publicGivingMessage: settings?.publicGivingMessage ?? null,
     // CONNECT-F: giving only (one-time/public/recurring) — see §5/§13.
     processingCostCoverageMode: settings?.processingCostCoverageMode ?? "OFF",
@@ -38,12 +82,41 @@ export async function getGivingSettings(organizationId: string) {
   };
 }
 
-/** Hard gate for every giving route. Default OFF — an organization opts in
- * deliberately (§84). */
+export const GIVING_CHURCH_ONLY_MESSAGE =
+  "Giving is available to churches. Fundraising campaigns and event payments remain available to your organization.";
+
+/** Hard gate for every giving route that creates or configures giving.
+ * Default OFF — a church opts in deliberately (§84); other organization
+ * types never get it. */
 export async function ensureContributionsEnabled(organizationId: string) {
-  const { contributionsEnabled } = await getGivingSettings(organizationId);
+  const { contributionsEnabled, givingAllowed } = await getGivingSettings(organizationId);
+  if (!givingAllowed) {
+    throw new FinanceError(GIVING_CHURCH_ONLY_MESSAGE, 403);
+  }
   if (!contributionsEnabled) {
     throw new FinanceError("Contributions & Giving is not enabled for this organization.", 403);
+  }
+}
+
+/**
+ * Gate for READING and CORRECTING existing giving records (reports,
+ * statements of past gifts, refunds and adjustments of a recorded gift,
+ * corrections of an offline entry). A church needs the module on, exactly as
+ * before. Another organization type with giving records from before the
+ * church-only rule keeps access to that history — nothing is hidden,
+ * deleted or reclassified — but can create nothing new (that path is
+ * ensureContributionsEnabled).
+ */
+export async function ensureGivingRecordsAccessible(organizationId: string) {
+  const { contributionsEnabled, givingAllowed } = await getGivingSettings(organizationId);
+  if (givingAllowed) {
+    if (!contributionsEnabled) {
+      throw new FinanceError("Contributions & Giving is not enabled for this organization.", 403);
+    }
+    return;
+  }
+  if (!(await hasGivingHistory(organizationId))) {
+    throw new FinanceError(GIVING_CHURCH_ONLY_MESSAGE, 403);
   }
 }
 
@@ -61,6 +134,11 @@ export async function setGivingSettings(input: {
   actorUserId: string;
   actorEmail?: string | null;
 }) {
+  const turningOn =
+    input.contributionsEnabled === true || input.publicGivingEnabled === true || input.householdGivingEnabled === true;
+  if (turningOn && !(await givingAllowedForOrganization(input.organizationId))) {
+    throw new FinanceError(GIVING_CHURCH_ONLY_MESSAGE, 403);
+  }
   if (input.processingCostCoverageMode === "STRIPE_SURCHARGE") {
     throw new FinanceError("Surcharge mode is reserved for a future release and is not available yet.", 409);
   }

@@ -27,6 +27,8 @@ vi.mock("@/lib/prisma", () => ({
     fund: { findFirst: (...a: unknown[]) => findFirstFund(...a) },
     orgMember: { findFirst: (...a: unknown[]) => findFirstOrgMember(...a) },
     contributionAdjustment: { create: (...a: unknown[]) => createAdjustment(...a) },
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: { findUnique: async () => ({ primaryVertical: "CHURCH" }) },
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     organizationStripeAccount: { findUnique: (...a: unknown[]) => findUniqueStripeAccount(...a) },
     $transaction: (...a: unknown[]) => transaction(...a),

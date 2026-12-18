@@ -1,5 +1,5 @@
 import { requirePermission } from "@/lib/auth-guards";
-import { getGivingSettings } from "@/lib/giving/module";
+import { GIVING_CHURCH_ONLY_MESSAGE, getGivingSettings, hasGivingHistory } from "@/lib/giving/module";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { GivingReports } from "@/components/giving/GivingReports";
@@ -12,10 +12,13 @@ export default async function GivingReportsPage() {
   const { organizationId, can } = await requirePermission("contributions:summary:view");
 
   const settings = await getGivingSettings(organizationId);
-  if (!settings.contributionsEnabled) {
+  // A church needs the module on. Another organization type sees only the
+  // giving records it already has from before Giving became church-only.
+  const historyOnly = !settings.givingAllowed && (await hasGivingHistory(organizationId));
+  if (!settings.contributionsEnabled && !historyOnly) {
     return (
       <main className="space-y-6">
-        <PageHeader title="Giving Reports" description="Enable Contributions & Giving in Settings first." />
+        <PageHeader title="Giving Reports" description={settings.givingAllowed ? "Enable Contributions & Giving in Settings first." : GIVING_CHURCH_ONLY_MESSAGE} />
       </main>
     );
   }

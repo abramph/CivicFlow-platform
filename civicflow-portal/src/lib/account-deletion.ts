@@ -219,7 +219,6 @@ export async function deleteUserAccountDetailed(input: {
   const { cancelRecurringGiftsForAccountDeletion } = await import("@/lib/giving/recurring-account-deletion");
   const recurring = await cancelRecurringGiftsForAccountDeletion(input.userId);
   if (recurring.failed.length > 0) {
-    const names = recurring.failed.map((g) => `${g.fundName} (${g.organizationName})`).join(", ");
     console.error(
       JSON.stringify({
         event: "ACCOUNT_DELETION_BLOCKED_RECURRING_CANCEL_FAILED",
@@ -229,11 +228,25 @@ export async function deleteUserAccountDetailed(input: {
         at: new Date().toISOString(),
       })
     );
+    // The gift's state at Stripe could not be established reliably: the
+    // deletion is put on hold for review instead of finishing, and nothing
+    // is deleted, anonymized or marked cancelled.
+    const { classifyDeletionFailure, holdDeletionForReview, HOLD_EXPLANATION } = await import("@/lib/account-deletion-review");
+    const issues = recurring.failed.map((g) => ({
+      scheduleId: g.scheduleId,
+      organizationId: g.organizationId,
+      organizationName: g.organizationName,
+      fundName: g.fundName,
+      category: classifyDeletionFailure(g.reason),
+      reason: g.reason,
+    }));
+    await holdDeletionForReview(input.userId, issues);
+    const why = issues.map((i) => `${i.fundName} (${i.organizationName}): ${HOLD_EXPLANATION[i.category]}`).join("; ");
     throw new AccountDeletionError(
-      `We couldn't cancel your recurring gift${recurring.failed.length === 1 ? "" : "s"} to ${names}, so your account has NOT been deleted and that gift is still active. Please try again in a few minutes. If it keeps failing, contact ${SUPPORT_EMAIL} and we will cancel it for you.`,
+      `Your account deletion is on hold and nothing has been deleted. We could not confirm that your recurring gift${issues.length === 1 ? " has" : "s have"} stopped — ${why}. ${issues.length === 1 ? "That gift is" : "Those gifts are"} not marked as cancelled. Our support team has been asked to review this. You can try again later with the same link, and you can contact ${SUPPORT_EMAIL} for help.`,
       {
-        code: "RECURRING_CANCELLATION_FAILED",
-        status: 503,
+        code: "DELETION_PENDING_RESOLUTION",
+        status: 409,
         failedRecurringGifts: recurring.failed.map((g) => ({ organizationName: g.organizationName, fundName: g.fundName })),
       }
     );
@@ -293,5 +306,11 @@ export async function deleteUserAccountDetailed(input: {
       at: new Date().toISOString(),
     })
   );
+  try {
+    const { completeDeletionReview } = await import("@/lib/account-deletion-review");
+    await completeDeletionReview(input.userId);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "ACCOUNT_DELETION_REVIEW_CLOSE_FAILED", error: String(error) }));
+  }
   return { outcome: "DELETED", cancelledRecurringGifts };
 }

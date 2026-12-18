@@ -1,5 +1,5 @@
 import { requirePermission } from "@/lib/auth-guards";
-import { getGivingSettings } from "@/lib/giving/module";
+import { GIVING_CHURCH_ONLY_MESSAGE, getGivingSettings } from "@/lib/giving/module";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { GivingOperations } from "@/components/giving/GivingOperations";
@@ -18,7 +18,10 @@ export default async function GivingOperationsPage() {
   if (!settings.contributionsEnabled) {
     return (
       <main className="space-y-6">
-        <PageHeader title="Giving Operations" description="Enable Contributions & Giving in Settings first." />
+        <PageHeader
+          title="Giving Operations"
+          description={settings.givingAllowed ? "Enable Contributions & Giving in Settings first." : GIVING_CHURCH_ONLY_MESSAGE}
+        />
         {can("contributions:recurring:manage") ? <StaffRecurringGifts /> : null}
       </main>
     );

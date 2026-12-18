@@ -38,7 +38,9 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
       <main className="mx-auto max-w-2xl space-y-4 p-6">
         <h1 className="text-2xl font-bold text-slate-900">Giving</h1>
         <p className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-600">
-          {memberSession.organizationName} has not enabled online giving yet.
+          {settings.givingAllowed
+            ? `${memberSession.organizationName} has not enabled online giving yet.`
+            : `${memberSession.organizationName} does not offer online giving.`}
         </p>
         {stopGiftsLink}
       </main>

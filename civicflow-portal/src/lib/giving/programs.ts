@@ -2,7 +2,7 @@ import { Prisma, type ContributionProgramType, type GivingModuleStatus, type Obl
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { FinanceError } from "@/lib/finance-errors";
-import { ensureContributionsEnabled } from "./module";
+import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "./module";
 
 /**
  * CORE-GIVE-A — Contribution Programs: "what giving experience is offered?"
@@ -32,7 +32,7 @@ export function resolveObligationNature(type: ContributionProgramType, requested
 }
 
 export async function listPrograms(organizationId: string, options: { includeNonActive?: boolean } = {}) {
-  await ensureContributionsEnabled(organizationId);
+  await ensureGivingRecordsAccessible(organizationId);
   return prisma.contributionProgram.findMany({
     where: { organizationId, ...(options.includeNonActive ? {} : { status: "ACTIVE" }) },
     orderBy: [{ sortOrder: "asc" }, { name: "asc" }],

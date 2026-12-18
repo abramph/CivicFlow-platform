@@ -21,6 +21,8 @@ const connectedInvoicesList = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: { findUnique: async () => ({ primaryVertical: "CHURCH" }) },
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     fund: { findFirst: (...a: unknown[]) => findFirstFund(...a) },
     orgMember: { findFirst: (...a: unknown[]) => findFirstMember(...a) },

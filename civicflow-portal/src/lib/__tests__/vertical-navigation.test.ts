@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+
+const GIVING_ROUTES = ["/settings/giving", "/giving/dashboard", "/giving/reports", "/giving/operations"];
 import { getNavigationProfile, getLandingRoute, getOnboardingRoute } from "@/lib/vertical-navigation";
 
 describe("getNavigationProfile", () => {
@@ -142,11 +144,28 @@ describe("getNavigationProfile", () => {
   // a fixed obligation, so the dues-specific nav items would only ever
   // dead-end for a Church org (same reasoning as the HOA/Union additions
   // above, just in reverse: an omission instead of an addition).
-  it("Church shares Community's routes minus the three dues-specific items (/dues, /dues/reminders, /settings/dues)", () => {
+  it("Church shares Community's routes minus the three dues-specific items, plus the church-only Giving items", () => {
     const community = getNavigationProfile("COMMUNITY").map((n) => n.href).sort();
     const church = getNavigationProfile("CHURCH").map((n) => n.href).sort();
     const duesOnlyRoutes = ["/dues", "/dues/reminders", "/settings/dues"];
-    expect(church).toEqual(community.filter((href) => !duesOnlyRoutes.includes(href)).sort());
+    expect(church).toEqual(
+      [...community.filter((href) => !duesOnlyRoutes.includes(href)), ...GIVING_ROUTES].sort()
+    );
+  });
+
+  // Giving is a church module (owner decision 2026-12-18). Fundraising
+  // (/campaigns), event payments and payment links stay for everyone.
+  it("shows the Giving items to churches only, and keeps fundraising for every type", () => {
+    for (const vertical of ["COMMUNITY", "UNION", "HOA", "PTA"] as const) {
+      const hrefs = getNavigationProfile(vertical).map((n) => n.href);
+      for (const route of GIVING_ROUTES) expect(hrefs, `${vertical} ${route}`).not.toContain(route);
+    }
+    for (const vertical of ["COMMUNITY", "UNION", "HOA", "CHURCH"] as const) {
+      const hrefs = getNavigationProfile(vertical).map((n) => n.href);
+      expect(hrefs, vertical).toContain("/campaigns");
+      expect(hrefs, vertical).toContain("/payment-links");
+      expect(hrefs, vertical).toContain("/events");
+    }
   });
 
   it("never points a Church org at a dues-specific nav item", () => {

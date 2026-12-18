@@ -26,8 +26,14 @@ const txClient = {
 };
 const transaction = vi.fn((fn: (tx: typeof txClient) => unknown) => fn(txClient));
 
+const upsertDeletionReview = vi.fn(async (args: { create: { userId: string } }) => ({ id: "rev-1", attempts: 1, userId: args.create.userId }));
+const updateManyDeletionReview = vi.fn(async () => ({ count: 0 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    accountDeletionReview: {
+      upsert: (...args: unknown[]) => upsertDeletionReview(...(args as [{ create: { userId: string } }])),
+      updateMany: (...args: unknown[]) => updateManyDeletionReview(...(args as [])),
+    },
     user: { findUnique: (...args: unknown[]) => findUniqueUser(...args) },
     organizationMembership: {
       findMany: (...args: unknown[]) => findManyOrganizationMembership(...args),
@@ -154,7 +160,7 @@ describe("deleteUserAccount", () => {
     ]);
   });
 
-  it("does NOT delete the account, and does not claim to, when a recurring gift could not be cancelled", async () => {
+  it("does NOT delete the account, and does not claim to, when a recurring gift could not be cancelled: it is held for review", async () => {
     findUniqueUser.mockResolvedValueOnce(activeUser());
     cancelRecurringGiftsForAccountDeletion.mockResolvedValueOnce({
       cancelled: [{ ...gift({ scheduleId: "sch-ok", fundName: "Building Fund" }), providerState: "cancelled" }],
@@ -164,10 +170,16 @@ describe("deleteUserAccount", () => {
     const error = await deleteUserAccountDetailed({ userId: "user-1" }).catch((e) => e);
 
     expect(error).toBeInstanceOf(AccountDeletionError);
-    expect(error.code).toBe("RECURRING_CANCELLATION_FAILED");
-    expect(error.status).toBe(503);
-    expect(error.message).toMatch(/NOT been deleted/);
-    expect(error.message).toMatch(/General Fund \(Org A\)/);
+    expect(error.code).toBe("DELETION_PENDING_RESOLUTION");
+    expect(error.status).toBe(409);
+    expect(error.message).toMatch(/nothing has been deleted/);
+    expect(error.message).toMatch(/not marked as cancelled/);
+    expect(error.message).toMatch(/General Fund \(Org A\): the payment provider could not be reached/);
+    // Held for review, with the reason classified; one record per person.
+    expect(upsertDeletionReview).toHaveBeenCalledTimes(1);
+    const held = upsertDeletionReview.mock.calls[0][0] as unknown as { where: { userId: string }; create: { issues: { scheduleId: string; category: string }[] } };
+    expect(held.where).toEqual({ userId: "user-1" });
+    expect(held.create.issues).toEqual([expect.objectContaining({ scheduleId: "sch-bad", category: "TEMPORARY_FAILURE" })]);
     expect(error.failedRecurringGifts).toEqual([{ organizationName: "Org A", fundName: "General Fund" }]);
     // The account is untouched: no anonymization, no membership removal.
     expect(transaction).not.toHaveBeenCalled();
@@ -181,9 +193,14 @@ describe("deleteUserAccount", () => {
       .mockResolvedValueOnce({ cancelled: [], failed: [{ ...gift(), reason: "cancel_failed:rate_limit" }] })
       .mockResolvedValueOnce({ cancelled: [{ ...gift(), providerState: "cancelled" }], failed: [] });
 
-    await expect(deleteUserAccount({ userId: "user-1" })).rejects.toMatchObject({ code: "RECURRING_CANCELLATION_FAILED" });
+    await expect(deleteUserAccount({ userId: "user-1" })).rejects.toMatchObject({ code: "DELETION_PENDING_RESOLUTION" });
     await expect(deleteUserAccount({ userId: "user-1" })).resolves.toBe("DELETED");
     expect(transaction).toHaveBeenCalledTimes(1);
+    // The successful retry closes the person's review.
+    expect(updateManyDeletionReview).toHaveBeenCalledWith({
+      where: { userId: "user-1", status: { not: "COMPLETED" } },
+      data: { status: "COMPLETED", resolvedAt: expect.any(Date) },
+    });
   });
 
   it("checks sole ownership BEFORE touching any recurring gift: a blocked owner's gifts are left alone", async () => {

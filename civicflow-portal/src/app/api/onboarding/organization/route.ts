@@ -4,6 +4,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { defaultPaymentMethods } from "@/lib/payment-methods";
 import { prisma } from "@/lib/prisma";
+import { duesCreatedAtOnboarding } from "@/lib/organization-modules";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
 
 const optionalTextField = (maxLength: number) =>
@@ -102,8 +103,13 @@ export async function POST(request: Request) {
     });
 
     let defaultDuesCategoryId: string | null = null;
+    // A church receives voluntary contributions, not dues: onboarding sets up
+    // no dues category for it, whatever the form sends, so no member is ever
+    // given a balance by default (src/lib/organization-modules.ts). A church
+    // can still add a dues category deliberately later.
+    const createDues = duesCreatedAtOnboarding(input.primaryVertical);
 
-    if (normalizeOptionalText(input.defaultDuesCategoryName)) {
+    if (createDues && normalizeOptionalText(input.defaultDuesCategoryName)) {
       const duesCategory = await prisma.category.create({
         data: {
           organizationId: organization.id,
@@ -134,17 +140,19 @@ export async function POST(request: Request) {
     }
 
     if (input.seniorAgeThreshold !== null && input.seniorAgeThreshold !== undefined) {
-      const seniorDues = await prisma.category.create({
-        data: {
-          organizationId: organization.id,
-          name: "Senior Free Dues",
-          type: "DUES",
-          isActive: true,
-          amountDefault: 0,
-          frequency: normalizeOptionalText(input.defaultDuesFrequency) ?? "monthly",
-          notes: "Created during organization onboarding.",
-        },
-      });
+      const seniorDues = createDues
+        ? await prisma.category.create({
+            data: {
+              organizationId: organization.id,
+              name: "Senior Free Dues",
+              type: "DUES",
+              isActive: true,
+              amountDefault: 0,
+              frequency: normalizeOptionalText(input.defaultDuesFrequency) ?? "monthly",
+              notes: "Created during organization onboarding.",
+            },
+          })
+        : null;
 
       await prisma.category.create({
         data: {
@@ -155,7 +163,7 @@ export async function POST(request: Request) {
           minAge: input.seniorAgeThreshold,
           autoAssignByAge: true,
           priority: 100,
-          standardDuesCategoryId: seniorDues.id,
+          standardDuesCategoryId: seniorDues?.id ?? null,
           notes: "Created during organization onboarding.",
         },
       });

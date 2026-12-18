@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
-import { ensureContributionsEnabled } from "./module";
+import { ensureGivingRecordsAccessible } from "./module";
 import { monthlyRunRate } from "./finance-dashboard";
 
 /**
@@ -54,7 +54,7 @@ export async function runGivingReport(
   range: Range,
   options: { fundId?: string | null } = {}
 ): Promise<ReportResult> {
-  await ensureContributionsEnabled(organizationId);
+  await ensureGivingRecordsAccessible(organizationId);
   const baseWhere = {
     organizationId,
     voidedAt: null,
