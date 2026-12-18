@@ -184,8 +184,39 @@ export async function cancelRecurringGiftsForAccountDeletion(userId: string): Pr
   const schedules = await loadOpenSchedules(userId);
   const result: RecurringGiftCancellationResult = { cancelled: [], failed: [] };
 
-  for (const schedule of schedules) {
-    const provider = await cancelSubscriptionAtProvider(schedule);
+  const { findUnlinkedSubscription, stopUnpaidRenewalsOf } = await import("./recurring-cancellation");
+  for (const row of schedules) {
+    let schedule = row;
+    // Recorded first, as fault 4 records a donor's request: if Stripe can't
+    // confirm now, the gift is listed as waiting and Stripe's later notice
+    // finishes the request.
+    await audit(schedule, "giving.recurring_cancel_requested", { by: "donor", reason: ACCOUNT_DELETION_CANCEL_REASON });
+
+    // Still "being set up": the notice about it may have been lost while it
+    // already charges at Stripe. Look there before closing it.
+    let provider: ProviderCancellation;
+    if (!schedule.providerSubscriptionId) {
+      const setup = await findUnlinkedSubscription(schedule).catch(() => ({ failure: "stripe_unavailable" as const }));
+      if ("link" in setup && setup.link) {
+        schedule = { ...schedule, ...setup.link } as ScheduleRow;
+        provider = await cancelSubscriptionAtProvider(schedule);
+      } else if (setup.failure) {
+        provider = { ok: false, reason: `setup_not_checked:${setup.failure}` };
+      } else {
+        provider = { ok: true, providerState: "no_subscription" };
+      }
+    } else {
+      provider = await cancelSubscriptionAtProvider(schedule);
+    }
+    // A renewal that failed and is being retried would still be charged.
+    if (provider.ok && schedule.providerSubscriptionId && provider.providerState !== "not_found") {
+      const subscription = schedule.providerSubscriptionId;
+      try {
+        await stopUnpaidRenewalsOf({ stripeConnectedAccountId: schedule.stripeConnectedAccountId, providerSubscriptionId: subscription });
+      } catch {
+        provider = { ok: false, reason: "renewal_invoices_not_stopped" };
+      }
+    }
     if (!provider.ok) {
       result.failed.push({ ...summarize(schedule), reason: provider.reason });
       logGivingEvent("GIVING_RECURRING_CANCEL_FAILED", { organizationId: schedule.organizationId, scheduleId: schedule.id });

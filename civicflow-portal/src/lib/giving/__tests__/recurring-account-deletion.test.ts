@@ -36,6 +36,13 @@ vi.mock("@/lib/giving/recurring-self-service", () => ({
   getStripeForSchedule: (...a: unknown[]) => getStripeForSchedule(...a),
 }));
 
+const findUnlinkedSubscription = vi.fn();
+const stopUnpaidRenewalsOf = vi.fn();
+vi.mock("@/lib/giving/recurring-cancellation", () => ({
+  findUnlinkedSubscription: (...a: unknown[]) => findUnlinkedSubscription(...a),
+  stopUnpaidRenewalsOf: (...a: unknown[]) => stopUnpaidRenewalsOf(...a),
+}));
+
 import {
   cancelRecurringGiftsForAccountDeletion,
   cancelSubscriptionAtProvider,
@@ -67,6 +74,8 @@ function stripeError(code: string, statusCode = 400) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  findUnlinkedSubscription.mockResolvedValue({ failure: null });
+  stopUnpaidRenewalsOf.mockResolvedValue(undefined);
   getStripeForSchedule.mockImplementation(async (s: { stripeConnectedAccountId: string | null }) => ({
     stripe: { subscriptions: { cancel, retrieve } },
     stripeAccountOptions: s.stripeConnectedAccountId ? { stripeAccount: s.stripeConnectedAccountId } : undefined,
@@ -204,6 +213,40 @@ describe("already cancelled / duplicate requests", () => {
     expect(result.failed).toEqual([expect.objectContaining({ reason: "account_not_this_organizations" })]);
     expect(cancel).not.toHaveBeenCalled();
     expect(retrieve).not.toHaveBeenCalled();
+    expect(updateSchedule).not.toHaveBeenCalled();
+  });
+
+  it("records the request first, as a donor's request, so a gift Stripe can't confirm yet stays waiting", async () => {
+    findManySchedules.mockResolvedValueOnce([schedule()]);
+    cancel.mockRejectedValueOnce(stripeError("api_error", 500));
+    retrieve.mockRejectedValueOnce(stripeError("api_error", 500));
+    await cancelRecurringGiftsForAccountDeletion("user-1");
+    expect(createAuditEvent.mock.calls[0][0]).toMatchObject({ action: "giving.recurring_cancel_requested", metadata: expect.objectContaining({ by: "donor" }) });
+  });
+
+  it("a gift still being set up is looked for at Stripe first; one found running there is cancelled, not just closed", async () => {
+    findManySchedules.mockResolvedValueOnce([schedule({ status: "PENDING_SETUP", providerSubscriptionId: null })]);
+    findUnlinkedSubscription.mockResolvedValueOnce({ link: { providerSubscriptionId: "sub_found", stripeConnectedAccountId: "acct_orgA" } });
+    const result = await cancelRecurringGiftsForAccountDeletion("user-1");
+    expect(cancel).toHaveBeenCalledWith("sub_found", expect.anything());
+    expect(result.cancelled).toEqual([expect.objectContaining({ providerState: "cancelled" })]);
+  });
+
+  it("a gift still being set up that can't be checked at Stripe is not closed", async () => {
+    findManySchedules.mockResolvedValueOnce([schedule({ status: "PENDING_SETUP", providerSubscriptionId: null })]);
+    findUnlinkedSubscription.mockResolvedValueOnce({ failure: "account_disconnected" });
+    const result = await cancelRecurringGiftsForAccountDeletion("user-1");
+    expect(result.cancelled).toEqual([]);
+    expect(result.failed).toEqual([expect.objectContaining({ reason: "setup_not_checked:account_disconnected" })]);
+    expect(updateSchedule).not.toHaveBeenCalled();
+  });
+
+  it("renewal invoices still being retried are stopped; if that fails the gift is not called cancelled", async () => {
+    findManySchedules.mockResolvedValueOnce([schedule()]);
+    stopUnpaidRenewalsOf.mockRejectedValueOnce(new Error("invoice could not be voided"));
+    const result = await cancelRecurringGiftsForAccountDeletion("user-1");
+    expect(stopUnpaidRenewalsOf).toHaveBeenCalledWith(expect.objectContaining({ providerSubscriptionId: expect.any(String) }));
+    expect(result.failed).toEqual([expect.objectContaining({ reason: "renewal_invoices_not_stopped" })]);
     expect(updateSchedule).not.toHaveBeenCalled();
   });
 

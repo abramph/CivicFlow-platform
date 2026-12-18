@@ -49,6 +49,13 @@ async function stopUnpaidRenewals(stripe: Stripe, options: { stripeAccount: stri
   }
 }
 
+/** For account deletion: stops renewal invoices still being retried for a
+ *  subscription that is now cancelled. Throws if one can't be stopped. */
+export async function stopUnpaidRenewalsOf(schedule: { stripeConnectedAccountId: string | null; providerSubscriptionId: string }) {
+  const { stripe, stripeAccountOptions } = await getStripeForSchedule(schedule);
+  await stopUnpaidRenewals(stripe, stripeAccountOptions, schedule.providerSubscriptionId);
+}
+
 export async function cancelAtStripe(schedule: {
   stripeConnectedAccountId: string | null;
   providerSubscriptionId: string | null;
@@ -86,7 +93,7 @@ function failureOf(error: unknown): CancelFailure {
  * Stripe, when the notice about it got lost. Finds it by the gift's own id,
  * links it, and closes payment pages that are still open.
  */
-async function findUnlinkedSubscription(schedule: { id: string; organizationId: string; contributorUserId: string; status: string }) {
+export async function findUnlinkedSubscription(schedule: { id: string; organizationId: string; contributorUserId: string; status: string }) {
   const own = { organizationId: schedule.organizationId, userId: schedule.contributorUserId };
   const [connected, platform] = await Promise.all([
     prisma.organizationMemberStripeCustomer.findMany({ where: own, select: { stripeCustomerId: true, stripeConnectedAccountId: true } }),
