@@ -74,7 +74,10 @@ describe.skipIf(!enabled)("scheduler against a real database", () => {
   it("creates one configuration row per job, every one switched off", async () => {
     await scheduler.ensureJobRows();
     const rows = await prisma.scheduledJob.findMany();
-    expect(rows).toHaveLength(12);
+    // 12 before; this branch adds the Stripe event recovery, Stripe comparison
+    // and billing e-mail jobs, which must also start switched off.
+    expect(rows).toHaveLength(15);
+    expect(rows.map((row) => row.key)).toEqual(expect.arrayContaining(["stripe-events", "stripe-drift", "billing-notices"]));
     expect(rows.every((row) => row.enabled === false && row.paused === false)).toBe(true);
     expect(await scheduler.listDueJobKeys(new Date())).toEqual([]);
   });
