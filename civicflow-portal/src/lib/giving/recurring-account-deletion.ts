@@ -112,11 +112,25 @@ function errorCode(error: unknown): string {
  * resolve to success, and anything else resolves to failure.
  */
 export async function cancelSubscriptionAtProvider(schedule: {
+  organizationId: string;
   stripeConnectedAccountId: string | null;
   providerSubscriptionId: string | null;
 }): Promise<ProviderCancellation> {
   if (!schedule.providerSubscriptionId) return { ok: true, providerState: "no_subscription" };
   const subscriptionId = schedule.providerSubscriptionId;
+
+  // Stripe answers "no such subscription" for any subscription read on the
+  // wrong account, which would be taken as "already gone" below while the
+  // gift still charges on its real account. So the account must be this
+  // organization's own before anything is asked; otherwise nothing is
+  // cancelled and the caller refuses to finish (integration review).
+  if (schedule.stripeConnectedAccountId) {
+    const own = await prisma.organizationStripeAccount.findFirst({
+      where: { organizationId: schedule.organizationId, stripeAccountId: schedule.stripeConnectedAccountId },
+      select: { id: true },
+    });
+    if (!own) return { ok: false, reason: "account_not_this_organizations" };
+  }
 
   let client: Awaited<ReturnType<typeof getStripeForSchedule>>;
   try {

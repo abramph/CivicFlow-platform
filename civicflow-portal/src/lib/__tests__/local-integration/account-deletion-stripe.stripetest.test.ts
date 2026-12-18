@@ -165,6 +165,13 @@ vi.mock("@/lib/mail", async (importOriginal) => {
     },
   };
 });
+// Integration: since fault 4, stopping one's own gift needs only the signed-in
+// person (not a plan or a membership), so that route reads the session itself.
+// The harness's member session stands in for the sign-in there too.
+vi.mock("next-auth", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getServerSession: async () => (h.memberSession ? { userId: h.memberSession.userId } : null),
+}));
 vi.mock("@/lib/member-web-session", () => ({
   MEMBER_ORG_COOKIE: "cf_member_org",
   getMemberWebSession: async () => h.memberSession,

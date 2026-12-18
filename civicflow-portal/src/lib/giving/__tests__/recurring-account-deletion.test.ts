@@ -10,8 +10,14 @@ const updateSchedule = vi.fn().mockResolvedValue({});
 const saasSubscription = vi.hoisted(() => ({ update: vi.fn(), updateMany: vi.fn(), delete: vi.fn(), deleteMany: vi.fn(), upsert: vi.fn() }));
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
+// Each organization's own connected Stripe account.
+const ownAccounts: Record<string, string> = { "org-a": "acct_orgA", "org-b": "acct_orgB" };
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    organizationStripeAccount: {
+      findFirst: async ({ where }: { where: { organizationId: string; stripeAccountId: string } }) =>
+        ownAccounts[where.organizationId] === where.stripeAccountId ? { id: `osa-${where.organizationId}` } : null,
+    },
     recurringContributionSchedule: {
       findMany: (...a: unknown[]) => findManySchedules(...a),
       update: (...a: unknown[]) => updateSchedule(...a),
@@ -137,7 +143,7 @@ describe("successful cancellation", () => {
   it("handles multiple recurring gifts across organizations", async () => {
     findManySchedules.mockResolvedValueOnce([
       schedule({ id: "sch-1", providerSubscriptionId: "sub_1" }),
-      schedule({ id: "sch-2", providerSubscriptionId: "sub_2", organizationId: "org-b", organization: { name: "Org B" } }),
+      schedule({ id: "sch-2", providerSubscriptionId: "sub_2", organizationId: "org-b", stripeConnectedAccountId: "acct_orgB", organization: { name: "Org B" } }),
       schedule({ id: "sch-3", providerSubscriptionId: "sub_3", status: "PAUSED" }),
     ]);
     const result = await cancelRecurringGiftsForAccountDeletion("user-1");
@@ -185,6 +191,20 @@ describe("already cancelled / duplicate requests", () => {
     expect(createAuditEvent).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: expect.objectContaining({ providerState: "not_found" }) })
     );
+  });
+
+  it("a gift whose stored Stripe account isn't its organization's own is never called cancelled, and Stripe isn't asked", async () => {
+    // Read on the wrong account, Stripe would say "no such subscription" for a
+    // gift that is still charging on its real account.
+    findManySchedules.mockResolvedValueOnce([schedule({ organizationId: "org-a", stripeConnectedAccountId: "acct_orgB" })]);
+
+    const result = await cancelRecurringGiftsForAccountDeletion("user-1");
+
+    expect(result.cancelled).toEqual([]);
+    expect(result.failed).toEqual([expect.objectContaining({ reason: "account_not_this_organizations" })]);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(updateSchedule).not.toHaveBeenCalled();
   });
 
   it("a second run finds nothing open and does nothing (schedules already cancelled are not selected)", async () => {
