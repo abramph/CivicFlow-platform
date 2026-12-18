@@ -1,5 +1,10 @@
 # Unestra for PTA — Volunteer Hour Requirements & Buyout: Family Guide
 
+> **Status, 2026-12-18:** volunteer buyouts are **not yet approved for
+> activation** and are currently off. They need a separate approval before
+> any organization can use them, and they must not be advertised as
+> available until then. See `docs/financial-feature-matrix.md`.
+
 This describes what a parent/guardian sees if their PTA has turned on Volunteer Hour Requirements. It's fully responsive — usable from a phone, tablet, or desktop browser, since the native mobile app doesn't have this yet (see the note at the end).
 
 ## Where to find it

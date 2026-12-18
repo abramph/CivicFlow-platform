@@ -47,6 +47,24 @@ pricing per explicit product decision — no separate HOA price point):
 | Church | $79 | $790 | Unlimited |
 | Union | $129 | $1,290 | Unlimited |
 
+**What each vertical's plan includes for money features** (product decision
+2026-12-18; full table in `docs/financial-feature-matrix.md`): Church —
+Giving (tithes, offerings, recurring contributions, contribution receipts,
+annual giving statements subject to professional tax review), fundraising,
+events, financial reporting; membership dues off by default. Union —
+membership dues, applicable assessments, fundraising, event payments,
+financial reporting. PTA — membership dues, fundraising, event payments,
+financial reporting (volunteer buyouts not yet approved). Community/Nonprofit
+(incl. HOA) — membership dues (HOA: assessments), fundraising, event payments,
+financial reporting. The "Nonprofit" label in the Community price row does
+not bring the Giving module with it.
+
+**No free plan.** Unestra sells a trial and then paid plans only. The legacy
+`free` row in the audit table above and the `plan = "free"` database value
+are historical / "no paid plan in effect" markers, not a product. A failed
+renewal has 7 days of grace, then subscription access is suspended; records
+are kept (`docs/entitlements.md`).
+
 **Internal plan keys** (`src/lib/plans.ts`): `pta_monthly`, `pta_annual`,
 `community_monthly`, `community_annual`, `church_monthly`, `church_annual`,
 `union_monthly`, `union_annual`. The legacy `free`/`essential`/`elite` keys are kept as a

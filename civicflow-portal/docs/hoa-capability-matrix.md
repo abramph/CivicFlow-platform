@@ -4,6 +4,11 @@ One row per capability identified in `docs/hoa-capability-audit.md`,
 classified into exactly one column. See that document and
 `docs/hoa-domain-model.md` for the reasoning behind each classification.
 
+**Money features (2026-12-18):** HOAs get assessments (the dues engine),
+fundraising, event payments and financial reporting. HOAs do **not** get the
+Giving module, which is for churches only — see
+`docs/financial-feature-matrix.md`.
+
 | Capability | Reuse unchanged | Rename only | Small enhancement | New model | Future | Out of scope |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | Resident/owner directory | | ✅ (Members → Residents) | | | | |

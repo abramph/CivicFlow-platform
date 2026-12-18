@@ -1,5 +1,10 @@
 # Unestra for PTA — Volunteer Hour Requirements, Buyouts & Reporting: Administrator Guide
 
+> **Status, 2026-12-18:** volunteer buyouts are **not yet approved for
+> activation** and are currently off. They need a separate approval before
+> any organization can use them, and they must not be advertised as
+> available until then. See `docs/financial-feature-matrix.md`.
+
 This is the officer/admin-facing guide to the Volunteer Hour Requirements, Buyouts & Reporting feature (VH-A through VH-L, see `docs/pta-volunteer-hours.md` for the full engineering history). It is an **optional, opt-in feature**, off for every organization until an ORG_OWNER/ORG_ADMIN with `pta:volunteer-requirements:manage` explicitly turns it on. Nothing about how PTA volunteer sign-ups, attendance, or hour approval already works (`docs/pta-volunteer-management.md`) changes when this feature is off.
 
 ## 1. Turning it on
