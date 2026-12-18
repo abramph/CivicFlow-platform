@@ -31,7 +31,8 @@ describe.skipIf(!RUN)("payment entry safety (fault 12)", () => {
 
   async function makeOrg(label: string): Promise<Org> {
     const org = await prisma.organization.create({
-      data: { slug: `pay-safety-${label}-${stamp}`, name: `Payment Safety ${label}`, primaryVertical: "COMMUNITY", billingExempt: true },
+      // Churches: these organizations record offline gifts, a church module.
+      data: { slug: `pay-safety-${label}-${stamp}`, name: `Payment Safety ${label}`, primaryVertical: "CHURCH", billingExempt: true },
     });
     ids.orgs.push(org.id);
     await prisma.orgSettings.create({ data: { organizationId: org.id, contributionsEnabled: true } });

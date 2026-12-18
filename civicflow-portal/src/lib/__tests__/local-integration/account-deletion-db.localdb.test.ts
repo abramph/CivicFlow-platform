@@ -203,9 +203,13 @@ suite("account deletion with recurring gifts — local database, simulated Strip
 
     const first = await post(confirmPOST, { token });
     const body = await first.json();
-    expect(first.status).toBe(503);
+    // Held for review (owner decision 2026-12-18), with the reason.
+    expect(first.status).toBe(409);
     expect(body.ok).toBe(false);
     expect(body.failedRecurringGifts).toHaveLength(1);
+    const review = await prisma.accountDeletionReview.findUnique({ where: { userId: user.id } });
+    expect(review?.status).toBe("PENDING_RESOLUTION");
+    expect((review?.issues as { category: string }[]).map((i) => i.category)).toEqual(["TEMPORARY_FAILURE"]);
     expect(JSON.stringify(body)).not.toMatch(/ETIMEDOUT|sub_fake|acct_fake/);
 
     expect((await userRow(user.id)).deletedAt).toBeNull(); // account NOT deleted
@@ -218,6 +222,8 @@ suite("account deletion with recurring gifts — local database, simulated Strip
     expect(second.status).toBe(200);
     expect((await reload(bad.schedule.id)).status).toBe("CANCELLED");
     expect((await userRow(user.id)).deletedAt).toBeInstanceOf(Date);
+    // The successful retry closes the review.
+    expect((await prisma.accountDeletionReview.findUnique({ where: { userId: user.id } }))?.status).toBe("COMPLETED");
     // the gift cancelled on the first attempt was not sent to Stripe again
     expect(stripeState.cancelCalls.filter((c) => c.startsWith(ok.subId))).toHaveLength(1);
   });
