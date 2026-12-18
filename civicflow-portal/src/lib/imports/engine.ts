@@ -351,8 +351,14 @@ async function executeCommunityMemberRow(
 ): Promise<ExecutedRow> {
   const normalized = row.normalizedData as unknown as NormalizedMemberRow;
   if (row.decision === "UPDATE_EXISTING" && row.matchedRecordId) {
-    const updated = await prisma.orgMember.update({ where: { id: row.matchedRecordId }, data: memberUpdateData(normalized) });
-    return { importedRecordId: updated.id, note: null };
+    // Only ever a member of the importing organization: a matched id from
+    // anywhere else (or one deleted since analysis) fails the row instead.
+    const updated = await prisma.orgMember.updateMany({
+      where: { id: row.matchedRecordId, organizationId },
+      data: memberUpdateData(normalized),
+    });
+    if (updated.count !== 1) throw new Error("The matched member no longer exists in this organization.");
+    return { importedRecordId: row.matchedRecordId, note: null };
   }
   const created = await prisma.orgMember.create({ data: memberCreateData(normalized, organizationId) });
   return { importedRecordId: created.id, note: null };

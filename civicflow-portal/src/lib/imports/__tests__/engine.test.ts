@@ -45,7 +45,7 @@ vi.mock("@/lib/prisma", () => ({
     orgMember: {
       findFirst: (...args: unknown[]) => findFirstOrgMember(...args),
       create: (...args: unknown[]) => createOrgMember(...args),
-      update: (...args: unknown[]) => updateOrgMember(...args),
+      updateMany: (...args: unknown[]) => updateOrgMember(...args),
     },
     ptaStudent: {
       findFirst: (...args: unknown[]) => findFirstPtaStudent(...args),
@@ -323,14 +323,15 @@ describe("executeBatch", () => {
         normalizedData: { firstName: "Jane", lastName: "Doe", email: "jane@example.com" },
       },
     ]);
-    updateOrgMember.mockResolvedValueOnce({ id: "member-existing" });
+    updateOrgMember.mockResolvedValueOnce({ count: 1 });
     countImportRow.mockResolvedValueOnce(0);
 
     const { executeBatch } = await import("../engine");
     await executeBatch("batch-1", "org-a");
 
     expect(checkImportCapacity).not.toHaveBeenCalled();
-    expect(updateOrgMember).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "member-existing" } }));
+    // Scoped to the importing organization.
+    expect(updateOrgMember).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "member-existing", organizationId: "org-a" } }));
   });
 
   it("SECURITY/DATA-INTEGRITY REGRESSION: never overwrites an existing field with a blank incoming value", async () => {
@@ -358,7 +359,7 @@ describe("executeBatch", () => {
         },
       },
     ]);
-    updateOrgMember.mockResolvedValueOnce({ id: "member-existing" });
+    updateOrgMember.mockResolvedValueOnce({ count: 1 });
     countImportRow.mockResolvedValueOnce(0);
 
     const { executeBatch } = await import("../engine");
