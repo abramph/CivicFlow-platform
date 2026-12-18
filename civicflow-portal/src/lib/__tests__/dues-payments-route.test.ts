@@ -24,6 +24,8 @@ vi.mock("@/lib/prisma", () => ({
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },
     paymentMethodConfig: { findFirst: (...args: unknown[]) => findFirstPaymentMethodConfig(...args) },
     duesPayment: { findMany: (...args: unknown[]) => findManyDuesPayment(...args) },
+    // Fault 12: the entry is made in a transaction that first looks for the same entry.
+    $transaction: (fn: (tx: unknown) => unknown) => fn({ $executeRaw: async () => 0, duesPayment: { findFirst: async () => null } }),
   },
 }));
 
@@ -155,7 +157,8 @@ describe("POST /api/dues/payments", () => {
         duesAccountId: "account-1",
         amount: 60,
         method: "CASH",
-      })
+      }),
+      expect.anything()
     );
   });
 });

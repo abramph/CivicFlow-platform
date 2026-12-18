@@ -4,6 +4,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { buildPaymentImportItemData, parsePaymentCsv } from "@/lib/payment-reconciliation";
 import { prisma } from "@/lib/prisma";
+import { entryLock } from "@/lib/payments/duplicate-entry";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { parseJsonBody, z } from "@/lib/validation";
 
@@ -61,7 +62,7 @@ export async function POST(request: Request) {
       },
     });
 
-    const itemData = [];
+    const itemData: Array<Awaited<ReturnType<typeof buildPaymentImportItemData>> & { organizationId: string; batchId: string }> = [];
     for (const row of parsedRows) {
       const data = await buildPaymentImportItemData(organizationId, input.sourceType as PaymentImportSourceType, row);
       if (!Number.isFinite(data.amount) || data.amount <= 0) continue;
@@ -73,19 +74,58 @@ export async function POST(request: Request) {
       });
     }
 
-    for (const data of itemData) {
-      await prisma.paymentImportItem.upsert({
-        where: {
-          organizationId_sourceType_externalTransactionId: {
+    // Fault 12: importing the same file again must not add its payments a
+    // second time. A row with a transaction id is found by that id (the
+    // unique key). A row without one is compared by its content: if the
+    // organization already has as many identical rows as this file holds,
+    // they are the same payments. Identical rows within one file stay
+    // separate payments. Imports of one organization and source run one at a
+    // time, so two uploads of the same file can't both pass this check.
+    let alreadyImported = 0;
+    await prisma.$transaction(
+      async (tx) => {
+        await entryLock(tx, `payment-import:${organizationId}:${input.sourceType}`);
+        const inFile = new Map<string, number>();
+        for (const data of itemData) {
+          if (data.externalTransactionId) {
+            const key = { organizationId, sourceType: data.sourceType, externalTransactionId: data.externalTransactionId };
+            const existing = await tx.paymentImportItem.findUnique({ where: { organizationId_sourceType_externalTransactionId: key }, select: { id: true } });
+            if (existing) {
+              alreadyImported += 1;
+              continue;
+            }
+            await tx.paymentImportItem.upsert({ where: { organizationId_sourceType_externalTransactionId: key }, update: {}, create: data });
+            continue;
+          }
+          const same = {
             organizationId,
             sourceType: data.sourceType,
-            externalTransactionId: data.externalTransactionId ?? `NO_ID_${batch.id}_${itemData.indexOf(data)}`,
-          },
-        },
-        update: {},
-        create: data,
-      });
-    }
+            externalTransactionId: null,
+            transactionDate: data.transactionDate,
+            amount: data.amount,
+            payerName: data.payerName,
+            payerEmail: data.payerEmail,
+            payerPhone: data.payerPhone,
+            memo: data.memo,
+          };
+          const fingerprint = JSON.stringify([data.transactionDate.toISOString(), data.amount, data.payerName, data.payerEmail, data.payerPhone, data.memo]);
+          const occurrence = (inFile.get(fingerprint) ?? 0) + 1;
+          inFile.set(fingerprint, occurrence);
+          const earlier = await tx.paymentImportItem.count({ where: { ...same, batchId: { not: batch.id } } });
+          if (earlier >= occurrence) {
+            alreadyImported += 1;
+            continue;
+          }
+          // As before: a key no other row has, and the row is stored without an id.
+          await tx.paymentImportItem.upsert({
+            where: { organizationId_sourceType_externalTransactionId: { organizationId, sourceType: data.sourceType, externalTransactionId: `NO_ID_${batch.id}_${itemData.indexOf(data)}` } },
+            update: {},
+            create: data,
+          });
+        }
+      },
+      { timeout: 120_000, maxWait: 30_000 }
+    );
 
     const updated = await prisma.paymentImportBatch.update({
       where: { id: batch.id },
@@ -100,9 +140,9 @@ export async function POST(request: Request) {
       action: "payment_import.create",
       entityType: "payment_import_batch",
       entityId: batch.id,
-      metadata: { sourceType: batch.sourceType, itemCount: itemData.length, fileName: batch.fileName },
+      metadata: { sourceType: batch.sourceType, itemCount: itemData.length - alreadyImported, alreadyImported, fileName: batch.fileName },
     });
 
-    return Response.json({ ok: true, data: updated }, { status: 201 });
+    return Response.json({ ok: true, data: updated, alreadyImported }, { status: 201 });
   });
 }

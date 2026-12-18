@@ -31,10 +31,15 @@ vi.mock("@/lib/prisma", () => ({
       findMany: vi.fn().mockResolvedValue([]),
       create: (...a: unknown[]) => createContribution(...a),
       update: (...a: unknown[]) => updateContribution(...a),
+      // Fault 12: the original is voided only if no other correction did so first.
+      updateMany: async (...a: unknown[]) => (await updateContribution(...a), { count: 1 }),
       count: (...a: unknown[]) => countContributions(...a),
       groupBy: (...a: unknown[]) => groupByContributions(...a),
       aggregate: (...a: unknown[]) => aggregateContributions(...a),
     },
+    // Fault 12: an entry is made in a transaction that first looks for the same entry.
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({ $executeRaw: async () => 0, contribution: { findFirst: async () => null, create: (...a: unknown[]) => createContribution(...a) } }),
     recurringContributionSchedule: { findMany: (...a: unknown[]) => findManySchedules(...a) },
     organizationStripeAccount: { findUnique: (...a: unknown[]) => findUniqueStripeAccount(...a) },
   },

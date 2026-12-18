@@ -2,6 +2,7 @@ import type { DuesPaymentMethod } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
 import { ensureContributionsEnabled } from "./module";
+import { entryLock, normalizeReference, recentEntryCutoff, SAME_ENTRY_MESSAGE, SAME_REFERENCE_MESSAGE } from "@/lib/payments/duplicate-entry";
 
 /**
  * CORE-GIVE-F — admin-recorded offline contributions (§21) and
@@ -76,8 +77,45 @@ export async function recordOfflineContribution(input: OfflineContributionInput)
   }
 
   const { withContributionNumber } = await import("./contribution-numbers");
+  // Fault 12: the same entry sent twice (a second press, two devices) must not
+  // be recorded twice. See src/lib/payments/duplicate-entry.ts.
+  const reference = normalizeReference(input.reference);
+  const amount = Math.round(input.amount * 100) / 100;
+  const contributorName = input.anonymous
+    ? null
+    : (input.contributorName?.trim() || (member ? `${member.firstName} ${member.lastName}`.trim() : null));
+  const notes = [reference ? `Ref: ${reference}` : null, input.memo?.trim() || null].filter(Boolean).join(" — ") || null;
+  const giver = input.memberId
+    ? { memberId: input.memberId }
+    : { memberId: null, contributorName: contributorName ? { equals: contributorName, mode: "insensitive" as const } : null };
   const contribution = await withContributionNumber(input.organizationId, (contributionNumber) =>
-    prisma.contribution.create({
+    prisma.$transaction(async (tx) => {
+      await entryLock(tx, `gift-entry:${input.organizationId}:${input.memberId ?? (contributorName ?? "").toLowerCase()}`);
+      if (reference) {
+        const sameReference = await tx.contribution.findFirst({
+          where: { organizationId: input.organizationId, ...giver, paymentMethod: input.method, notes: { startsWith: `Ref: ${reference}`, mode: "insensitive" }, voidedAt: null },
+          select: { id: true, notes: true },
+        });
+        // "Ref: 12" must not match "Ref: 123".
+        const sameText = sameReference?.notes?.slice(`Ref: ${reference}`.length) ?? null;
+        if (sameReference && (sameText === "" || sameText?.startsWith(" — "))) throw new FinanceError(SAME_REFERENCE_MESSAGE, 409);
+      }
+      const sameEntry = await tx.contribution.findFirst({
+        where: {
+          organizationId: input.organizationId,
+          ...giver,
+          fundId: fund.id,
+          amount,
+          paymentMethod: input.method,
+          contributionDate: input.contributionDate,
+          notes,
+          voidedAt: null,
+          createdAt: { gte: recentEntryCutoff() },
+        },
+        select: { id: true },
+      });
+      if (sameEntry) throw new FinanceError(SAME_ENTRY_MESSAGE, 409);
+      return tx.contribution.create({
       data: {
         organizationId: input.organizationId,
         contributionNumber,
@@ -85,19 +123,18 @@ export async function recordOfflineContribution(input: OfflineContributionInput)
         contributionProgramId: input.programId ?? null,
         memberId: input.memberId ?? null,
         pledgeId: verifiedPledgeId,
-        amount: Math.round(input.amount * 100) / 100,
+        amount,
         currency: "USD",
         contributionDate: input.contributionDate,
         paymentMethod: input.method,
         source: input.source ?? "MANUAL",
-        contributorName: input.anonymous
-          ? null
-          : (input.contributorName?.trim() || (member ? `${member.firstName} ${member.lastName}`.trim() : null)),
+        contributorName,
         anonymityMode: input.anonymous ? "PUBLICLY_ANONYMOUS" : "NONE",
-        notes: [input.reference ? `Ref: ${input.reference.trim()}` : null, input.memo?.trim() || null].filter(Boolean).join(" — ") || null,
+        notes,
         createdByUserId: input.actorUserId,
         receiptRequested: false,
       },
+      });
     })
   );
 
@@ -153,8 +190,11 @@ export async function correctOfflineContribution(input: ActorInput & {
     actorEmail: input.actorEmail,
   });
 
-  await prisma.contribution.update({
-    where: { id: original.id },
+  // Fault 12: only one correction can void the original. If another one got
+  // there first (a second press, a second officer), this replacement is
+  // voided too, so the gift isn't counted twice, and the officer is told.
+  const voided = await prisma.contribution.updateMany({
+    where: { id: original.id, organizationId: input.organizationId, voidedAt: null, correctedById: null },
     data: {
       voidedAt: new Date(),
       voidedByUserId: input.actorUserId,
@@ -162,6 +202,13 @@ export async function correctOfflineContribution(input: ActorInput & {
       correctedById: replacement.id,
     },
   });
+  if (voided.count !== 1) {
+    await prisma.contribution.update({
+      where: { id: replacement.id },
+      data: { voidedAt: new Date(), voidedByUserId: input.actorUserId, voidReason: "Second correction of the same contribution; the first one stands." },
+    });
+    throw new FinanceError("This contribution was already corrected.", 409);
+  }
   await prisma.contribution.update({
     where: { id: replacement.id },
     data: { correctionOfId: original.id, revisionNumber: (original.revisionNumber ?? 1) + 1 },

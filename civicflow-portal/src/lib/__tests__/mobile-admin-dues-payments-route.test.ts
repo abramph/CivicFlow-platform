@@ -43,6 +43,8 @@ vi.mock("@/lib/prisma", () => ({
     duesAccount: { findFirst: (...a: unknown[]) => findFirstDuesAccount(...a) },
     orgMember: { findFirst: (...a: unknown[]) => findFirstOrgMember(...a) },
     paymentMethodConfig: { findFirst: (...a: unknown[]) => findFirstPaymentMethodConfig(...a) },
+    // Fault 12: the entry is made in a transaction that first looks for the same entry.
+    $transaction: (fn: (tx: unknown) => unknown) => fn({ $executeRaw: async () => 0, duesPayment: { findFirst: async () => null } }),
   },
 }));
 
@@ -116,7 +118,7 @@ describe("POST /api/mobile/admin/dues/payments", () => {
 
     expect(response.status).toBe(201);
     expect(body.data.id).toBe("payment-1");
-    expect(recordDuesPayment).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-a", memberId: "member-1", amount: 25 }));
+    expect(recordDuesPayment).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-a", memberId: "member-1", amount: 25 }), expect.anything());
   });
 
   it("rejects a negative or zero amount before touching the database", async () => {

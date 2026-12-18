@@ -4,6 +4,7 @@ import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { recordDuesPayment } from "@/lib/dues-payments";
 import { z } from "@/lib/validation";
+import { entryLock, normalizeReference, recentEntryCutoff, SAME_ENTRY_MESSAGE, SAME_REFERENCE_MESSAGE } from "@/lib/payments/duplicate-entry";
 
 /**
  * Shared "staff records a dues payment" orchestration — member/charge/
@@ -101,18 +102,53 @@ export async function resolveAndRecordDuesPayment(
     resolvedMethod = paymentMethod.method;
   }
 
-  const row = await recordDuesPayment({
-    organizationId,
-    memberId: resolvedMemberId,
-    duesChargeId,
-    duesAccountId: resolvedDuesAccountId,
-    amount: input.amount,
-    paymentDate: new Date(input.paymentDate),
-    method: resolvedMethod,
-    reference,
-    notes,
-    charge,
+  // Fault 12: the same entry sent twice (a second press, two devices) must
+  // not be recorded twice. See src/lib/payments/duplicate-entry.ts.
+  const normalizedReference = normalizeReference(reference);
+  const paymentDate = new Date(input.paymentDate);
+  const outcome = await prisma.$transaction(async (tx) => {
+    await entryLock(tx, `dues-entry:${organizationId}:${resolvedMemberId}`);
+    if (normalizedReference) {
+      const sameReference = await tx.duesPayment.findFirst({
+        where: { organizationId, memberId: resolvedMemberId, method: resolvedMethod, reference: { equals: normalizedReference, mode: "insensitive" }, voidedAt: null },
+        select: { id: true },
+      });
+      if (sameReference) return { refused: true, message: SAME_REFERENCE_MESSAGE } as const;
+    }
+    const sameEntry = await tx.duesPayment.findFirst({
+      where: {
+        organizationId,
+        memberId: resolvedMemberId,
+        duesChargeId,
+        amount: input.amount,
+        method: resolvedMethod,
+        paymentDate,
+        reference: normalizedReference,
+        voidedAt: null,
+        createdAt: { gte: recentEntryCutoff() },
+      },
+      select: { id: true },
+    });
+    if (sameEntry) return { refused: true, message: SAME_ENTRY_MESSAGE } as const;
+    const created = await recordDuesPayment(
+      {
+        organizationId,
+        memberId: resolvedMemberId,
+        duesChargeId,
+        duesAccountId: resolvedDuesAccountId,
+        amount: input.amount,
+        paymentDate,
+        method: resolvedMethod,
+        reference: normalizedReference,
+        notes,
+        charge,
+      },
+      tx
+    );
+    return { refused: false, row: created } as const;
   });
+  if (outcome.refused) return { ok: false, status: 409, error: outcome.message };
+  const row = outcome.row;
 
   await createAuditEvent({
     organizationId,

@@ -16,6 +16,8 @@ vi.mock("@/lib/prisma", () => ({
     duesAccount: { findFirst: (...a: unknown[]) => findFirstDuesAccount(...a), create: (...a: unknown[]) => createDuesAccount(...a) },
     duesCharge: { upsert: (...a: unknown[]) => upsertDuesCharge(...a), findMany: (...a: unknown[]) => findManyDuesCharge(...a), findFirst: (...a: unknown[]) => findFirstDuesCharge(...a), update: (...a: unknown[]) => updateDuesCharge(...a) },
     duesAdjustment: { create: (...a: unknown[]) => createDuesAdjustment(...a) },
+    // Fault 12: the entry is made in a transaction that first looks for the same entry.
+    $transaction: (fn: (tx: unknown) => unknown) => fn({ $executeRaw: async () => 0, duesPayment: { findFirst: async () => null } }),
   },
 }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: vi.fn().mockResolvedValue(undefined) }));
@@ -65,7 +67,7 @@ describe("PTA dues — reuses the existing OrgMember/DuesAccount/DuesCharge pipe
     const { recordManualPtaDuesPayment } = await import("../dues");
     await recordManualPtaDuesPayment({ organizationId: "org-a", householdId: "household-1", duesChargeId: "charge-1", amountCents: 2500, method: "CHECK", paymentDate: new Date(), actorUserId: "u1" });
 
-    expect(recordDuesPayment).toHaveBeenCalledWith(expect.objectContaining({ memberId: "member-1", duesChargeId: "charge-1", amount: 25 }));
+    expect(recordDuesPayment).toHaveBeenCalledWith(expect.objectContaining({ memberId: "member-1", duesChargeId: "charge-1", amount: 25 }), expect.anything());
   });
 
   it("cannot record a payment against another organization's household", async () => {
