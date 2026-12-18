@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { applyRateLimit, clientAddressFrom, requireRateLimit } from "@/lib/rate-limit";
+import { clientAddressFrom } from "@/lib/client-address";
+import { applyRateLimit, requireRateLimit } from "@/lib/rate-limit";
 
 /**
  * Attempt limits that follow the ACCOUNT, not the network address.

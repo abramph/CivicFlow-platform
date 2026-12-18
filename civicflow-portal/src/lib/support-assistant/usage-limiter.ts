@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import { getClientIp, requireRateLimit } from "@/lib/rate-limit";
+import { getClientIp } from "@/lib/client-address";
+import { requireRateLimit } from "@/lib/rate-limit";
 import { recordLabUsage } from "@/lib/labs/usage";
 import { SupportAssistantError } from "./errors";
 
