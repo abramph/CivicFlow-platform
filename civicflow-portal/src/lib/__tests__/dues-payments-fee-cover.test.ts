@@ -15,7 +15,12 @@ vi.mock("@/lib/prisma", () => ({
     $transaction: async (fn: (tx: unknown) => unknown) =>
       fn({
         duesPayment: { create: (...args: unknown[]) => duesPaymentCreate(...args) },
-        duesCharge: { update: (...args: unknown[]) => duesChargeUpdate(...args) },
+        // Fault 7: the charge is locked and read again inside the transaction.
+        $queryRaw: async () => [{ id: "charge-1" }],
+        duesCharge: {
+          findFirst: async () => ({ id: "charge-1", amountPaid: 0, amountDue: 50, status: "PENDING" }),
+          update: (...args: unknown[]) => duesChargeUpdate(...args),
+        },
       }),
   },
 }));

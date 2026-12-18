@@ -16,14 +16,20 @@ const findFirstOrgMember = vi.fn();
 const findFirstDuesCharge = vi.fn();
 const createDuesAdjustment = vi.fn();
 const updateDuesCharge = vi.fn();
+let lastCharge: unknown = null;
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },
-    duesCharge: { findFirst: (...args: unknown[]) => findFirstDuesCharge(...args) },
+    duesCharge: { findFirst: async (...args: unknown[]) => (lastCharge = await findFirstDuesCharge(...args)) },
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
-        duesAdjustment: { create: (...args: unknown[]) => createDuesAdjustment(...args) },
-        duesCharge: { update: (...args: unknown[]) => updateDuesCharge(...args) },
+        duesAdjustment: {
+          create: (...args: unknown[]) => createDuesAdjustment(...args),
+          // Fault 7: the earlier adjustments are read again under the lock.
+          findMany: async () => ((lastCharge as { adjustments?: unknown[] } | null)?.adjustments ?? []),
+        },
+        $queryRaw: async () => (lastCharge ? [{ id: (lastCharge as { id: string }).id }] : []),
+        duesCharge: { findFirst: async () => lastCharge, update: (...args: unknown[]) => updateDuesCharge(...args) },
       }),
   },
 }));

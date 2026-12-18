@@ -23,6 +23,7 @@ const duesChargeFindFirst = vi.fn().mockResolvedValue(null);
 const duesPaymentCreate = vi.fn().mockResolvedValue({ id: "dues-payment-1" });
 const duesChargeUpdate = vi.fn().mockResolvedValue({});
 
+let lastCharge: unknown = null;
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     stripeWebhookEvent: {
@@ -54,12 +55,14 @@ vi.mock("@/lib/prisma", () => ({
       update: (...args: unknown[]) => paymentLinkUpdate(...args),
     },
     duesCharge: {
-      findFirst: (...args: unknown[]) => duesChargeFindFirst(...args),
+      findFirst: async (...args: unknown[]) => (lastCharge = await duesChargeFindFirst(...args)),
     },
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
         duesPayment: { create: (...args: unknown[]) => duesPaymentCreate(...args) },
-        duesCharge: { update: (...args: unknown[]) => duesChargeUpdate(...args) },
+        // Fault 7: the charge is locked and read again inside the transaction.
+        $queryRaw: async () => (lastCharge ? [{ id: (lastCharge as { id: string }).id }] : []),
+        duesCharge: { findFirst: async () => lastCharge, update: (...args: unknown[]) => duesChargeUpdate(...args) },
       }),
   },
 }));

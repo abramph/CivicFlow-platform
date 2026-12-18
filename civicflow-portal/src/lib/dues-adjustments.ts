@@ -1,4 +1,5 @@
-import type { DuesAdjustment } from "@prisma/client";
+import { Prisma, type DuesAdjustment } from "@prisma/client";
+import { lockDuesCharge } from "@/lib/dues-payments";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
@@ -45,6 +46,10 @@ export async function createDuesAdjustment(
   }
 
   const adjustment = await prisma.$transaction(async (tx) => {
+    // Fault 7: lock the charge first (before the adjustment refers to it), so a
+    // payment or another adjustment saved at the same time is counted below.
+    const current = charge ? await lockDuesCharge(tx, organizationId, charge.id) : null;
+    if (charge && !current) throw new Error("Dues charge not found in organization");
     const row = await tx.duesAdjustment.create({
       data: {
         organizationId,
@@ -58,13 +63,14 @@ export async function createDuesAdjustment(
       },
     });
 
-    if (charge) {
-      const existingAdjustmentTotal = charge.adjustments.reduce((sum, item) => sum + Number(item.amount), 0);
-      const nextBalance = Number(charge.amountDue) - Number(charge.amountPaid) - existingAdjustmentTotal - input.amount;
+    if (charge && current) {
+      const adjustments = await tx.duesAdjustment.findMany({ where: { duesChargeId: charge.id, id: { not: row.id } }, select: { amount: true } });
+      const existingAdjustmentTotal = adjustments.reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0));
+      const nextBalance = new Prisma.Decimal(current.amountDue).minus(current.amountPaid).minus(existingAdjustmentTotal).minus(input.amount);
       await tx.duesCharge.update({
         where: { id: charge.id },
         data: {
-          status: nextBalance <= 0 && input.adjustmentType === "WAIVER" ? "WAIVED" : nextBalance <= 0 ? "PAID" : charge.status,
+          status: nextBalance.lte(0) && input.adjustmentType === "WAIVER" ? "WAIVED" : nextBalance.lte(0) ? "PAID" : current.status,
         },
       });
     }

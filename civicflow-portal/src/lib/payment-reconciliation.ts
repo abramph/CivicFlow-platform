@@ -2,6 +2,7 @@ import type { PaymentImportSourceType, Prisma } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
+import { applyPaymentToCharge, lockDuesCharge } from "@/lib/dues-payments";
 import { isValidEmail } from "@/lib/email";
 import { ValidationError } from "@/lib/validation";
 
@@ -190,6 +191,8 @@ export async function postPaymentImportItem(input: {
         data: { verificationStatus: "POSTED", postedAs: "DUES_PAYMENT" },
       });
       if (claim.count !== 1) throw new Error("Import item has already been posted or is no longer verified");
+      // Lock the charge before the payment refers to it (see recordDuesPayment).
+      if (charge && !(await lockDuesCharge(tx, input.organizationId, charge.id))) throw new Error("Dues charge not found in organization");
       const row = await tx.duesPayment.create({
         data: {
           organizationId: input.organizationId,
@@ -203,18 +206,7 @@ export async function postPaymentImportItem(input: {
           notes: item.memo,
         },
       });
-      if (charge) {
-        // Atomic increment avoids lost payments when separate import items
-        // are posted to the same charge concurrently.
-        const updatedCharge = await tx.duesCharge.update({
-          where: { id: charge.id },
-          data: { amountPaid: { increment: item.amount } },
-        });
-        await tx.duesCharge.update({
-          where: { id: charge.id },
-          data: { status: Number(updatedCharge.amountPaid) >= Number(updatedCharge.amountDue) ? "PAID" : "PARTIAL" },
-        });
-      }
+      if (charge) await applyPaymentToCharge(tx, input.organizationId, charge.id, item.amount);
       await tx.paymentImportItem.update({
         where: { id: item.id },
         data: { verificationStatus: "POSTED", postedAs: "DUES_PAYMENT", postedDuesPaymentId: row.id, matchedMemberId: memberId, matchedDuesChargeId: charge?.id ?? item.matchedDuesChargeId, reviewedByUserId: input.actorUserId ?? null, reviewedAt: new Date() },

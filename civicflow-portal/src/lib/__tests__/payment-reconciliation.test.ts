@@ -12,6 +12,7 @@ const contributionCreate = vi.fn();
 const campaignFindFirst = vi.fn();
 const eventFindFirst = vi.fn();
 
+let lastCharge: unknown = null;
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     orgMember: {
@@ -24,7 +25,7 @@ vi.mock("@/lib/prisma", () => ({
       updateMany: (...args: unknown[]) => paymentImportItemUpdateMany(...args),
     },
     duesCharge: {
-      findFirst: (...args: unknown[]) => duesChargeFindFirst(...args),
+      findFirst: async (...args: unknown[]) => (lastCharge = await duesChargeFindFirst(...args)),
       update: (...args: unknown[]) => duesChargeUpdate(...args),
     },
     duesPayment: { create: (...args: unknown[]) => duesPaymentCreate(...args) },
@@ -34,7 +35,9 @@ vi.mock("@/lib/prisma", () => ({
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
         duesPayment: { create: (...args: unknown[]) => duesPaymentCreate(...args) },
-        duesCharge: { update: (...args: unknown[]) => duesChargeUpdate(...args) },
+        // Fault 7: the charge is locked and read again inside the transaction.
+        $queryRaw: async () => (lastCharge ? [{ id: (lastCharge as { id: string }).id }] : []),
+        duesCharge: { findFirst: async () => lastCharge, update: (...args: unknown[]) => duesChargeUpdate(...args) },
         paymentImportItem: { update: (...args: unknown[]) => paymentImportItemUpdate(...args), updateMany: (...args: unknown[]) => paymentImportItemUpdateMany(...args) },
         contribution: { create: (...args: unknown[]) => contributionCreate(...args) },
       }),
@@ -129,9 +132,10 @@ describe("payment-reconciliation — PAYROLL_CHECKOFF (Union thin-vertical finan
 
       await postPaymentImportItem({ organizationId: "org-1", itemId: "item-1", postedAs: "DUES_PAYMENT", duesChargeId: "charge-1" });
 
+      // Fault 7: the balance is read again under a lock, then written with its status.
       expect(duesChargeUpdate).toHaveBeenCalledWith({
         where: { id: "charge-1" },
-        data: { amountPaid: { increment: 45 } },
+        data: { amountPaid: 45, status: "PAID" },
       });
     });
 
@@ -147,9 +151,10 @@ describe("payment-reconciliation — PAYROLL_CHECKOFF (Union thin-vertical finan
 
       await postPaymentImportItem({ organizationId: "org-1", itemId: "item-1", postedAs: "DUES_PAYMENT", duesChargeId: "charge-1" });
 
+      // Fault 7: the balance is read again under a lock, then written with its status.
       expect(duesChargeUpdate).toHaveBeenCalledWith({
         where: { id: "charge-1" },
-        data: { amountPaid: { increment: 20 } },
+        data: { amountPaid: 20, status: "PARTIAL" },
       });
     });
 
