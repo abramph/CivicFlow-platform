@@ -1066,6 +1066,9 @@ model Subscription {
   currentPeriodStart   DateTime?
   currentPeriodEnd     DateTime?
   cancelAtPeriodEnd    Boolean            @default(false)
+  /// When we last asked Stripe for this subscription's current state. An
+  /// answer older than this is ignored, so late events cannot undo newer ones.
+  stripeSyncedAt       DateTime?
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
 
@@ -1077,12 +1080,53 @@ model Subscription {
 
 /// Idempotency guard for /api/webhooks/stripe. Stripe may redeliver the same
 /// event; a row is inserted before an event is processed, and a unique
+/// NEEDS_REVIEW: handled without an error, but something did not match our
+/// records, so nothing (or not everything) was recorded.
+enum StripeWebhookEventStatus {
+  PROCESSING
+  PROCESSED
+  FAILED
+  NEEDS_REVIEW
+}
+
 /// constraint violation on stripeEventId signals "already handled, skip."
 model StripeWebhookEvent {
-  id            String   @id @default(cuid())
-  stripeEventId String   @unique
-  type          String
-  processedAt   DateTime @default(now())
+  id               String                   @id @default(cuid())
+  stripeEventId    String                   @unique
+  type             String
+  processedAt      DateTime                 @default(now())
+  /// The default is PROCESSED so that rows written before this column existed
+  /// (and by the previous version during a rollback) keep their old meaning.
+  status           StripeWebhookEventStatus @default(PROCESSED)
+  /// "platform" or "connect": which endpoint received it.
+  source           String                   @default("platform")
+  stripeAccountId  String?
+  attempts         Int                      @default(1)
+  claimToken       String?
+  leaseExpiresAt   DateTime?
+  lastError        String?
+  eventCreatedAt   DateTime?
+  updatedAt        DateTime                 @default(now()) @updatedAt
+  /// The organization the event belongs to, when known: from the connected
+  /// account or the event's own metadata. For the list of events that need a
+  /// person; never used to decide what the event does.
+  organizationId   String?
+  /// A person looked at an event that needed review and recorded what was
+  /// done. The status stays as it was, so the history is kept.
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+  resolutionNote   String?
+
+  @@index([status, updatedAt])
+  @@index([organizationId, status])
+}
+
+/// Written in the same transaction as a payment recorded from Stripe, so that
+/// processing an event again can never record the money twice.
+model StripeProcessedEffect {
+  key           String   @id
+  stripeEventId String
+  createdAt     DateTime @default(now())
 }
 
 /// Platform-level audit trail.  One row per write operation.

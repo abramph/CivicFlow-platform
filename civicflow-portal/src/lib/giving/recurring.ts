@@ -208,7 +208,15 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
     where: { organizationId: schedule.organizationId, providerInvoiceId: input.providerInvoiceId },
     select: { id: true },
   });
-  if (existing) return { outcome: "DUPLICATE" };
+  if (existing) {
+    // An earlier attempt may have stopped after recording the money.
+    if (schedule.pledgeId) {
+      const { markFulfilledIfComplete } = await import("./pledges");
+      await markFulfilledIfComplete(schedule.organizationId, schedule.pledgeId);
+    }
+    await markSchedulePaid(schedule.id, input);
+    return { outcome: "DUPLICATE" };
+  }
 
   // CONNECT-F (§40): the schedule's own `amount` is the immutable
   // fund-principal figure — whatever Stripe actually invoiced beyond that
@@ -255,17 +263,7 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
     await markFulfilledIfComplete(schedule.organizationId, schedule.pledgeId);
   }
 
-  await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: {
-      status: "ACTIVE",
-      failureCount: 0,
-      lastSuccessfulContributionAt: new Date(),
-      lastAttemptAt: new Date(),
-      nextContributionDate: input.periodEnd ? new Date(input.periodEnd * 1000) : null,
-      ...(input.defaultPaymentMethodDescriptor ? { paymentMethodDescriptor: input.defaultPaymentMethodDescriptor } : {}),
-    },
-  });
+  await markSchedulePaid(schedule.id, input);
 
   const { createAuditEvent } = await import("@/lib/audit");
   await createAuditEvent({
@@ -279,31 +277,61 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
   return { outcome: "RECORDED", contributionId: contribution.id, organizationId: schedule.organizationId };
 }
 
+/** The last invoice can arrive after the cancellation: the money is recorded,
+ *  but a cancelled schedule stays cancelled. */
+async function markSchedulePaid(scheduleId: string, input: RecurringInvoiceInput) {
+  await prisma.recurringContributionSchedule.updateMany({
+    where: { id: scheduleId, status: { not: "CANCELLED" } },
+    data: {
+      status: "ACTIVE",
+      failureCount: 0,
+      lastSuccessfulContributionAt: new Date(),
+      lastAttemptAt: new Date(),
+      nextContributionDate: input.periodEnd ? new Date(input.periodEnd * 1000) : null,
+      ...(input.defaultPaymentMethodDescriptor ? { paymentMethodDescriptor: input.defaultPaymentMethodDescriptor } : {}),
+    },
+  });
+}
+
 /** invoice.payment_failed: a schedule status, NEVER a debt (§16/§112). */
 export async function markRecurringInvoiceFailed(input: {
   providerSubscriptionId: string;
   requiresAction: boolean;
+  providerInvoiceId?: string;
 }): Promise<"MARKED" | "NOT_GIVING"> {
   const schedule = await prisma.recurringContributionSchedule.findUnique({
     where: { providerSubscriptionId: input.providerSubscriptionId },
   });
   if (!schedule) return "NOT_GIVING";
-  await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: {
-      status: input.requiresAction ? "PAYMENT_ACTION_REQUIRED" : "PAYMENT_FAILED",
-      failureCount: { increment: 1 },
-      lastAttemptAt: new Date(),
-    },
-  });
+  // A late notice: the schedule has ended, or this invoice was paid since.
+  if (schedule.status === "CANCELLED") return "MARKED";
+  if (input.providerInvoiceId) {
+    const paid = await prisma.contribution.findFirst({
+      where: { organizationId: schedule.organizationId, providerInvoiceId: input.providerInvoiceId },
+      select: { id: true },
+    });
+    if (paid) return "MARKED";
+  }
   const { createAuditEvent } = await import("@/lib/audit");
-  await createAuditEvent({
-    organizationId: schedule.organizationId,
-    actorUserId: schedule.contributorUserId,
-    action: "giving.recurring_payment_failed",
-    entityType: "recurring_contribution_schedule",
-    entityId: schedule.id,
-    metadata: { requiresAction: input.requiresAction },
+  // Together, so that repeating the event after a failure can't count it twice.
+  await prisma.$transaction(async (tx) => {
+    await tx.recurringContributionSchedule.update({
+      where: { id: schedule.id },
+      data: {
+        status: input.requiresAction ? "PAYMENT_ACTION_REQUIRED" : "PAYMENT_FAILED",
+        failureCount: { increment: 1 },
+        lastAttemptAt: new Date(),
+      },
+    });
+    await createAuditEvent({
+      organizationId: schedule.organizationId,
+      actorUserId: schedule.contributorUserId,
+      action: "giving.recurring_payment_failed",
+      entityType: "recurring_contribution_schedule",
+      entityId: schedule.id,
+      metadata: { requiresAction: input.requiresAction },
+      tx,
+    });
   });
   return "MARKED";
 }

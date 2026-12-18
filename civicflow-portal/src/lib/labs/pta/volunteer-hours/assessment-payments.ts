@@ -1,3 +1,4 @@
+import type { PtaVolunteerAssessmentCharge } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { getServerEnv } from "@/lib/env";
 import { derivePaymentNature, resolveCoveragePlan } from "@/lib/payments/cost-policy";
@@ -107,21 +108,52 @@ export async function createVolunteerAssessmentCheckout(
 
 export type RecordAssessmentPaymentOutcome = { outcome: "RECORDED" } | { outcome: "ALREADY_RECORDED" } | { outcome: "REJECTED"; reason: string };
 
+async function postStripeAssessmentEntry(charge: PtaVolunteerAssessmentCharge, amountCents: number) {
+  await postLedgerEntry({
+    organizationId: charge.organizationId,
+    requirementPeriodId: charge.requirementPeriodId,
+    householdId: charge.householdId,
+    entryType: "PAYMENT_ELECTRONIC",
+    amountCents,
+    approvalStatus: "APPROVED",
+    sourceType: "assessmentChargePayment",
+    sourceId: charge.id,
+    description: "Volunteer hour assessment payment (Stripe)",
+  });
+}
+
+/** A paid assessment, paid again. Only a repeat of the same checkout is ours to ignore. */
+function paidOutcome(charge: PtaVolunteerAssessmentCharge, sessionId: string): RecordAssessmentPaymentOutcome {
+  const anotherWay = (charge.providerSessionId && charge.providerSessionId !== sessionId) || (charge.paymentMethod && charge.paymentMethod !== "STRIPE");
+  return anotherWay ? { outcome: "REJECTED", reason: "already paid another way" } : { outcome: "ALREADY_RECORDED" };
+}
+
 export async function recordVolunteerAssessmentPayment(input: {
   organizationId: string;
   chargeId: string;
   amountTotalCents: number;
+  /** Processing cost the family chose, or had, to cover; already checked
+   *  against the checkout's own record. It doesn't pay down the assessment. */
+  coverageCents?: number;
   stripeConnectedAccountId: string;
   providerPaymentIntentId: string | null;
   providerSessionId: string;
 }): Promise<RecordAssessmentPaymentOutcome> {
   const charge = await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id: input.chargeId, organizationId: input.organizationId } });
   if (!charge) return { outcome: "REJECTED", reason: "assessment charge not found in this organization" };
-  if (charge.status === "PAID") return { outcome: "ALREADY_RECORDED" };
+  const baseCents = input.amountTotalCents - (input.coverageCents ?? 0);
+  if (charge.status === "PAID") {
+    const outcome = paidOutcome(charge, input.providerSessionId);
+    if (outcome.outcome === "REJECTED") return outcome;
+    // An earlier attempt may have stopped between marking the charge paid and
+    // posting it. Posting again is harmless: entries are unique per charge.
+    if (charge.providerSessionId) await postStripeAssessmentEntry(charge, baseCents);
+    return { outcome: "ALREADY_RECORDED" };
+  }
 
   const outstandingCents = charge.amountCents - charge.amountPaidCents;
-  if (outstandingCents !== input.amountTotalCents) {
-    return { outcome: "REJECTED", reason: `paid total ${input.amountTotalCents} != outstanding ${outstandingCents}` };
+  if (outstandingCents !== baseCents) {
+    return { outcome: "REJECTED", reason: `paid ${baseCents} != outstanding ${outstandingCents}` };
   }
   if (charge.stripeConnectedAccountId !== input.stripeConnectedAccountId) {
     return { outcome: "REJECTED", reason: "connected account mismatch" };
@@ -139,27 +171,17 @@ export async function recordVolunteerAssessmentPayment(input: {
   });
   if (updated.count === 0) {
     const current = await prisma.ptaVolunteerAssessmentCharge.findUnique({ where: { id: charge.id } });
-    return current?.status === "PAID" ? { outcome: "ALREADY_RECORDED" } : { outcome: "REJECTED", reason: "lost settle race" };
+    return current?.status === "PAID" ? paidOutcome(current, input.providerSessionId) : { outcome: "REJECTED", reason: "lost settle race" };
   }
 
-  await postLedgerEntry({
-    organizationId: charge.organizationId,
-    requirementPeriodId: charge.requirementPeriodId,
-    householdId: charge.householdId,
-    entryType: "PAYMENT_ELECTRONIC",
-    amountCents: input.amountTotalCents,
-    approvalStatus: "APPROVED",
-    sourceType: "assessmentChargePayment",
-    sourceId: charge.id,
-    description: "Volunteer hour assessment payment (Stripe)",
-  });
+  await postStripeAssessmentEntry(charge, baseCents);
 
   await createAuditEvent({
     organizationId: charge.organizationId,
     action: "pta.volunteer_hours.assessment_paid",
     entityType: "pta_volunteer_assessment_charge",
     entityId: charge.id,
-    metadata: { amountCents: input.amountTotalCents },
+    metadata: { amountCents: baseCents },
   });
 
   return { outcome: "RECORDED" };

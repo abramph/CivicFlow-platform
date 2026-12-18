@@ -144,9 +144,14 @@ export async function recordGivingContribution(input: RecordGivingInput): Promis
   const reference = input.providerPaymentIntentId ?? input.providerSessionId;
   const existing = await prisma.contribution.findFirst({
     where: { organizationId: input.organizationId, providerPaymentIntentId: reference },
-    select: { id: true },
+    select: { id: true, pledgeId: true },
   });
   if (existing) {
+    if (existing.pledgeId) {
+      // An earlier attempt may have stopped after recording the money.
+      const { markFulfilledIfComplete } = await import("./pledges");
+      await markFulfilledIfComplete(input.organizationId, existing.pledgeId);
+    }
     logGivingEvent("GIVING_PAYMENT_DUPLICATE_IGNORED", { organizationId: input.organizationId, contributionId: existing.id });
     return { outcome: "DUPLICATE", contributionId: existing.id };
   }

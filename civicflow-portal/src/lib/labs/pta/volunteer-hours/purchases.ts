@@ -1,4 +1,4 @@
-import { Prisma, type PtaVolunteerElectionType, type PtaVolunteerPurchasePaymentMethod } from "@prisma/client";
+import { Prisma, type PtaVolunteerBuyoutPurchase, type PtaVolunteerElectionType, type PtaVolunteerPurchasePaymentMethod } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { getServerEnv } from "@/lib/env";
 import { derivePaymentNature, resolveCoveragePlan } from "@/lib/payments/cost-policy";
@@ -312,46 +312,7 @@ export async function createVolunteerBuyoutCheckout(
 
 export type RecordPurchaseOutcome = { outcome: "RECORDED" } | { outcome: "ALREADY_RECORDED" } | { outcome: "REJECTED"; reason: string };
 
-/**
- * Called from the Stripe Connect webhook after the generic PendingPayment
- * settle step. Never re-quotes — validates the ALREADY-SNAPSHOTTED purchase
- * row against what Stripe actually charged, and records nothing on any
- * mismatch (same rigor as giving's coverage-split cross-check). Idempotent
- * via a compare-and-swap status transition, mirroring
- * settlePendingPaymentBySession's own pattern.
- */
-export async function recordVolunteerBuyoutPurchase(input: {
-  organizationId: string;
-  purchaseId: string;
-  amountTotalCents: number;
-  stripeConnectedAccountId: string;
-  providerPaymentIntentId: string | null;
-  providerSessionId: string;
-}): Promise<RecordPurchaseOutcome> {
-  const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id: input.purchaseId, organizationId: input.organizationId } });
-  if (!purchase) return { outcome: "REJECTED", reason: "purchase not found in this organization" };
-  if (purchase.status === "COMPLETED") return { outcome: "ALREADY_RECORDED" };
-  if (purchase.totalCents !== input.amountTotalCents) {
-    return { outcome: "REJECTED", reason: `paid total ${input.amountTotalCents} != authorized total ${purchase.totalCents}` };
-  }
-  if (purchase.stripeConnectedAccountId !== input.stripeConnectedAccountId) {
-    return { outcome: "REJECTED", reason: "connected account mismatch" };
-  }
-
-  const updated = await prisma.ptaVolunteerBuyoutPurchase.updateMany({
-    where: { id: purchase.id, status: "PENDING" },
-    data: {
-      status: "COMPLETED",
-      completedAt: new Date(),
-      providerPaymentIntentId: input.providerPaymentIntentId,
-      providerSessionId: input.providerSessionId,
-    },
-  });
-  if (updated.count === 0) {
-    const current = await prisma.ptaVolunteerBuyoutPurchase.findUnique({ where: { id: purchase.id } });
-    return current?.status === "COMPLETED" ? { outcome: "ALREADY_RECORDED" } : { outcome: "REJECTED", reason: "lost settle race" };
-  }
-
+async function postStripePurchaseEntries(purchase: PtaVolunteerBuyoutPurchase) {
   await postLedgerEntry({
     organizationId: purchase.organizationId,
     requirementPeriodId: purchase.requirementPeriodId,
@@ -375,6 +336,54 @@ export async function recordVolunteerBuyoutPurchase(input: {
     sourceId: purchase.id,
     description: "Volunteer hour buyout payment (Stripe)",
   });
+}
+
+/**
+ * Called from the Stripe Connect webhook after the generic PendingPayment
+ * settle step. Never re-quotes — validates the ALREADY-SNAPSHOTTED purchase
+ * row against what Stripe actually charged, and records nothing on any
+ * mismatch (same rigor as giving's coverage-split cross-check). Idempotent
+ * via a compare-and-swap status transition, mirroring
+ * settlePendingPaymentBySession's own pattern.
+ */
+export async function recordVolunteerBuyoutPurchase(input: {
+  organizationId: string;
+  purchaseId: string;
+  amountTotalCents: number;
+  stripeConnectedAccountId: string;
+  providerPaymentIntentId: string | null;
+  providerSessionId: string;
+}): Promise<RecordPurchaseOutcome> {
+  const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id: input.purchaseId, organizationId: input.organizationId } });
+  if (!purchase) return { outcome: "REJECTED", reason: "purchase not found in this organization" };
+  if (purchase.status === "COMPLETED") {
+    // An earlier attempt may have stopped between completing the purchase and
+    // posting it. Posting again is harmless: entries are unique per purchase.
+    if (purchase.providerSessionId === input.providerSessionId) await postStripePurchaseEntries(purchase);
+    return { outcome: "ALREADY_RECORDED" };
+  }
+  if (purchase.totalCents !== input.amountTotalCents) {
+    return { outcome: "REJECTED", reason: `paid total ${input.amountTotalCents} != authorized total ${purchase.totalCents}` };
+  }
+  if (purchase.stripeConnectedAccountId !== input.stripeConnectedAccountId) {
+    return { outcome: "REJECTED", reason: "connected account mismatch" };
+  }
+
+  const updated = await prisma.ptaVolunteerBuyoutPurchase.updateMany({
+    where: { id: purchase.id, status: "PENDING" },
+    data: {
+      status: "COMPLETED",
+      completedAt: new Date(),
+      providerPaymentIntentId: input.providerPaymentIntentId,
+      providerSessionId: input.providerSessionId,
+    },
+  });
+  if (updated.count === 0) {
+    const current = await prisma.ptaVolunteerBuyoutPurchase.findUnique({ where: { id: purchase.id } });
+    return current?.status === "COMPLETED" ? { outcome: "ALREADY_RECORDED" } : { outcome: "REJECTED", reason: "lost settle race" };
+  }
+
+  await postStripePurchaseEntries(purchase);
 
   await createAuditEvent({
     organizationId: purchase.organizationId,

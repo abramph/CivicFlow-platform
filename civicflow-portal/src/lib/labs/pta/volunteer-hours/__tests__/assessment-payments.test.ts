@@ -111,6 +111,29 @@ describe("recordVolunteerAssessmentPayment — webhook idempotency", () => {
     expect(postLedgerEntry).not.toHaveBeenCalled();
   });
 
+  it("records the assessment, not the processing cost, when the family also covered that", async () => {
+    updateManyCharge.mockResolvedValue({ count: 1 });
+    findFirstCharge.mockResolvedValue(charge);
+    const { recordVolunteerAssessmentPayment } = await import("../assessment-payments");
+    const result = await recordVolunteerAssessmentPayment({
+      organizationId: "org-1", chargeId: "charge-1", amountTotalCents: 12_900, coverageCents: 400,
+      stripeConnectedAccountId: "acct_123", providerPaymentIntentId: "pi_1", providerSessionId: "cs_1",
+    });
+    expect(result).toEqual({ outcome: "RECORDED" });
+    expect(postLedgerEntry).toHaveBeenCalledWith(expect.objectContaining({ amountCents: 12_500 }));
+  });
+
+  it("asks for review when the assessment had already been paid in cash", async () => {
+    findFirstCharge.mockResolvedValue({ ...charge, status: "PAID", paymentMethod: "CASH" });
+    const { recordVolunteerAssessmentPayment } = await import("../assessment-payments");
+    const result = await recordVolunteerAssessmentPayment({
+      organizationId: "org-1", chargeId: "charge-1", amountTotalCents: 12_500,
+      stripeConnectedAccountId: "acct_123", providerPaymentIntentId: "pi_1", providerSessionId: "cs_1",
+    });
+    expect(result.outcome).toBe("REJECTED");
+    expect(postLedgerEntry).not.toHaveBeenCalled();
+  });
+
   it("returns ALREADY_RECORDED without double-posting when already PAID", async () => {
     findFirstCharge.mockResolvedValue({ ...charge, status: "PAID" });
     const { recordVolunteerAssessmentPayment } = await import("../assessment-payments");

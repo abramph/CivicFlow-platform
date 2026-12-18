@@ -241,6 +241,8 @@ export async function applyProviderRefund(input: {
   return "APPLIED";
 }
 
+const DISPUTE_CLOSED = new Set(["won", "lost", "warning_closed"]);
+
 /** §35 — mirror the provider's dispute state; never hide the row. */
 export async function applyDisputeStatus(input: {
   organizationId: string;
@@ -249,9 +251,11 @@ export async function applyDisputeStatus(input: {
 }): Promise<"APPLIED" | "NOT_FOUND"> {
   const contribution = await prisma.contribution.findFirst({
     where: { organizationId: input.organizationId, providerPaymentIntentId: input.providerPaymentIntentId },
-    select: { id: true },
+    select: { id: true, providerDisputeStatus: true },
   });
   if (!contribution) return "NOT_FOUND";
+  // A late notice that the dispute was opened must not reopen a decided one.
+  if (DISPUTE_CLOSED.has(contribution.providerDisputeStatus ?? "") && !DISPUTE_CLOSED.has(input.disputeStatus)) return "APPLIED";
   await prisma.contribution.update({
     where: { id: contribution.id },
     data: { providerDisputeStatus: input.disputeStatus.slice(0, 60) },

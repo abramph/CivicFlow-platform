@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { href: "/admin/platform/organizations", label: "Organizations" },
   { href: "/admin/platform/people", label: "People" },
   { href: "/admin/platform/billing", label: "Billing" },
+  { href: "/admin/platform/stripe-events", label: "Stripe events" },
   { href: "/admin/platform/communications", label: "Communications" },
   { href: "/admin/platform/health", label: "System Health" },
   { href: "/admin/platform/data-health", label: "Data Health" },

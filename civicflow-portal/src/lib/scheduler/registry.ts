@@ -213,6 +213,36 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
       return runMeetingIntelligenceRetentionCleanup();
     },
   },
+  {
+    key: "stripe-events",
+    title: "Stripe event recovery",
+    purpose: "Retries Stripe events that failed and picks up any from the last three days that never arrived, on Unestra's account and on each organization's connected account.",
+    intervalSeconds: 15 * MINUTE,
+    timeoutSeconds: 5 * MINUTE,
+    maxAttempts: 3,
+    maxItemAgeHours: null,
+    communicates: false,
+    caution: "Records payments and updates plans from the events it recovers. Reads from Stripe; changes nothing there.",
+    handler: async () => {
+      const { retryFailedStripeEvents, recoverMissedPlatformEvents, recoverMissedConnectEvents } = await import("@/lib/stripe-webhooks/recovery");
+      return { failed: await retryFailedStripeEvents(), missed: await recoverMissedPlatformEvents(), missedConnected: await recoverMissedConnectEvents() };
+    },
+  },
+  {
+    key: "stripe-drift",
+    title: "Stripe subscription check",
+    purpose: "Compares every subscription with Stripe and reports differences. Changes nothing.",
+    intervalSeconds: DAY,
+    timeoutSeconds: 10 * MINUTE,
+    maxAttempts: 3,
+    maxItemAgeHours: null,
+    communicates: false,
+    caution: null,
+    handler: async () => {
+      const { reportSubscriptionDrift } = await import("@/lib/stripe-webhooks/recovery");
+      return reportSubscriptionDrift();
+    },
+  },
 ];
 
 export type JobKey = (typeof JOB_DEFINITIONS)[number]["key"];

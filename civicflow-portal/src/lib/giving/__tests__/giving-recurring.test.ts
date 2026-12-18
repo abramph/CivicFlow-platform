@@ -13,8 +13,9 @@ const countContributions = vi.fn();
 const saasSubscriptionUpsert = vi.fn();
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     fund: { findFirst: (...a: unknown[]) => findFirstFund(...a) },
     contributionProgram: { findFirst: (...a: unknown[]) => findFirstProgram(...a) },
@@ -24,6 +25,7 @@ vi.mock("@/lib/prisma", () => ({
       findMany: vi.fn().mockResolvedValue([]),
       create: (...a: unknown[]) => createSchedule(...a),
       update: (...a: unknown[]) => updateSchedule(...a),
+      updateMany: (...a: unknown[]) => updateSchedule(...a),
     },
     contribution: {
       findFirst: (...a: unknown[]) => findFirstContribution(...a),
@@ -31,8 +33,9 @@ vi.mock("@/lib/prisma", () => ({
       count: (...a: unknown[]) => countContributions(...a),
     },
     subscription: { upsert: (...a: unknown[]) => saasSubscriptionUpsert(...a), updateMany: (...a: unknown[]) => saasSubscriptionUpsert(...a) },
-  },
-}));
+  };
+  return { prisma };
+});
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...args: unknown[]) => createAuditEvent(...args) }));
 
 import { stripeIntervalFor } from "@/lib/giving/giving-stripe";

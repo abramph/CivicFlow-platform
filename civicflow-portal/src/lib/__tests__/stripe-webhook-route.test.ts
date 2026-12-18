@@ -11,6 +11,8 @@ vi.mock("@/lib/env", () => ({
 }));
 
 const createStripeWebhookEvent = vi.fn();
+const updateStripeWebhookEvent = vi.fn();
+const retrieveSubscription = vi.fn();
 const findFirstSubscription = vi.fn().mockResolvedValue(null);
 const upsertSubscription = vi.fn().mockResolvedValue({ id: "sub-record-1", status: "active" });
 const updateOrganization = vi.fn().mockResolvedValue({});
@@ -27,42 +29,51 @@ let lastCharge: unknown = null;
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     stripeWebhookEvent: {
-      create: (...args: unknown[]) => createStripeWebhookEvent(...args),
+      createMany: (...args: unknown[]) => createStripeWebhookEvent(...args),
+      updateMany: (...args: unknown[]) => updateStripeWebhookEvent(...args),
+      findUnique: vi.fn().mockResolvedValue({ status: "PROCESSED" }),
     },
+    $queryRaw: vi.fn().mockResolvedValue([{ now: new Date() }]),
+    // An event for an organization that no longer exists goes to review.
+    organization: { findUnique: async ({ where }: { where: { id: string } }) => ({ id: where.id }) },
     subscription: {
       findFirst: (...args: unknown[]) => findFirstSubscription(...args),
-      upsert: (...args: unknown[]) => upsertSubscription(...args),
-      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
-    organization: {
-      update: (...args: unknown[]) => updateOrganization(...args),
-    },
-    organizationSmsSettings: {
-      findUnique: (...args: unknown[]) => findUniqueOrganizationSmsSettings(...args),
-      upsert: (...args: unknown[]) => upsertOrganizationSmsSettings(...args),
-      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
-    },
-    contribution: {
-      create: (...args: unknown[]) => contributionCreate(...args),
-    },
+    orgMember: { findFirst: async ({ where }: { where: { id: string } }) => ({ id: where.id }) },
     // CORE-GIVE-C: the giving branches probe for a recurring schedule first;
     // null = NOT_GIVING, so every existing SaaS assertion is unchanged.
     recurringContributionSchedule: {
       findUnique: vi.fn().mockResolvedValue(null),
       findFirst: vi.fn().mockResolvedValue(null),
     },
-    paymentLink: {
-      update: (...args: unknown[]) => paymentLinkUpdate(...args),
-    },
-    duesCharge: {
-      findFirst: async (...args: unknown[]) => (lastCharge = await duesChargeFindFirst(...args)),
-    },
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
-        duesPayment: { create: (...args: unknown[]) => duesPaymentCreate(...args) },
-        // Fault 7: the charge is locked and read again inside the transaction.
+        $executeRaw: vi.fn().mockResolvedValue(1),
         $queryRaw: async () => (lastCharge ? [{ id: (lastCharge as { id: string }).id }] : []),
-        duesCharge: { findFirst: async () => lastCharge, update: (...args: unknown[]) => duesChargeUpdate(...args) },
+        stripeProcessedEffect: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        subscription: {
+          findUnique: vi.fn().mockResolvedValue(null),
+          findFirst: vi.fn().mockResolvedValue(null),
+          upsert: (...args: unknown[]) => upsertSubscription(...args),
+        },
+        organization: { update: (...args: unknown[]) => updateOrganization(...args) },
+        organizationSmsSettings: {
+          findUnique: (...args: unknown[]) => findUniqueOrganizationSmsSettings(...args),
+          upsert: (...args: unknown[]) => upsertOrganizationSmsSettings(...args),
+        },
+        campaign: { findFirst: async ({ where }: { where: { id: string } }) => ({ id: where.id }) },
+        event: { findFirst: async ({ where }: { where: { id: string } }) => ({ id: where.id }) },
+        contribution: { create: (...args: unknown[]) => contributionCreate(...args) },
+        paymentLink: { updateMany: (...args: unknown[]) => paymentLinkUpdate(...args) },
+        duesPayment: {
+          create: (...args: unknown[]) => duesPaymentCreate(...args),
+          findFirst: vi.fn().mockResolvedValue(null),
+        },
+        duesCharge: {
+          // Fault 7: the charge is read again after it is locked.
+          findFirst: async (...args: unknown[]) => (lastCharge = (await duesChargeFindFirst(...args)) ?? lastCharge),
+          update: (...args: unknown[]) => duesChargeUpdate(...args),
+        },
       }),
   },
 }));
@@ -73,8 +84,7 @@ vi.mock("@/lib/audit", () => ({
 
 const WEBHOOK_SECRET = "whsec_test_secret";
 
-// stripe.subscriptions.retrieve is called for checkout.session.completed with
-// a subscription attached; the real Stripe client would hit the network, so
+// The handler always asks Stripe for the subscription's current state; the real Stripe client would hit the network, so
 // the class is mocked wholesale except for the static/instance webhooks
 // helper, which is left real so signature construction in the route under
 // test behaves exactly like production.
@@ -84,16 +94,7 @@ vi.mock("stripe", async () => {
     static webhooks = actual.default.webhooks;
     webhooks = actual.default.webhooks;
     subscriptions = {
-      retrieve: vi.fn().mockResolvedValue({
-        id: "sub_1",
-        status: "active",
-        customer: "cus_1",
-        current_period_start: 1700000000,
-        current_period_end: 1702592000,
-        cancel_at_period_end: false,
-        items: { data: [] },
-        metadata: {},
-      }),
+      retrieve: (...args: unknown[]) => retrieveSubscription(...args),
     };
   }
   return { default: FakeStripe };
@@ -116,7 +117,19 @@ function buildSignedRequest(payload: object) {
 
 describe("Stripe platform webhook", () => {
   beforeEach(() => {
-    createStripeWebhookEvent.mockReset().mockResolvedValue({ id: "row-1" });
+    lastCharge = null;
+    createStripeWebhookEvent.mockReset().mockResolvedValue({ count: 1 });
+    updateStripeWebhookEvent.mockReset().mockResolvedValue({ count: 1 });
+    retrieveSubscription.mockReset().mockResolvedValue({
+      id: "sub_1",
+      status: "active",
+      customer: "cus_1",
+      current_period_start: 1700000000,
+      current_period_end: 1702592000,
+      cancel_at_period_end: false,
+      items: { data: [] },
+      metadata: { organizationId: "org_1" },
+    });
     findFirstSubscription.mockClear();
     upsertSubscription.mockClear();
     updateOrganization.mockClear();
@@ -165,13 +178,20 @@ describe("Stripe platform webhook", () => {
     const response = await POST(request);
     expect(response.status).toBe(200);
     expect(createStripeWebhookEvent).toHaveBeenCalledWith({
-      data: { stripeEventId: "evt_1", type: "customer.subscription.updated" },
+      data: [expect.objectContaining({ stripeEventId: "evt_1", type: "customer.subscription.updated", status: "PROCESSING" })],
+      skipDuplicates: true,
     });
+    expect(updateStripeWebhookEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "PROCESSED" }) })
+    );
     expect(upsertSubscription).toHaveBeenCalledTimes(1);
   });
 
   it("LAUNCH-BLOCKER E2E-2 (incomplete subscription state): maps Stripe's 'incomplete' status to our 'cancelled' status, deactivates the org, and does not treat it as active — the subscription-gate's SUBSCRIPTION_CANCELED denial reason for an org in this DB state is therefore correct end-to-end, not just an assumption at the gate layer", async () => {
     upsertSubscription.mockResolvedValueOnce({ id: "sub-record-1", status: "cancelled" });
+    retrieveSubscription.mockResolvedValueOnce({
+      id: "sub_1", status: "incomplete", customer: "cus_1", items: { data: [] }, metadata: { organizationId: "org_1" },
+    });
     const request = buildSignedRequest({
       id: "evt_incomplete",
       type: "customer.subscription.updated",
@@ -206,7 +226,8 @@ describe("Stripe platform webhook", () => {
   });
 
   it("skips reprocessing a duplicate event id without erroring", async () => {
-    createStripeWebhookEvent.mockRejectedValueOnce(new Error("Unique constraint failed on the fields: (`stripeEventId`)"));
+    createStripeWebhookEvent.mockResolvedValueOnce({ count: 0 }); // already in the ledger…
+    updateStripeWebhookEvent.mockResolvedValueOnce({ count: 0 }); // …and not failed or abandoned
 
     const request = buildSignedRequest({
       id: "evt_duplicate",
@@ -274,7 +295,7 @@ describe("Stripe platform webhook", () => {
     });
     expect(contributionCreate).not.toHaveBeenCalled();
     expect(paymentLinkUpdate).toHaveBeenCalledWith({
-      where: { id: "link_1" },
+      where: { id: "link_1", organizationId: "org_1" },
       data: { useCount: { increment: 1 } },
     });
   });
@@ -368,5 +389,9 @@ describe("Stripe platform webhook", () => {
     expect(logged.stripeEventType).toBe("customer.subscription.updated");
     expect(logged.stripeEventId).toBe("evt_processing_failure");
     expect(logged.error).toBe("unexpected DB error");
+    // Remembered as failed, so Stripe's retry is processed and not skipped.
+    expect(updateStripeWebhookEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "FAILED" }) })
+    );
   });
 });
