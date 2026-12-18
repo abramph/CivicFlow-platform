@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
+import { planLabel } from "@/lib/plans";
 import { formatDate, formatDateTime, formatEnumLabel } from "@/lib/formatting";
 import { getOrganizationDetail } from "@/lib/platform-operations/organizations";
 import { listOrganizationMembersForImpersonation } from "@/lib/platform-operations/impersonation";
@@ -79,7 +80,7 @@ export default async function PlatformOrganizationDetailPage({
           </div>
           <div>
             <p className="text-sm font-medium text-slate-700">Plan</p>
-            <p className="mt-1 text-sm text-slate-900">{formatEnumLabel(identity.plan)}</p>
+            <p className="mt-1 text-sm text-slate-900">{planLabel(identity.plan)}</p>
           </div>
           <div>
             <p className="text-sm font-medium text-slate-700">Created</p>
@@ -182,7 +183,7 @@ export default async function PlatformOrganizationDetailPage({
               <p className="text-sm font-medium text-slate-700">Status</p>
               <div className="mt-1"><StatusPill status={billing.latestSubscription.status} /></div>
             </div>
-            <StatCard label="Plan" value={formatEnumLabel(billing.latestSubscription.plan)} />
+            <StatCard label="Plan" value={planLabel(billing.latestSubscription.plan)} />
             <StatCard label="Current period end" value={formatDate(billing.latestSubscription.currentPeriodEnd)} />
             <StatCard label="Trial ends" value={formatDate(billing.latestSubscription.trialEndsAt)} />
             <StatCard label="Cancels at period end" value={billing.latestSubscription.cancelAtPeriodEnd ? "Yes" : "No"} />

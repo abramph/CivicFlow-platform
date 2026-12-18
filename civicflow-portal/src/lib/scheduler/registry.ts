@@ -222,10 +222,25 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     maxAttempts: 3,
     maxItemAgeHours: null,
     communicates: true,
-    caution: "Records payments and updates plans from the events it recovers, and can send what those events send (receipts, the failed-renewal notice to owners). Reads from Stripe; changes nothing there.",
+    caution: "Records payments and updates plans from the events it recovers, and can send what those events send (receipts). Billing e-mails are only planned here; the billing-notices job sends them. Reads from Stripe; changes nothing there.",
     handler: async () => {
       const { retryFailedStripeEvents, recoverMissedPlatformEvents, recoverMissedConnectEvents } = await import("@/lib/stripe-webhooks/recovery");
       return { failed: await retryFailedStripeEvents(), missed: await recoverMissedPlatformEvents(), missedConnected: await recoverMissedConnectEvents() };
+    },
+  },
+  {
+    key: "billing-notices",
+    title: "Subscription billing e-mails",
+    purpose: "Sends the e-mails a failed subscription renewal leads to (failure, day 3, day 6, suspension, payment received) to owners and billing administrators, after checking the subscription with Stripe again.",
+    intervalSeconds: 15 * MINUTE,
+    timeoutSeconds: 5 * MINUTE,
+    maxAttempts: 3,
+    maxItemAgeHours: 24,
+    communicates: true,
+    caution: "E-mails customers. Also needs BILLING_NOTICES_ENABLED=true; without it the job sends nothing. Reads from Stripe; changes nothing there.",
+    handler: async () => {
+      const { processDueBillingNotices } = await import("@/lib/billing/notices");
+      return processDueBillingNotices();
     },
   },
   {

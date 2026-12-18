@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import { getPlan, resolvePricingVertical, type FeatureKey, type PlanId, type CloudPlanId } from "@/lib/plans";
+import { getPlan, isPaidPlan, NO_PLAN, resolvePricingVertical, type FeatureKey, type PlanId, type CloudPlanId } from "@/lib/plans";
+import { accessDenialMessage, resolveOrganizationAccess, SubscriptionRequiredError } from "@/lib/subscription-gate";
 
 export interface TrialStatus {
   isInTrial: boolean;
@@ -35,14 +36,19 @@ export async function getOrgPlan(organizationId: string): Promise<PlanId> {
   // explicit, ID-keyed exemption (see the migration that sets it), never
   // inferred from the caller's identity, role, or PlatformAccess grant.
   if (org?.billingExempt) return "elite";
-  const plan = (org?.plan ?? "free") as PlanId;
+  const plan = (org?.plan ?? NO_PLAN) as PlanId;
   // During active trial, the org gets full access to its OWN vertical's
   // Cloud plan at no charge (not a hardcoded legacy tier) — a trialing PTA
   // org should see PTA branding/features during the trial, not "Essential".
-  if (plan === "free" && org?.trialEndsAt && org.trialEndsAt > new Date()) {
+  if (plan === NO_PLAN && org?.trialEndsAt && org.trialEndsAt > new Date()) {
     const vertical = resolvePricingVertical(org.primaryVertical ?? "COMMUNITY");
     return `${vertical.toLowerCase()}_monthly` as CloudPlanId;
   }
+  // A paid plan stays on record while its subscription is suspended (payment
+  // outstanding after the grace period) or ended, so the plan id alone does
+  // not entitle anything: the access gate decides. Suspended means no plan
+  // features at all — never a reduced "free" set.
+  if (isPaidPlan(plan) && !(await resolveOrganizationAccess(organizationId)).allowed) return NO_PLAN;
   return plan;
 }
 
@@ -62,7 +68,7 @@ export async function getTrialStatus(organizationId: string): Promise<TrialStatu
   const now = new Date();
   const trialEndsAt = org?.trialEndsAt ?? null;
   const isInTrial =
-    org?.plan === "free" && trialEndsAt !== null && trialEndsAt > now;
+    org?.plan === NO_PLAN && trialEndsAt !== null && trialEndsAt > now;
   const daysRemaining = isInTrial
     ? Math.ceil((trialEndsAt!.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
     : 0;
@@ -158,10 +164,13 @@ export async function requirePlanFeature(organizationId: string, feature: Featur
   const planId = await getOrgPlan(organizationId);
   const config = getPlan(planId);
   if (!config.limits[feature]) {
-    throw new PlanFeatureError(
-      feature,
-      `This feature is not included in your ${config.name} plan. Upgrade to access it.`
-    );
+    // No plan in effect: say why (trial over, suspended, ended) rather than
+    // pretend the organization is on a lesser plan.
+    if (planId === NO_PLAN) {
+      const access = await resolveOrganizationAccess(organizationId);
+      if (!access.allowed && access.reason) throw new SubscriptionRequiredError(access.reason, accessDenialMessage(access.reason));
+    }
+    throw new PlanFeatureError(feature, "Your organization's current plan does not include this feature.");
   }
 }
 

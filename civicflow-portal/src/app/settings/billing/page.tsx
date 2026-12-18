@@ -3,11 +3,12 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDate } from "@/lib/formatting";
-import { getPlan, resolvePricingVertical } from "@/lib/plans";
+import { getPlan, isPaidPlan, resolvePricingVertical } from "@/lib/plans";
 import { ManageBillingButton } from "@/components/app/BillingActions";
 import { BillingPlans } from "@/components/app/BillingPlans";
 import { SmsAddOnCard } from "@/components/app/SmsAddOnCard";
-import { checkMemberLimit, getTrialStatus } from "@/lib/plan-gate";
+import { checkMemberLimit, getOrgPlan, getTrialStatus } from "@/lib/plan-gate";
+import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 import { getAdminSeatSummary } from "@/lib/admin-seats";
 import { SUPPORT_EMAIL } from "@/lib/brand";
 
@@ -25,7 +26,7 @@ export default async function BillingSettingsPage({
   // owner can actually see pricing and subscribe.
   const { organizationId, role, can } = await requirePermission("billing:read", "redirect", { skipEntitlementGate: true });
 
-  const [organization, subscription, memberCheck, trial, adminSeats] = await Promise.all([
+  const [organization, subscription, memberCheck, trial, adminSeats, effectivePlanId, access] = await Promise.all([
     prisma.organization.findUnique({
       where: { id: organizationId },
       select: { id: true, name: true, plan: true, status: true, createdAt: true, billingExempt: true, primaryVertical: true },
@@ -37,9 +38,13 @@ export default async function BillingSettingsPage({
     checkMemberLimit(organizationId),
     getTrialStatus(organizationId),
     getAdminSeatSummary(organizationId),
+    getOrgPlan(organizationId),
+    resolveOrganizationAccess(organizationId),
   ]);
 
-  const currentPlanId = organization?.plan ?? "free";
+  // The plan in effect now. A suspended or ended subscription has none (its
+  // plan stays on record, shown below as the plan to restore).
+  const currentPlanId = effectivePlanId;
   const currentPlan = getPlan(currentPlanId);
   const canManageBilling = can("billing:manage");
   const isBillingExemptOrg = organization?.billingExempt ?? false;
@@ -50,8 +55,25 @@ export default async function BillingSettingsPage({
   // billing portal, not a new checkout session.
   const hasActiveSubscription = Boolean(
     subscription?.stripeCustomerId &&
-    ["active", "trialing", "past_due"].includes(subscription?.status ?? "")
+    ["active", "trialing", "past_due", "unpaid"].includes(subscription?.status ?? "")
   );
+  const suspended = !organization?.billingExempt && access.reason === "SUBSCRIPTION_PAST_DUE";
+  const inGracePeriod = Boolean(access.graceEndsAt);
+  const statusLabel = organization?.billingExempt
+    ? "Not required"
+    : suspended
+      ? "Suspended — payment outstanding"
+      : inGracePeriod
+        ? "Payment failed — grace period"
+        : trial.isInTrial
+          ? "Trial"
+          : access.reason === "TRIAL_EXPIRED"
+            ? "Trial ended"
+            : access.reason === "SUBSCRIPTION_CANCELED"
+              ? "Ended"
+              : subscription?.status === "active"
+                ? "Active"
+                : (subscription?.status ?? "No subscription");
 
   return (
     <main className="space-y-6">
@@ -82,7 +104,7 @@ export default async function BillingSettingsPage({
       ) : trial.isInTrial ? (
         <div className="rounded-xl border border-blue-200 bg-blue-50 px-5 py-4">
           <p className="text-sm font-semibold text-blue-900">
-            Free trial — {trial.daysRemaining} day{trial.daysRemaining === 1 ? "" : "s"} remaining
+            Trial — {trial.daysRemaining} day{trial.daysRemaining === 1 ? "" : "s"} remaining
           </p>
           <p className="mt-1 text-sm text-blue-700">
             You have full {trialPlan.name} access until{" "}
@@ -92,10 +114,37 @@ export default async function BillingSettingsPage({
         </div>
       ) : null}
 
+      {suspended ? (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-5 py-4">
+          <p className="text-sm font-semibold text-red-900">Your subscription is temporarily suspended</p>
+          <p className="mt-1 text-sm text-red-800">
+            A payment is outstanding and the seven-day grace period has ended. Your organization&apos;s records are
+            preserved. Update the payment method or pay the outstanding invoice in the billing portal below to restore
+            access, or <a href={`mailto:${SUPPORT_EMAIL}`} className="font-medium underline">contact Unestra Support</a>.
+          </p>
+        </div>
+      ) : inGracePeriod && access.graceEndsAt ? (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-4">
+          <p className="text-sm font-semibold text-amber-900">The latest subscription payment did not go through</p>
+          <p className="mt-1 text-sm text-amber-800">
+            Your subscription features remain available until {formatDate(access.graceEndsAt)}. Update the payment
+            method in the billing portal below before then.
+          </p>
+        </div>
+      ) : null}
+
       <div className="grid gap-4 md:grid-cols-4">
         <StatCard
           label="Current Plan"
-          value={isBillingExemptOrg ? "Internal (exempt)" : trial.isInTrial ? `${trialPlan.name} (trial)` : currentPlan.name}
+          value={
+            isBillingExemptOrg
+              ? "Internal (exempt)"
+              : trial.isInTrial
+                ? `${trialPlan.name} (trial)`
+                : suspended && organization && isPaidPlan(organization.plan)
+                  ? `${getPlan(organization.plan).name} (suspended)`
+                  : currentPlan.name
+          }
           helper={isBillingExemptOrg ? "Not a paying customer" : trial.isInTrial ? `Trial ends ${formatDate(trial.trialEndsAt)}` : currentPlan.description}
         />
         <StatCard
@@ -114,7 +163,7 @@ export default async function BillingSettingsPage({
         />
         <StatCard
           label="Subscription Status"
-          value={isBillingExemptOrg ? "Not required" : (subscription?.status ?? (trial.isInTrial ? "trial" : "none"))}
+          value={statusLabel}
         />
         <StatCard label="Your Role" value={role} />
       </div>

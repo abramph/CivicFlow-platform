@@ -1,7 +1,8 @@
 import type Stripe from "stripe";
 import type { SubscriptionStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { inGrace, nextGrace, runningGrace, type GraceChange } from "@/lib/billing/grace";
+import { inGrace, nextGrace } from "@/lib/billing/grace";
+import { closePendingNotices, planGraceNotices, planRecoveryNotice } from "@/lib/billing/notices";
 import { getPlan } from "@/lib/plans";
 import { SMS_ADDON } from "@/lib/sms-pricing";
 import { isSeatPriceId, isSmsAddOnPriceId, planFromPriceId } from "@/lib/stripe";
@@ -75,7 +76,7 @@ export function interpretSubscription(sub: Stripe.Subscription) {
 }
 
 export type SyncResult =
-  | { outcome: "synced"; orgId: string; record: { id: string; status: SubscriptionStatus }; unknownPrice: boolean; grace: GraceChange }
+  | { outcome: "synced"; orgId: string; record: { id: string; status: SubscriptionStatus }; unknownPrice: boolean }
   | { outcome: "stale"; orgId: string }
   | { outcome: "unmatched" }
   /** A member's recurring gift, which is never an organization's plan. */
@@ -107,6 +108,10 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
 
     // Seven days of grace after a failed renewal; repeated notices never extend it.
     const grace = nextGrace(status, existing, askedAt);
+    // Paid, or within its grace period. Otherwise the subscription is
+    // suspended (or ended): the organization keeps its plan on record and all
+    // of its data, and the access gate (subscription-gate.ts) refuses access
+    // until it is paid. There is no free plan to move it to.
     const entitled = isActive || inGrace({ status, graceEndsAt: grace.data.graceEndsAt }, askedAt);
 
     const data = {
@@ -128,6 +133,18 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
       select: { id: true, status: true },
     });
 
+    // The e-mails a failed renewal leads to are planned here, in the same
+    // transaction, and sent later by the billing-notices job.
+    if (grace.started) {
+      await closePendingNotices(tx, record.id, "new_payment_failure");
+      await planGraceNotices(tx, { organizationId: orgId, subscriptionId: record.id, ...grace.started });
+    } else if (grace.recovered) {
+      await closePendingNotices(tx, record.id, "payment_recovered");
+      await planRecoveryNotice(tx, { organizationId: orgId, subscriptionId: record.id, paymentFailedAt: grace.recovered.paymentFailedAt, now: askedAt });
+    } else if (grace.ended) {
+      await closePendingNotices(tx, record.id, `subscription_${status}`);
+    }
+
     // An organization can have old subscriptions beside its current one. The
     // end of an old one must not take away what the current one pays for.
     const current = entitled
@@ -136,15 +153,20 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
           where: { organizationId: orgId, status: { in: ["active", "trialing"] }, NOT: { stripeSubscriptionId: sub.id } },
           select: { id: true },
         });
-    if (current) return { outcome: "synced", orgId, record, unknownPrice, grace: runningGrace(status, grace.data, askedAt) };
+    if (current) return { outcome: "synced", orgId, record, unknownPrice };
 
+    // The plan the organization pays (or paid) for stays on record whether or
+    // not it is entitled right now; entitlement is decided by the gate.
     await tx.organization.update({
       where: { id: orgId },
-      data: { plan: entitled ? plan : "free", seatLimit: entitled ? seatLimit : null },
+      data: { plan, seatLimit },
     });
 
     // The text add-on follows Stripe too, even when it was changed in the
-    // Stripe dashboard. It ends with the subscription that carries it.
+    // Stripe dashboard. It is billed on this subscription, so it is part of it
+    // while the subscription exists and ends with it. Whether texts may be
+    // sent right now also depends on the subscription being paid or in grace:
+    // see smsEntitled() in src/lib/billing/entitlement.ts.
     const smsActive = Boolean(smsItem) && status !== "cancelled";
     const sms = await tx.organizationSmsSettings.findUnique({ where: { organizationId: orgId } });
     const rolledOver =
@@ -167,6 +189,6 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
         ...(rolledOver ? { smsUsedThisPeriod: 0, smsBillingPeriodStart: currentPeriodStart, smsBillingPeriodEnd: currentPeriodEnd } : {}),
       },
     });
-    return { outcome: "synced", orgId, record, unknownPrice, grace: runningGrace(status, grace.data, askedAt) };
+    return { outcome: "synced", orgId, record, unknownPrice };
   });
 }

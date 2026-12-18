@@ -30,8 +30,10 @@ Plan IDs, names, prices, and Stripe price-env-key references are unchanged by th
 Both are caught centrally in `withApiErrorHandling` (`src/lib/api-route.ts`) and serialized as:
 
 ```json
-{ "ok": false, "error": "This feature is not included in your Free plan. Upgrade to access it.", "code": "PLAN_FEATURE_REQUIRED", "feature": "advancedReports" }
+{ "ok": false, "error": "Your organization's current plan does not include this feature.", "code": "PLAN_FEATURE_REQUIRED", "feature": "advancedReports" }
 ```
+
+Unestra has a trial and paid plans, and **no free plan**. When no plan is in effect — the trial has ended, or a paid subscription is suspended (payment outstanding after its seven-day grace period) or has ended — `requirePlanFeature` throws `SubscriptionRequiredError` instead (`status: 402`, `code: "ORGANIZATION_SUBSCRIPTION_REQUIRED"`, with the gate's `reason`), never a "not included in your plan" message. The stored `Organization.plan` value `"free"` is only the database marker for "no paid plan in effect"; it grants nothing and is shown as "No active subscription". A suspended organization keeps its paid plan on record and all of its data; paying restores access. See `src/lib/billing/grace.ts` and `src/lib/billing/notices.ts`.
 
 Any route calling `requirePlanFeature`/`requireMemberSlot`/`requireSeatSlot` must be wrapped in `withApiErrorHandling` (not the narrower `withForbiddenHandler`, which only understands `ForbiddenError`) or the thrown error will surface as an unhandled 500 instead of this contract.
 

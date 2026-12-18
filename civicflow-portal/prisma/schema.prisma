@@ -697,9 +697,10 @@ model Organization {
   createdAt                    DateTime              @default(now())
   updatedAt                    DateTime              @updatedAt
 
-  memberships   OrganizationMembership[]
-  subscriptions Subscription[]
-  auditEvents   AuditEvent[]
+  memberships    OrganizationMembership[]
+  subscriptions  Subscription[]
+  billingNotices BillingNotice[]
+  auditEvents    AuditEvent[]
 
   // Scoped data models
   members                     OrgMember[]
@@ -1076,10 +1077,62 @@ model Subscription {
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  billingNotices BillingNotice[]
 
   @@index([organizationId])
   @@index([stripeCustomerId])
+}
+
+/// The billing e-mails a failed renewal leads to (src/lib/billing/notices.ts).
+enum BillingNoticeKind {
+  PAYMENT_FAILED
+  REMINDER_DAY_3
+  FINAL_REMINDER_DAY_6
+  GRACE_EXPIRED
+  PAYMENT_RECOVERED
+}
+
+enum BillingNoticeStatus {
+  PENDING
+  SENT
+  CANCELLED
+  SKIPPED
+  FAILED
+}
+
+/// One planned billing e-mail. Written in the same transaction as the
+/// subscription change that calls for it, and sent later by the
+/// billing-notices job, which first checks the subscription again. The unique
+/// key (subscription, failure, kind) means each e-mail exists once per failed
+/// renewal however many Stripe events arrive. Rows are kept as the history.
+model BillingNotice {
+  id              String              @id @default(cuid())
+  organizationId  String
+  subscriptionId  String
+  /// When the failure that started this grace period was learned; identifies the episode.
+  paymentFailedAt DateTime
+  kind            BillingNoticeKind
+  status          BillingNoticeStatus @default(PENDING)
+  dueAt           DateTime
+  graceEndsAt     DateTime?
+  attempts        Int                 @default(0)
+  lockedUntil     DateTime?
+  /// User ids already e-mailed, so a retry after a partial failure does not repeat them.
+  deliveredTo     String[]            @default([])
+  recipientCount  Int                 @default(0)
+  sentAt          DateTime?
+  closedReason    String?
+  lastError       String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriptionId, paymentFailedAt, kind])
+  @@index([status, dueAt])
+  @@index([organizationId])
 }
 
 /// Idempotency guard for /api/webhooks/stripe. Stripe may redeliver the same

@@ -1,3 +1,4 @@
+import { NO_PLAN } from "@/lib/plans";
 import { requireAuth } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
@@ -74,7 +75,8 @@ export async function POST(request: Request) {
         state: normalizeOptionalText(input.state) ?? null,
         zipCode: normalizeOptionalText(input.zipCode) ?? null,
         country: normalizeOptionalText(input.country) ?? null,
-        plan: "free",
+        // No paid plan yet: the organization starts its one 30-day trial.
+        plan: NO_PLAN,
         trialEndsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         status: "active",
       },

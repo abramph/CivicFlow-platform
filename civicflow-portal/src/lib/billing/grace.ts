@@ -1,99 +1,71 @@
-import type { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/prisma";
-
 /**
  * Seven days of grace after a failed renewal (decided by APH Technologies on
- * 2026-12-16). Stripe usually tries a failed renewal again over several days;
- * until now the organization dropped to the free plan at the first failure.
+ * 2026-12-16; corrected 2026-12-18: Unestra has no free plan, so the end of
+ * grace suspends the subscription instead of moving the organization to one).
  *
  *  - The first failure starts the grace period: the organization keeps its
  *    plan and access for seven days from when we learned of it.
- *  - Further failures, and repeated or late copies of the same notice, never
- *    start or extend it: it is set only when none is running.
+ *  - Further failures, Stripe giving up ("unpaid"), and repeated or late
+ *    copies of the same notice never start or extend it.
  *  - A successful payment ends it and nothing is lost.
- *  - When it runs out, access ends at that moment (checked against the clock
- *    on every request, like a trial), without waiting for any job.
+ *  - When it runs out, the subscription is suspended at that moment (checked
+ *    against the clock on every request, like a trial), without waiting for
+ *    any job. The organization keeps its plan on record and all of its data;
+ *    paying restores access.
  *  - A cancelled subscription has no grace.
- *  - The organization's owners and administrators are told once, when it
- *    starts.
+ *  - The e-mails this leads to are planned in src/lib/billing/notices.ts.
  */
 export const GRACE_PERIOD_DAYS = 7;
-const GRACE_MS = GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const GRACE_MS = GRACE_PERIOD_DAYS * DAY_MS;
+
+/** A subscription whose renewal failed: Stripe is retrying, or has stopped. */
+export function isPaymentOutstanding(status: string | null | undefined): boolean {
+  return status === "past_due" || status === "unpaid";
+}
 
 export type GraceChange = { graceEndsAt: Date; paymentFailedAt: Date } | null;
 
-/** The grace period running for a subscription, if any; used to send the
- *  owners' notice once per grace period, also when the first try failed. */
-export function runningGrace(status: string, data: { graceEndsAt: Date | null; paymentFailedAt: Date | null }, now: Date): GraceChange {
-  if (!inGrace({ status, graceEndsAt: data.graceEndsAt }, now) || !data.paymentFailedAt) return null;
-  return { graceEndsAt: data.graceEndsAt as Date, paymentFailedAt: data.paymentFailedAt };
-}
-
 /**
  * The grace fields for a subscription after Stripe reports `status`.
- * `previous` is what is stored now. Returns the fields to write and whether a
- * grace period has just started.
+ * `previous` is what is stored now. Returns the fields to write, whether a
+ * grace period has just started, and whether a grace period has just ended
+ * with a successful payment.
  */
 export function nextGrace(
   status: string,
   previous: { status?: string | null; graceEndsAt: Date | null; paymentFailedAt: Date | null } | null,
   learnedAt: Date
-): { data: { graceEndsAt: Date | null; paymentFailedAt: Date | null }; started: GraceChange } {
-  if (status === "past_due") {
-    if (previous?.graceEndsAt) return { data: { graceEndsAt: previous.graceEndsAt, paymentFailedAt: previous.paymentFailedAt }, started: null };
-    // Already past due before grace existed (or with its grace cleared by Stripe
-    // giving up): no grace now. Only a failure after a paid period starts one.
-    if (previous?.status === "past_due" || previous?.status === "unpaid") return { data: { graceEndsAt: null, paymentFailedAt: previous.paymentFailedAt }, started: null };
+): {
+  data: { graceEndsAt: Date | null; paymentFailedAt: Date | null };
+  started: GraceChange;
+  recovered: { paymentFailedAt: Date } | null;
+  ended: { paymentFailedAt: Date } | null;
+} {
+  if (isPaymentOutstanding(status)) {
+    if (previous?.graceEndsAt) {
+      return { data: { graceEndsAt: previous.graceEndsAt, paymentFailedAt: previous.paymentFailedAt }, started: null, recovered: null, ended: null };
+    }
+    // Already outstanding before grace existed: no grace now. Only a failure
+    // after a paid period starts one.
+    if (isPaymentOutstanding(previous?.status)) {
+      return { data: { graceEndsAt: null, paymentFailedAt: previous?.paymentFailedAt ?? null }, started: null, recovered: null, ended: null };
+    }
     const graceEndsAt = new Date(learnedAt.getTime() + GRACE_MS);
-    return { data: { graceEndsAt, paymentFailedAt: learnedAt }, started: { graceEndsAt, paymentFailedAt: learnedAt } };
+    return { data: { graceEndsAt, paymentFailedAt: learnedAt }, started: { graceEndsAt, paymentFailedAt: learnedAt }, recovered: null, ended: null };
   }
-  if (status === "unpaid") {
-    // Stripe gave up retrying: keep the dates for the record; the status alone denies access.
-    return { data: { graceEndsAt: previous?.graceEndsAt ?? null, paymentFailedAt: previous?.paymentFailedAt ?? null }, started: null };
-  }
-  // Paid again, trialing or cancelled: no grace.
-  return { data: { graceEndsAt: null, paymentFailedAt: null }, started: null };
+  const failedAt = previous?.paymentFailedAt ?? null;
+  const paid = status === "active";
+  return {
+    data: { graceEndsAt: null, paymentFailedAt: null },
+    started: null,
+    recovered: paid && failedAt ? { paymentFailedAt: failedAt } : null,
+    ended: !paid && failedAt ? { paymentFailedAt: failedAt } : null,
+  };
 }
 
 export function inGrace(subscription: { status: string; graceEndsAt: Date | null }, now: Date): boolean {
-  return subscription.status === "past_due" && Boolean(subscription.graceEndsAt) && (subscription.graceEndsAt as Date).getTime() > now.getTime();
+  return isPaymentOutstanding(subscription.status) && Boolean(subscription.graceEndsAt) && (subscription.graceEndsAt as Date).getTime() > now.getTime();
 }
 
-/**
- * Tells the organization's owners and administrators that a renewal failed
- * and until when their plan continues. No amount and no card details: the
- * billing page shows those to people allowed to see them.
- */
-export async function notifyGraceStarted(tx: Prisma.TransactionClient, organizationId: string, graceEndsAt: Date) {
-  const [organization, admins] = await Promise.all([
-    tx.organization.findUnique({ where: { id: organizationId }, select: { name: true } }),
-    tx.organizationMembership.findMany({
-      where: { organizationId, status: "active", role: { in: ["ORG_OWNER", "ORG_ADMIN"] } },
-      select: { user: { select: { email: true } } },
-    }),
-  ]);
-  const recipients = [...new Set(admins.map((row) => row.user?.email).filter((email): email is string => Boolean(email)))];
-  if (recipients.length === 0) return 0;
-  const { sendEmail } = await import("@/lib/mail");
-  const { getServerEnv } = await import("@/lib/env");
-  const base = getServerEnv().NEXTAUTH_URL.replace(/\/+$/, "");
-  const until = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" }).format(graceEndsAt);
-  const name = organization?.name ?? "your organization";
-  const text = [
-    `The latest payment for ${name}'s Unestra plan did not go through.`,
-    "",
-    `Your plan and everything in it continue until ${until}. Stripe will try the payment again during that time.`,
-    `To keep access after ${until}, please check the payment method: ${base}/settings/billing`,
-    "",
-    "If the payment goes through, nothing changes and no data is lost.",
-  ].join("\n");
-  for (const to of recipients) {
-    await sendEmail({ to, subject: "Action needed: update your Unestra payment method", text });
-  }
-  return recipients.length;
-}
-
-export async function graceForOrganization(organizationId: string, now: Date = new Date()) {
-  const rows = await prisma.subscription.findMany({ where: { organizationId, status: "past_due", graceEndsAt: { gt: now } }, select: { graceEndsAt: true }, orderBy: { graceEndsAt: "asc" }, take: 1 });
-  return rows[0]?.graceEndsAt ?? null;
-}
+export const graceDay = (paymentFailedAt: Date, day: number) => new Date(paymentFailedAt.getTime() + day * DAY_MS);

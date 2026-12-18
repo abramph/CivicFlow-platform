@@ -37,15 +37,6 @@ async function syncAndAudit(
     return;
   }
   if (result.outcome === "stale") return;
-  if (result.grace) {
-    // Once per grace period, however many notices arrive. If sending fails the
-    // marker isn't kept, so the event fails and the notice is sent on its retry.
-    const grace = result.grace;
-    const { notifyGraceStarted } = await import("@/lib/billing/grace");
-    await recordOnce(`grace-notice:${stripeSubscriptionId}:${grace.paymentFailedAt.toISOString()}`, event.id, async (tx) => {
-      await notifyGraceStarted(tx, result.orgId, grace.graceEndsAt);
-    });
-  }
   if (result.unknownPrice) {
     console.error(JSON.stringify({ event: "stripe_unknown_plan_price", stripeEventId: event.id, stripeSubscriptionId, organizationId: result.orgId }));
     context.review("The subscription's price isn't one of the configured plans");

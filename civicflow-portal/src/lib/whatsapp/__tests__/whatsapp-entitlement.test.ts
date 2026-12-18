@@ -89,14 +89,14 @@ describe("getWhatsAppEntitlement", () => {
     expect(result.reason).toMatch(/not active/);
   });
 
-  it("allows an org with the add-on active and a past_due subscription", async () => {
+  it("allows an org with the add-on active and a past_due subscription within its grace period", async () => {
     findUniqueWhatsAppSettings.mockResolvedValueOnce({
       whatsappAddOnActive: true,
       whatsappMonthlyLimit: 500,
       whatsappUsedThisPeriod: 10,
       whatsappBillingPeriodEnd: new Date(Date.now() + 100_000),
     });
-    findFirstSubscription.mockResolvedValueOnce({ status: "past_due" });
+    findFirstSubscription.mockResolvedValueOnce({ status: "past_due", graceEndsAt: new Date(Date.now() + 86_400_000) });
     const result = await getWhatsAppEntitlement("org-a");
     expect(result.allowed).toBe(true);
     expect(result.remaining).toBe(490);

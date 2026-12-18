@@ -216,12 +216,12 @@ describe("Stripe platform webhook", () => {
     expect(upsertArgs.create.status).toBe("cancelled");
     expect(upsertArgs.update.status).toBe("cancelled");
 
-    // isActive is false for "incomplete", so the org's plan reverts to
-    // "free" and its seatLimit clears — the same downgrade path a real
-    // cancellation takes, confirming "incomplete" is never treated as a
-    // grant of access anywhere in the webhook handler either.
-    expect(updateOrganization).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ plan: "free", seatLimit: null }) })
+    // Unestra has no free plan: the organization is never moved to one. Its
+    // plan stays on record, and the stored "cancelled" status is what makes
+    // the access gate refuse (SUBSCRIPTION_CANCELED) — "incomplete" is never
+    // a grant of access.
+    expect(updateOrganization).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ plan: "free" }) })
     );
   });
 

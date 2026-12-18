@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
+import { activePlans, planLabel } from "@/lib/plans";
 import { formatDate, formatEnumLabel } from "@/lib/formatting";
 import { listOrganizations, type OrganizationSortField } from "@/lib/platform-operations/organizations";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
@@ -71,9 +72,12 @@ export default async function PlatformOrganizationsPage({
             <span>Plan</span>
             <select name="plan" defaultValue={plan} className={inputClass}>
               <option value="">All plans</option>
-              <option value="free">Free</option>
-              <option value="essential">Essential</option>
-              <option value="elite">Elite</option>
+              <option value="free">No active subscription (trial or none)</option>
+              {activePlans().map((p) => (
+                <option key={p.id} value={p.id}>{p.name} ({p.interval === "year" ? "annual" : "monthly"})</option>
+              ))}
+              <option value="essential">Essential (legacy)</option>
+              <option value="elite">Elite (legacy)</option>
             </select>
           </label>
           <label className="space-y-2 text-sm font-medium text-slate-900">
@@ -147,7 +151,7 @@ export default async function PlatformOrganizationsPage({
                         {getVerticalTerminology(org.primaryVertical).productLabel}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatEnumLabel(org.plan)}</td>
+                    <td className="px-4 py-3 text-slate-900">{planLabel(org.plan)}</td>
                     <td className="px-4 py-3"><StatusPill status={org.status} /></td>
                     <td className="px-4 py-3 text-slate-900">
                       {org.billingExempt ? "Not required" : org.latestSubscriptionStatus ? formatEnumLabel(org.latestSubscriptionStatus) : "None"}

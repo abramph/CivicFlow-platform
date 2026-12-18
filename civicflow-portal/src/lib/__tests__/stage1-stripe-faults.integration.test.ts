@@ -142,7 +142,9 @@ describe.skipIf(!RUN)("stage 1 Stripe webhook faults — real database", () => {
     await deliver(event("customer.subscription.deleted", canceled));
     await deliver(event("customer.subscription.updated", sub(id, org.id)));
     expect((await prisma.subscription.findUniqueOrThrow({ where: { stripeSubscriptionId: id } })).status).toBe("cancelled");
-    expect((await prisma.organization.findUniqueOrThrow({ where: { id: org.id } })).plan).toBe("free");
+    // No free plan: access ends through the cancelled status; the plan stays on record.
+    const { resolveOrganizationAccess } = await import("@/lib/subscription-gate");
+    expect(await resolveOrganizationAccess(org.id)).toMatchObject({ allowed: false, reason: "SUBSCRIPTION_CANCELED" });
   });
 
   it("the end of an old subscription does not take away a newer one's plan", async () => {

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
+import { planLabel } from "@/lib/plans";
 import { formatDate, formatCurrency, formatEnumLabel } from "@/lib/formatting";
 import { listSubscriptions, getBillingOperationsSummary } from "@/lib/platform-operations/billing";
 import { Breadcrumbs, Pagination, StatusPill, MetricValue, EmptyState } from "@/components/admin/OperationsUI";
@@ -81,7 +82,7 @@ export default async function PlatformBillingPage({
                   <Link href={`/admin/platform/organizations/${o.organizationId}`} className="font-semibold text-emerald-700 hover:underline">
                     {o.organizationName}
                   </Link>
-                  <span className="text-slate-700">{formatEnumLabel(o.plan)}</span>
+                  <span className="text-slate-700">{planLabel(o.plan)}</span>
                 </li>
               ))}
             </ul>
@@ -97,7 +98,7 @@ export default async function PlatformBillingPage({
         <div className="flex flex-wrap gap-2">
           {summary.planDistribution.map((p) => (
             <span key={p.plan} className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-800">
-              {formatEnumLabel(p.plan)}: {p.count}
+              {planLabel(p.plan)}: {p.count}
             </span>
           ))}
         </div>
@@ -158,7 +159,7 @@ export default async function PlatformBillingPage({
                         {sub.organizationName}
                       </Link>
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatEnumLabel(sub.plan)}</td>
+                    <td className="px-4 py-3 text-slate-900">{planLabel(sub.plan)}</td>
                     <td className="px-4 py-3"><StatusPill status={sub.status} /></td>
                     <td className="px-4 py-3 text-slate-700">{formatDate(sub.currentPeriodEnd)}</td>
                     <td className="px-4 py-3">

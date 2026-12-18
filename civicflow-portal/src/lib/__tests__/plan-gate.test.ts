@@ -25,7 +25,18 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-beforeEach(() => vi.clearAllMocks());
+// The access gate has its own tests (subscription-gate.test.ts); here it says
+// "allowed" unless a test says otherwise.
+const resolveOrganizationAccess = vi.fn();
+vi.mock("@/lib/subscription-gate", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  resolveOrganizationAccess: (...args: unknown[]) => resolveOrganizationAccess(...args),
+}));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  resolveOrganizationAccess.mockResolvedValue({ allowed: true, reason: null });
+});
 
 describe("billing exemption does not transfer across an organization switch", () => {
   it("isBillingExempt is re-queried fresh per organizationId — switching from an exempt org to a non-exempt one returns false, not a cached true", async () => {
@@ -347,5 +358,39 @@ describe("requirePlanFeature — the authoritative backend gate", () => {
     await expect(requirePlanFeature("org-not-entitled", "apiAccess")).rejects.toThrow();
     expect(findUnique).toHaveBeenNthCalledWith(1, { where: { id: "org-entitled" }, select: { plan: true, trialEndsAt: true, billingExempt: true, primaryVertical: true } });
     expect(findUnique).toHaveBeenNthCalledWith(2, { where: { id: "org-not-entitled" }, select: { plan: true, trialEndsAt: true, billingExempt: true, primaryVertical: true } });
+  });
+});
+
+describe("no free plan: a suspended or ended paid subscription grants nothing", () => {
+  it("getOrgPlan returns the no-plan marker for a paid plan whose subscription is suspended", async () => {
+    findUnique.mockResolvedValueOnce({ plan: "pta_monthly", trialEndsAt: null, billingExempt: false, primaryVertical: "PTA" });
+    resolveOrganizationAccess.mockResolvedValueOnce({ allowed: false, reason: "SUBSCRIPTION_PAST_DUE" });
+    const { getOrgPlan } = await import("../plan-gate");
+    expect(await getOrgPlan("org-1")).toBe("free");
+  });
+
+  it("requirePlanFeature explains the suspension (402) instead of naming a lesser plan", async () => {
+    findUnique.mockResolvedValue({ plan: "pta_monthly", trialEndsAt: null, billingExempt: false, primaryVertical: "PTA" });
+    resolveOrganizationAccess.mockResolvedValue({ allowed: false, reason: "SUBSCRIPTION_PAST_DUE" });
+    const { requirePlanFeature } = await import("../plan-gate");
+    const { SubscriptionRequiredError } = await import("@/lib/subscription-gate");
+    const error = await requirePlanFeature("org-1", "emailCampaigns").catch((e) => e);
+    expect(error).toBeInstanceOf(SubscriptionRequiredError);
+    expect(error.status).toBe(402);
+    expect(error.message).toMatch(/temporarily suspended/);
+    expect(error.message).not.toMatch(/free/i);
+  });
+
+  it("a trial that ended is reported as such, not as a free plan", async () => {
+    findUnique.mockResolvedValue({ plan: "free", trialEndsAt: new Date(Date.now() - 1000), billingExempt: false, primaryVertical: "PTA" });
+    resolveOrganizationAccess.mockResolvedValue({ allowed: false, reason: "TRIAL_EXPIRED" });
+    const { requirePlanFeature } = await import("../plan-gate");
+    await expect(requirePlanFeature("org-1", "pdfExport")).rejects.toThrow(/trial has ended/);
+  });
+
+  it("the no-plan marker is never shown as \"Free\"", async () => {
+    const { planLabel, getPlan } = await import("@/lib/plans");
+    expect(planLabel("free")).toBe("No active subscription");
+    expect(getPlan("free").name).not.toMatch(/free/i);
   });
 });

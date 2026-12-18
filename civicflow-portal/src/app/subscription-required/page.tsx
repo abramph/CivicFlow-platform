@@ -2,8 +2,9 @@ import { redirect } from "next/navigation";
 import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
-import { resolvePricingVertical } from "@/lib/plans";
+import { NO_PLAN, resolvePricingVertical } from "@/lib/plans";
 import { BillingPlans } from "@/components/app/BillingPlans";
+import { ManageBillingButton } from "@/components/app/BillingActions";
 import { LogoutButton } from "@/components/LogoutButton";
 import { SUPPORT_EMAIL } from "@/lib/brand";
 
@@ -39,6 +40,26 @@ export default async function SubscriptionRequiredPage() {
 
   const canManageBilling = can("billing:manage");
   const pricingVertical = resolvePricingVertical(organization.primaryVertical);
+  // A suspended paid subscription is put right in Stripe's billing portal
+  // (update the card, pay the open invoice); a new checkout would start a
+  // second subscription. A trial that ended, or a subscription that ended,
+  // needs a new subscription. Unestra has no free plan, and a trial is never
+  // restarted automatically.
+  const suspended = access.reason === "SUBSCRIPTION_PAST_DUE";
+  const heading =
+    access.reason === "TRIAL_EXPIRED"
+      ? "Your Unestra trial has ended"
+      : suspended
+        ? "Your Unestra subscription is temporarily suspended"
+        : access.reason === "SUBSCRIPTION_CANCELED"
+          ? "Your Unestra subscription has ended"
+          : "Your organization needs an active Unestra subscription";
+  const explanation =
+    access.reason === "TRIAL_EXPIRED"
+      ? "Choose a subscription plan to continue using your organization's workspace."
+      : suspended
+        ? "A subscription payment is outstanding and the seven-day grace period has ended. Update the payment method or pay the outstanding invoice in the billing portal to restore access."
+        : "Choose a subscription plan to restore access to your organization's workspace.";
 
   return (
     <main className="flex min-h-screen flex-col items-center bg-slate-50 px-6 py-16">
@@ -49,29 +70,40 @@ export default async function SubscriptionRequiredPage() {
 
         {canManageBilling ? (
           <>
-            <h1 className="text-2xl font-bold text-slate-950">Your Unestra trial has ended</h1>
-            <p className="mt-3 text-slate-600">
-              Choose a plan to restore access to your organization&apos;s workspace. Your organization&apos;s
-              data remains preserved and will become available again after your subscription is active.
+            <h1 className="text-2xl font-bold text-slate-950">{heading}</h1>
+            <p className="mt-3 text-slate-600">{explanation}</p>
+            <p className="mt-2 text-slate-600">
+              Your organization&apos;s records, financial history, settings and membership information remain preserved,
+              and access is restored as soon as the subscription is paid.
             </p>
           </>
         ) : (
           <>
-            <h1 className="text-2xl font-bold text-slate-950">This organization&apos;s Unestra access is currently inactive</h1>
-            <p className="mt-3 text-slate-600">Please contact an organization administrator for assistance.</p>
+            <h1 className="text-2xl font-bold text-slate-950">
+              {suspended ? "This organization's Unestra access is temporarily suspended" : "This organization's Unestra access is currently inactive"}
+            </h1>
+            <p className="mt-3 text-slate-600">
+              Your organization&apos;s information is preserved. Please contact an organization owner or billing administrator.
+            </p>
           </>
         )}
       </div>
 
       {canManageBilling ? (
         <div className="mt-10 w-full max-w-3xl text-left">
-          <BillingPlans
-            vertical={pricingVertical}
-            currentPlanId={organization.plan}
-            isInTrial={false}
-            hasActiveSubscription={false}
-            canManageBilling={canManageBilling}
-          />
+          {suspended ? (
+            <div className="flex justify-center">
+              <ManageBillingButton hasSubscription />
+            </div>
+          ) : (
+            <BillingPlans
+              vertical={pricingVertical}
+              currentPlanId={NO_PLAN}
+              isInTrial={false}
+              hasActiveSubscription={false}
+              canManageBilling={canManageBilling}
+            />
+          )}
           <p className="mt-6 text-center text-sm text-slate-600">
             Questions about billing?{" "}
             <a href={`mailto:${SUPPORT_EMAIL}`} className="font-medium text-emerald-700 hover:underline">

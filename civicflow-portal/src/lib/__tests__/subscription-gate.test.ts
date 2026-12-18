@@ -10,7 +10,7 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-import { resolveOrganizationAccess, assertOrganizationAccess, SubscriptionRequiredError } from "@/lib/subscription-gate";
+import { resolveOrganizationAccess, assertOrganizationAccess, accessDenialMessage, SubscriptionRequiredError } from "@/lib/subscription-gate";
 
 const NOW = new Date("2026-08-21T12:00:00.000Z");
 
@@ -117,14 +117,30 @@ describe("resolveOrganizationAccess — the canonical access decision", () => {
     expect(result.reason).toBe("SUBSCRIPTION_CANCELED");
   });
 
-  it("denies an unpaid/incomplete-style subscription", async () => {
+  it("denies an unpaid subscription after its grace period as a suspension (payment outstanding)", async () => {
     findUniqueOrganization.mockResolvedValue({ billingExempt: false, trialEndsAt: null });
-    findManySubscription.mockResolvedValue([{ status: "unpaid" }]);
+    findManySubscription.mockResolvedValue([{ status: "unpaid", graceEndsAt: new Date(NOW.getTime() - 1000) }]);
 
     const result = await resolveOrganizationAccess("org-1", NOW);
 
     expect(result.allowed).toBe(false);
-    expect(result.reason).toBe("SUBSCRIPTION_INCOMPLETE");
+    expect(result.reason).toBe("SUBSCRIPTION_PAST_DUE");
+    expect(accessDenialMessage("SUBSCRIPTION_PAST_DUE")).toMatch(/temporarily suspended/);
+  });
+
+  it("allows past_due and unpaid subscriptions while their seven-day grace runs", async () => {
+    findUniqueOrganization.mockResolvedValue({ billingExempt: false, trialEndsAt: null });
+    for (const status of ["past_due", "unpaid"]) {
+      findManySubscription.mockResolvedValueOnce([{ status, graceEndsAt: new Date(NOW.getTime() + 1000) }]);
+      expect(await resolveOrganizationAccess("org-1", NOW)).toMatchObject({ allowed: true, subscriptionStatus: status });
+    }
+  });
+
+  it("no denial message mentions a free plan, and every one says the records are kept", async () => {
+    for (const reason of ["TRIAL_EXPIRED", "SUBSCRIPTION_REQUIRED", "SUBSCRIPTION_PAST_DUE", "SUBSCRIPTION_CANCELED", "SUBSCRIPTION_INCOMPLETE"] as const) {
+      expect(accessDenialMessage(reason)).not.toMatch(/free/i);
+      expect(accessDenialMessage(reason)).toMatch(/preserved/);
+    }
   });
 
   it("denies Stripe's own 'trialing' subscription status — Unestra never sets a Stripe trial period, so a real subscription observed in this state is never treated as active-equivalent", async () => {
