@@ -166,7 +166,7 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
     // Stripe dashboard. It is billed on this subscription, so it is part of it
     // while the subscription exists and ends with it. Whether texts may be
     // sent right now also depends on the subscription being paid or in grace:
-    // see smsEntitled() in src/lib/billing/entitlement.ts.
+    // see getSmsEntitlement() in src/lib/sms-entitlement.ts.
     const smsActive = Boolean(smsItem) && status !== "cancelled";
     const sms = await tx.organizationSmsSettings.findUnique({ where: { organizationId: orgId } });
     const rolledOver =

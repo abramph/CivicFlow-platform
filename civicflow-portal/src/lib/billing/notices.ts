@@ -405,11 +405,31 @@ export async function processDueBillingNotices(
         supportEmail: SUPPORT_EMAIL,
       });
       const delivered = new Set(notice.deliveredTo);
+      let stoppedBy: string | null = null;
       for (const recipient of recipients) {
         if (delivered.has(recipient.userId)) continue;
+        // A payment received meanwhile cancels the notice: no further copies.
+        const current = await prisma.billingNotice.findUnique({ where: { id: notice.id }, select: { status: true } });
+        if (current?.status !== "PENDING") {
+          stoppedBy = current?.status ?? "missing";
+          break;
+        }
         await sendEmail({ to: recipient.email, subject: message.subject, text: message.text });
         delivered.add(recipient.userId);
         await prisma.billingNotice.update({ where: { id: notice.id }, data: { deliveredTo: { push: recipient.userId } } });
+      }
+      if (stoppedBy) {
+        // The cancellation is audited already; this records who had it before.
+        const { createAuditEvent } = await import("@/lib/audit");
+        await createAuditEvent({
+          organizationId: notice.organizationId,
+          action: "billing_notice.stopped_part_way",
+          entityType: "billing_notice",
+          entityId: notice.id,
+          metadata: { kind: notice.kind, subscriptionId: notice.subscriptionId, reason: `notice_${stoppedBy.toLowerCase()}`, recipientCount: delivered.size },
+        });
+        summary.skipped++;
+        continue;
       }
       await close(notice, "SENT", null, { sentAt: new Date(), recipientCount: delivered.size });
       summary.sent++;

@@ -57,7 +57,12 @@ vi.mock("@/lib/env", async (original) => ({
   getServerEnv: () => ({ STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: SECRET, NEXTAUTH_URL: "https://portal.test" }),
 }));
 const texts: string[] = [];
-const { mails, mailFails } = vi.hoisted(() => ({ mails: [] as { to: string; subject: string; text: string }[], mailFails: { count: 0 } }));
+const { mails, mailFails, afterMail } = vi.hoisted(() => ({
+  mails: [] as { to: string; subject: string; text: string }[],
+  mailFails: { count: 0 },
+  // Runs once, right after the next e-mail is accepted.
+  afterMail: { once: null as null | (() => Promise<unknown>) },
+}));
 vi.mock("@/lib/mail", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   sendEmail: async (input: { to: string; subject: string; text: string }) => {
@@ -66,6 +71,9 @@ vi.mock("@/lib/mail", async (original) => ({
       throw new Error("simulated: mail provider unavailable");
     }
     mails.push(input);
+    const hook = afterMail.once;
+    afterMail.once = null;
+    if (hook) await hook();
   },
 }));
 vi.mock("@/lib/sms", async (original) => ({
@@ -482,6 +490,26 @@ describe.skipIf(!RUN)("billing from trial to cancellation — real database", ()
         const got = mails.filter((m) => [owner, owner2].includes(m.to)).map((m) => m.to).sort();
         expect(got).toEqual([owner, owner2].sort());
         expect((await notices(sub))[0]).toMatchObject({ status: "SENT", recipientCount: 2 });
+      });
+
+      it("a payment received while the e-mail is going out stops the remaining copies, and that is audited", async () => {
+        const { id } = await makeOrg();
+        const owner = await member(id, "ORG_OWNER");
+        const owner2 = await member(id, "ORG_OWNER");
+        const sub = await subscribe(id, "month");
+        await fail(sub);
+        const row = (await notices(sub))[0];
+        // The moment the first copy goes out, the payment's sync cancels the
+        // waiting notices (as closePendingNotices does on recovery).
+        afterMail.once = () =>
+          prisma.billingNotice.updateMany({ where: { subscriptionId: row.subscriptionId, status: "PENDING" }, data: { status: "CANCELLED", closedReason: "payment_recovered" } });
+        await run(later(0.01));
+        const got = mails.filter((m) => [owner, owner2].includes(m.to));
+        expect(got).toHaveLength(1);
+        const after = await prisma.billingNotice.findUniqueOrThrow({ where: { id: row.id } });
+        expect(after.status).toBe("CANCELLED");
+        expect(after.deliveredTo).toHaveLength(1);
+        expect(await prisma.auditEvent.count({ where: { action: "billing_notice.stopped_part_way", resourceId: row.id } })).toBe(1);
       });
 
       it("an e-mail more than a day late is skipped, not sent", async () => {
