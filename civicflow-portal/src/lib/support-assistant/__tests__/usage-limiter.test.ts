@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const requireRateLimit = vi.fn();
-vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: (...a: unknown[]) => requireRateLimit(...a) }));
+vi.mock("@/lib/rate-limit", async (importOriginal) => ({
+  getClientIp: (await importOriginal<typeof import("@/lib/rate-limit")>()).getClientIp,
+  requireRateLimit: (...a: unknown[]) => requireRateLimit(...a),
+}));
 
 const labUsageEventCount = vi.fn();
 vi.mock("@/lib/prisma", () => ({
