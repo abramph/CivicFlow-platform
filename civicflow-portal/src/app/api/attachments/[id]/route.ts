@@ -28,6 +28,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (organizationId !== existing.organizationId) {
       return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
     }
+    // A case document is confidential: changing or removing one also needs
+    // the permission to read it, so it can't be touched (or its details
+    // returned) by someone who may not see it.
+    if (existing.entityType === "UNION_CASE" && !can(attachmentPermission("UNION_CASE", "read"))) {
+      return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
+    }
     if (
       !(await verifyAttachmentOwnership(organizationId, existing.entityType, existing.entityId, {
         userId: session.userId,
@@ -59,6 +65,12 @@ export async function DELETE(_: Request, { params }: { params: Promise<{ id: str
 
     const { session, organizationId, can } = await requirePermission(attachmentPermission(existing.entityType, "write"), "throw");
     if (organizationId !== existing.organizationId) {
+      return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
+    }
+    // A case document is confidential: changing or removing one also needs
+    // the permission to read it, so it can't be touched (or its details
+    // returned) by someone who may not see it.
+    if (existing.entityType === "UNION_CASE" && !can(attachmentPermission("UNION_CASE", "read"))) {
       return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
     }
     const canManageReimbursements = can("reimbursements:manage");

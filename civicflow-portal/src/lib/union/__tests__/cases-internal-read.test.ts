@@ -36,6 +36,7 @@ const findUniqueOrganization = vi.fn();
 const findFirstUnionCase = vi.fn();
 const findFirstAttachment = vi.fn();
 const findManyAttachment = vi.fn();
+const updateAttachment = vi.fn(async (..._a: unknown[]) => ({ id: "att-fict", fileName: "fictional.pdf" }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     organization: { findUnique: (...a: unknown[]) => findUniqueOrganization(...a) },
@@ -43,6 +44,7 @@ vi.mock("@/lib/prisma", () => ({
     attachment: {
       findFirst: (...a: unknown[]) => findFirstAttachment(...a),
       findMany: (...a: unknown[]) => findManyAttachment(...a),
+      update: (...a: unknown[]) => updateAttachment(...a),
     },
   },
 }));
@@ -206,5 +208,34 @@ describe("case documents through the attachment API", () => {
     const dlRes = await download();
     expect(dlRes.status).toBe(307);
     expect(dlRes.headers.get("location")).toBe("https://storage.invalid/signed");
+  });
+});
+
+describe("changing or removing a case document needs the permission to read it", () => {
+  const attachmentRow = { id: "att-fict", organizationId: "org-fict", entityType: "UNION_CASE", entityId: "case-fict", objectKey: "attachments/org-fict/union_case/case-fict/x.pdf", fileName: "fictional.pdf" };
+  // A custom role that may manage cases but not read internal content.
+  const managerWithoutInternal = (): Permission[] =>
+    [...permissionsFor("STAFF").filter((p) => p !== PERMISSIONS.UNION_CASES_NOTES_INTERNAL), PERMISSIONS.UNION_CASES_MANAGE];
+
+  it("PATCH is refused as not found and changes nothing", async () => {
+    setViewer("STAFF", managerWithoutInternal());
+    findFirstAttachment.mockResolvedValueOnce(attachmentRow);
+    const { PATCH } = await import("@/app/api/attachments/[id]/route");
+    const res = await PATCH(
+      new Request("http://localhost/api/attachments/att-fict", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ memberVisible: true }) }),
+      { params: Promise.resolve({ id: "att-fict" }) }
+    );
+    expect(res.status).toBe(404);
+    expect(JSON.stringify(await res.json())).not.toContain("fictional.pdf");
+    expect(updateAttachment).not.toHaveBeenCalled();
+  });
+
+  it("DELETE is refused as not found and changes nothing", async () => {
+    setViewer("STAFF", managerWithoutInternal());
+    findFirstAttachment.mockResolvedValueOnce(attachmentRow);
+    const { DELETE } = await import("@/app/api/attachments/[id]/route");
+    const res = await DELETE(new Request("http://localhost/api/attachments/att-fict", { method: "DELETE" }), { params: Promise.resolve({ id: "att-fict" }) });
+    expect(res.status).toBe(404);
+    expect(updateAttachment).not.toHaveBeenCalled();
   });
 });
