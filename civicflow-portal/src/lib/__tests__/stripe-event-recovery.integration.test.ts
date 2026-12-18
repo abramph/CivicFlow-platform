@@ -252,6 +252,32 @@ describe.skipIf(!RUN)("Stripe event recovery and review (faults 1 and 3)", () =>
       expect(await prisma.auditEvent.count({ where: { action: "stripe_event.retry", resourceId: id } })).toBeGreaterThanOrEqual(1);
     });
 
+    it("an event still being processed can't be marked resolved until its attempt has stopped", async () => {
+      const { resolveStripeEvent } = await import("@/lib/stripe-webhooks/review");
+      const { payload } = await failedEvent();
+      const id = (await row(payload.id)).id;
+      await prisma.stripeWebhookEvent.update({ where: { id }, data: { status: "PROCESSING", leaseExpiresAt: new Date(Date.now() + 60_000) } });
+      await expect(resolveStripeEvent(id, { userId: admin.id }, "Refunded by hand in the Stripe dashboard")).rejects.toThrow(/being processed/);
+      expect((await row(payload.id)).resolvedAt).toBeNull();
+      await prisma.stripeWebhookEvent.update({ where: { id }, data: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+      await resolveStripeEvent(id, { userId: admin.id }, "Refunded by hand in the Stripe dashboard");
+      expect((await row(payload.id)).resolvedByUserId).toBe(admin.id);
+    });
+
+    it("two events for the same paid gift processed at the same moment record it once (a stalled attempt and its retry)", async () => {
+      const { org, stripeAccountId } = await connected();
+      const fund = await prisma.fund.create({ data: { organizationId: org.id, name: "General" } });
+      const session = {
+        id: `cs_${tag}_${++seq}`, object: "checkout.session", mode: "payment", payment_status: "paid", amount_total: 4000, currency: "usd",
+        payment_intent: `pi_${tag}_${seq}`, metadata: { organizationId: org.id, paymentType: "giving", givingFundId: fund.id },
+      };
+      // Two different event ids (a redelivered copy, the job's recovered copy) for one session.
+      const copies = [0, 1, 2].map(() => event("checkout.session.completed", session, { account: stripeAccountId, livemode: false }));
+      const results = await Promise.all(copies.map((copy) => deliver(copy, "stripe-connect")));
+      expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
+      expect(await gifts(org.id)).toBe(1);
+    });
+
     it("the page's actions are for platform super-administrators only, and the list shows the reason", async () => {
       const { GET, POST } = await import("@/app/api/admin/platform/stripe-events/route");
       const { payload } = await failedEvent();

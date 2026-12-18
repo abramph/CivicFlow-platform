@@ -171,8 +171,18 @@ export async function resolveStripeEvent(id: string, actor: Actor, note: string)
   const row = await prisma.stripeWebhookEvent.findUnique({ where: { id } });
   if (!row) throw new StripeEventReviewError("Event not found.", 404);
   if (row.status === "PROCESSED") throw new StripeEventReviewError("This event was processed; there is nothing to resolve.");
+  // Never while an attempt may still be recording it: it could record a
+  // payment the note says was handled by hand.
+  const now = new Date();
+  if (row.status === "PROCESSING" && row.leaseExpiresAt && row.leaseExpiresAt > now) {
+    throw new StripeEventReviewError("This event is being processed right now. Wait a few minutes and reload the list.");
+  }
   const done = await prisma.stripeWebhookEvent.updateMany({
-    where: { id, resolvedAt: null, status: { in: ["FAILED", "NEEDS_REVIEW", "PROCESSING"] } },
+    where: {
+      id,
+      resolvedAt: null,
+      OR: [{ status: { in: ["FAILED", "NEEDS_REVIEW"] } }, { status: "PROCESSING", OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: now } }] }],
+    },
     data: { resolvedAt: new Date(), resolvedByUserId: actor.userId, resolutionNote: text.slice(0, 1000) },
   });
   if (done.count !== 1) throw new StripeEventReviewError("This event was already resolved or has changed. Reload the list.");

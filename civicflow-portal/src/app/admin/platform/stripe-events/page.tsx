@@ -36,7 +36,7 @@ export default async function StripeEventsPage({ searchParams }: { searchParams:
       <Breadcrumbs items={[{ href: "/admin/platform", label: "Overview" }, { href: "/admin/platform/billing", label: "Billing" }, { label: "Stripe events" }]} />
       <PageHeader
         title="Stripe events that need a person"
-        description="Payments and plan changes Stripe told us about that were not fully recorded. Failed events are tried again by Stripe and, when switched on, by the Stripe event recovery job. Trying again reads the event afresh from Stripe and can never record a payment twice. Nothing on this page changes anything at Stripe. Every action is in the audit log."
+        description="Payments and plan changes Stripe told us about that were not fully recorded. Failed events are tried again by Stripe and, when switched on, by the Stripe event recovery job. Trying again reads the event afresh from Stripe and never records a payment Stripe told us about twice; it does not know about payments entered by hand, so do not try again after entering one yourself. Marking an event resolved stops all automatic processing of it for good and changes no payment record: use it only once the payment has been dealt with, and say how. Nothing on this page changes anything at Stripe. Every action is in the audit log."
       />
 
       <SectionCard title="Now">

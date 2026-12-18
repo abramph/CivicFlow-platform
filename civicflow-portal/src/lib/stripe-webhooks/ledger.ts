@@ -225,6 +225,28 @@ export async function recordOnce(
   );
 }
 
+/**
+ * Runs `work` while holding a database lock on `key`, so two attempts at the
+ * same payment (a stalled one whose lease ran out and its retry, Stripe's
+ * redelivery, the job or "Try again") run one after the other: the second
+ * then finds the first one's record and adds nothing. For recorders that
+ * check for an existing row and then insert, outside recordOnce().
+ *
+ * The lock lives in its own short transaction on one connection; `work` uses
+ * the ordinary client and finishes before the lock is let go.
+ */
+export async function serializeOn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  let result: T | undefined;
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`stripe-effect:${key}`}, 0))`;
+      result = await work();
+    },
+    { timeout: 120_000, maxWait: 30_000 }
+  );
+  return result as T;
+}
+
 /** The oldest unpaid charge, locked so that two payments arriving together
  *  cannot both be applied to the same starting balance. */
 export async function lockOldestOpenCharge(tx: Prisma.TransactionClient, organizationId: string, memberId: string) {

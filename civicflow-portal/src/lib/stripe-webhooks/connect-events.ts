@@ -2,7 +2,7 @@ import type Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { invoiceSubscriptionId, isGivingInvoice } from "./invoice";
-import { currentContributionTargets, currentMemberId, lockOldestOpenCharge, recordOnce, waitForRelatedEvent, type StripeEventContext } from "./ledger";
+import { currentContributionTargets, currentMemberId, lockOldestOpenCharge, recordOnce, serializeOn, waitForRelatedEvent, type StripeEventContext } from "./ledger";
 
 /** Event types handled here; the recovery job looks for missed ones of these. */
 export const CONNECT_EVENT_TYPES = [
@@ -209,7 +209,8 @@ export async function processConnectEvent(
 
       if (session.metadata?.paymentType === "giving" && session.payment_status === "paid") {
         const { recordGivingContribution } = await import("@/lib/giving/checkout");
-        const result = await recordGivingContribution({
+        const result = await serializeOn(`gift:${organizationId}:${session.id}`, async () =>
+          recordGivingContribution({
           organizationId,
           fundId: session.metadata?.givingFundId ?? "",
           programId: session.metadata?.givingProgramId || null,
@@ -227,7 +228,8 @@ export async function processConnectEvent(
           // CONNECT-F: base/coverage split snapshotted at checkout time.
           baseAmountCents: session.metadata?.givingBaseAmountCents ? Number(session.metadata.givingBaseAmountCents) : null,
           coverageAmountCents: session.metadata?.givingCoverageAmountCents ? Number(session.metadata.givingCoverageAmountCents) : null,
-        });
+        })
+        );
         if (result.outcome === "REJECTED") {
           console.error(
             JSON.stringify({ event: "giving_connect_webhook_rejected", reason: result.reason, sessionId: session.id, organizationId })
@@ -257,7 +259,8 @@ export async function processConnectEvent(
 
       if (session.metadata?.paymentType === "public-giving" && session.payment_status === "paid") {
         const { recordPublicGivingContribution } = await import("@/lib/giving/public-giving");
-        const result = await recordPublicGivingContribution({
+        const result = await serializeOn(`gift:${organizationId}:${session.id}`, async () =>
+          recordPublicGivingContribution({
           organizationId,
           fundId: session.metadata?.givingFundId ?? "",
           guestName: session.metadata?.guestName || null,
@@ -271,7 +274,8 @@ export async function processConnectEvent(
           stripeConnectedAccountId: connectedAccountId,
           baseAmountCents: session.metadata?.givingBaseAmountCents ? Number(session.metadata.givingBaseAmountCents) : null,
           coverageAmountCents: session.metadata?.givingCoverageAmountCents ? Number(session.metadata.givingCoverageAmountCents) : null,
-        });
+        })
+        );
         if (result.outcome === "REJECTED") {
           console.error(
             JSON.stringify({
@@ -668,7 +672,8 @@ export async function processConnectEvent(
       }
       if (subId) {
         const { recordRecurringInvoicePaid } = await import("@/lib/giving/recurring");
-        const result = await recordRecurringInvoicePaid({
+        const result = await serializeOn(`recurring-invoice:${invoice.id}`, async () =>
+          recordRecurringInvoicePaid({
           providerSubscriptionId: subId,
           providerInvoiceId: invoice.id,
           amountPaidCents: invoice.amount_paid ?? 0,
@@ -678,7 +683,8 @@ export async function processConnectEvent(
             typeof (invoice as { payment_intent?: unknown }).payment_intent === "string"
               ? ((invoice as { payment_intent?: string }).payment_intent ?? null)
               : null,
-        }, eventAccount);
+        }, eventAccount)
+        );
         if (result.outcome === "REJECTED") {
           console.error(JSON.stringify({ event: "giving_recurring_invoice_connect_webhook_rejected", stripeInvoiceId: invoice.id }));
           context.review("A recurring gift was paid but not recorded");
