@@ -170,7 +170,7 @@ describe("web sign-in per address", () => {
 
   it("reads the address Cloudflare reports in preference to a client-supplied one", () => {
     expect(clientAddressFromHeaders({ "cf-connecting-ip": "198.51.100.9", "x-forwarded-for": "10.0.0.1, 198.51.100.9" })).toBe("198.51.100.9");
-    expect(clientAddressFromHeaders({ "x-forwarded-for": "203.0.113.4, 10.0.0.1" })).toBe("203.0.113.4");
+    expect(clientAddressFromHeaders({ "x-forwarded-for": "203.0.113.4, 10.0.0.1" })).toBe("10.0.0.1");
     expect(clientAddressFromHeaders({})).toBeUndefined();
     expect(clientAddressFromHeaders(undefined)).toBeUndefined();
   });

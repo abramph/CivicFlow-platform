@@ -86,6 +86,11 @@ function permissionContextForOrg(organizationId: string): any {
   };
 }
 
+// A fresh, well-formed fictional address (IPv6 documentation range) per call.
+function fakeIp(): string {
+  return `2001:db8::${Math.floor(Math.random() * 0xffff).toString(16)}:${Math.floor(Math.random() * 0xffff).toString(16)}`;
+}
+
 function makeUploadRequest(fromIp: string): Request {
   const form = new FormData();
   form.set("file", new File(["First Name\nJane\n"], "members.csv", { type: "text/csv" }));
@@ -114,7 +119,7 @@ describe("POST /api/imports -- rate-limiter identity/scope (rate-limit-order fol
   });
 
   it("is IP-scoped, not organization-scoped: two DIFFERENT organizations behind the SAME IP share one throttle bucket", async () => {
-    const ip = `shared-ip-${Math.random()}`;
+    const ip = fakeIp();
 
     vi.mocked(requirePermission).mockResolvedValue(permissionContextForOrg(`org-a-${Math.random()}`));
     for (let i = 0; i < 20; i++) {
@@ -137,7 +142,7 @@ describe("POST /api/imports -- rate-limiter identity/scope (rate-limit-order fol
     const orgId = `org-c-${Math.random()}`;
     vi.mocked(requirePermission).mockResolvedValue(permissionContextForOrg(orgId));
 
-    const ipOne = `ip-one-${Math.random()}`;
+    const ipOne = fakeIp();
     for (let i = 0; i < 20; i++) {
       const response = await createPOST(makeUploadRequest(ipOne));
       expect(response.status).toBe(201);
@@ -148,7 +153,7 @@ describe("POST /api/imports -- rate-limiter identity/scope (rate-limit-order fol
     // Same organization, same authenticated identity, but a different
     // client IP -- gets a fresh bucket, proving the key really is
     // IP-derived rather than session/org-derived.
-    const ipTwo = `ip-two-${Math.random()}`;
+    const ipTwo = fakeIp();
     const freshBucketOnIpTwo = await createPOST(makeUploadRequest(ipTwo));
     expect(freshBucketOnIpTwo.status).toBe(201);
   }, 30000);
@@ -158,13 +163,13 @@ describe("POST /api/imports -- rate-limiter identity/scope (rate-limit-order fol
     // an unauthorized caller past the rate gate is still rejected on its
     // own merits before formData()/batch creation.
     vi.mocked(requirePermission).mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }));
-    const response = await createPOST(makeUploadRequest(`solo-ip-${Math.random()}`));
+    const response = await createPOST(makeUploadRequest(fakeIp()));
     expect(response.status).not.toBe(201);
     expect(createImportBatch).not.toHaveBeenCalled();
   });
 
   it("a rate-limited request returns 429 without ever creating a batch, uploading to storage, or invoking formData's downstream consumers", async () => {
-    const ip = `flood-ip-${Math.random()}`;
+    const ip = fakeIp();
     vi.mocked(requirePermission).mockResolvedValue(permissionContextForOrg(`org-d-${Math.random()}`));
     for (let i = 0; i < 20; i++) {
       await createPOST(makeUploadRequest(ip));
