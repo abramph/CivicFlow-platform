@@ -43,7 +43,12 @@ vi.mock("@/lib/giving/recurring-self-service", async (importOriginal) => {
         if ((sub.account ?? undefined) !== opts?.stripeAccount) throw missing();
         return { id, status: sub.status };
       },
+      // Integration (fault 4's checks in deletion): nothing else is running.
+      list: async () => ({ data: [] }),
     },
+    // No unpaid renewal invoices and no open payment pages in this simulation.
+    invoices: { list: async () => ({ data: [] }) },
+    checkout: { sessions: { list: async () => ({ data: [] }), expire: async () => ({}) } },
   };
   return {
     ...original,
@@ -91,6 +96,15 @@ suite("account deletion with recurring gifts — local database, simulated Strip
   async function makeGift(o: { userId: string; orgId: string; fundId: string; status?: string; account?: string | null; stripe?: Partial<FakeSub> | null }) {
     const subId = `sub_fake_${run}_${++n}`;
     if (o.stripe !== null) stripeState.subs.set(subId, { status: "active", account: o.account ?? null, ...(o.stripe ?? {}) });
+    // The made-up account is this organization's own connected account (each
+    // test has new organizations, so an earlier test's one gives it up).
+    if (o.account) {
+      await prisma.organizationStripeAccount.upsert({
+        where: { stripeAccountId: o.account },
+        create: { organizationId: o.orgId, stripeAccountId: o.account, accountMode: "test", chargesEnabled: true },
+        update: { organizationId: o.orgId },
+      });
+    }
     const schedule = await prisma.recurringContributionSchedule.create({
       data: {
         organizationId: o.orgId,
