@@ -17,6 +17,8 @@ vi.mock("@/lib/prisma", () => ({
 
 const sendEmail = vi.fn().mockResolvedValue({ sent: true, skipped: false });
 vi.mock("@/lib/mail", () => ({ sendEmail: (...args: unknown[]) => sendEmail(...args) }));
+const resolveOrganizationAccess = vi.fn().mockResolvedValue({ allowed: true });
+vi.mock("@/lib/subscription-gate", () => ({ resolveOrganizationAccess: (...args: unknown[]) => resolveOrganizationAccess(...args) }));
 
 import { notifyOrgAdminsOfSmsUsageThresholds } from "@/lib/sms-usage-notifications";
 
@@ -89,5 +91,15 @@ describe("notifyOrgAdminsOfSmsUsageThresholds", () => {
     ]);
     await notifyOrgAdminsOfSmsUsageThresholds();
     expect(sendEmail).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends nothing for an organization whose subscription is suspended or ended", async () => {
+    findManyOrgSmsSettings.mockResolvedValueOnce([
+      { organizationId: "org-suspended", smsMonthlyLimit: 100, smsUsedThisPeriod: 90, lastUsageThresholdNotified: 0 },
+    ]);
+    resolveOrganizationAccess.mockResolvedValueOnce({ allowed: false, reason: "SUBSCRIPTION_PAST_DUE" });
+    const { notifyOrgAdminsOfSmsUsageThresholds } = await import("@/lib/sms-usage-notifications");
+    expect(await notifyOrgAdminsOfSmsUsageThresholds()).toEqual({ notified: 0 });
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 });

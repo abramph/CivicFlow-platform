@@ -2,12 +2,12 @@ import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { filterPayableMethods, PayableMethodsList } from "@/components/app/PayableMethodsList";
 import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
 
 export default async function MemberDuesPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (

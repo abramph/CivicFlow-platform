@@ -3,12 +3,12 @@ import { MemberNotificationSettingsForm } from "@/components/forms/MemberNotific
 import { MemberWhatsAppSettingsForm } from "@/components/forms/MemberWhatsAppSettingsForm";
 import { DeleteAccountSection } from "@/components/DeleteAccountSection";
 import { formatSmsOptInMethod } from "@/lib/sms-consent-text";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
 
 export default async function MemberNotificationsPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (

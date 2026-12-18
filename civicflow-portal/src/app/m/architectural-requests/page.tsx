@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { listMyArchitecturalRequests } from "@/lib/hoa/architectural-requests-guard";
 import { toResidentSafeArchitecturalRequest } from "@/lib/hoa/architectural-requests";
 import { EmptyState } from "@/components/admin/OperationsUI";
@@ -30,7 +30,7 @@ const STATUS_LABELS: Record<string, string> = {
  */
 export default async function MemberArchitecturalRequestsPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (

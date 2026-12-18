@@ -1,13 +1,13 @@
 import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { listMyEligibleSubmissionProperties } from "@/lib/hoa/architectural-requests-guard";
 import { prisma } from "@/lib/prisma";
 import { ArchitecturalRequestForm } from "@/components/hoa/ArchitecturalRequestForm";
 
 export default async function NewArchitecturalRequestPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (

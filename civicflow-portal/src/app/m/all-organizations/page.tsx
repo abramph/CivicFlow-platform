@@ -6,6 +6,7 @@ import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { formatCurrency, formatDate, formatDateTime, formatEnumLabel } from "@/lib/formatting";
 import { getUserOrgMemberships } from "@/lib/org-context";
 import { prisma } from "@/lib/prisma";
+import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 
 function OrgBadge({ name }: { name: string }) {
   return (
@@ -25,9 +26,13 @@ export default async function AllOrganizationsPage() {
     );
   }
 
-  const memberships = (await getUserOrgMemberships(session.userId)).filter(
+  const allMemberships = (await getUserOrgMemberships(session.userId)).filter(
     (m): m is typeof m & { memberId: string } => m.role === "MEMBER" && Boolean(m.memberId)
   );
+  // An organization whose subscription access is suspended or ended is left
+  // out, as on every other member page: its records are kept, not shown.
+  const access = await Promise.all(allMemberships.map((m) => resolveOrganizationAccess(m.organizationId)));
+  const memberships = allMemberships.filter((_, i) => access[i].allowed);
 
   // Nothing to consolidate for a single-org member — send them to the
   // regular per-org dues view instead of an empty cross-org page.

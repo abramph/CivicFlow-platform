@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { MemberConversationReplyForm } from "@/components/forms/MemberConversationReplyForm";
 import { formatDateTime } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
 
 export default async function MemberConversationThreadPage({
@@ -14,7 +14,7 @@ export default async function MemberConversationThreadPage({
 }) {
   const { id } = await params;
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (

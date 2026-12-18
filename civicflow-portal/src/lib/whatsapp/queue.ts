@@ -16,12 +16,19 @@ import { ValidationError } from "@/lib/validation";
  * route for the resulting user-facing error.
  */
 export async function attemptWhatsAppMessageResend(
-  message: Pick<WhatsAppMessage, "id" | "phone" | "body">
+  message: Pick<WhatsAppMessage, "id" | "phone" | "body" | "organizationId">
 ): Promise<WhatsAppMessage> {
   if (message.body === null) {
     throw new ValidationError(
       "This message used an approved template — no stored content to resend. Ask the sender to retry from the original campaign or flow."
     );
+  }
+
+  // Same billing rule as every other send: nothing goes out for an
+  // organization whose trial ended or whose subscription is suspended or ended.
+  const { resolveOrganizationAccess } = await import("@/lib/subscription-gate");
+  if (!(await resolveOrganizationAccess(message.organizationId)).allowed) {
+    throw new ValidationError("This organization's subscription is not active, so the message can't be resent.");
   }
 
   const result = await sendWhatsAppMessage({ to: message.phone, body: message.body });

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { filterPayableMethods, PayableMethodsList } from "@/components/app/PayableMethodsList";
 import { formatDateTime } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { findActivePaymentLink } from "@/lib/payment-links";
 import { prisma } from "@/lib/prisma";
 
@@ -16,7 +16,7 @@ export default async function MemberPayEventPage({
 }) {
   const { id } = await params;
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (

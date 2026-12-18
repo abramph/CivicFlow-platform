@@ -1,5 +1,5 @@
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { getGivingSettings } from "@/lib/giving/module";
 import { prisma } from "@/lib/prisma";
 import { MemberGiveNow } from "@/components/giving/MemberGiveNow";
@@ -13,7 +13,7 @@ import { getMyHouseholdGiving } from "@/lib/giving/households";
  */
 export default async function MemberGivingPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (

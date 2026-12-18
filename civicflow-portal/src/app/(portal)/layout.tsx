@@ -15,9 +15,9 @@ async function TrialBanner({ organizationId }: { organizationId: string }) {
     <div className={`flex items-center justify-between gap-4 px-4 py-2 text-sm ${isUrgent ? "bg-amber-500 text-white" : "bg-blue-600 text-white"}`}>
       <span>
         <span className="font-semibold">
-          {trial.daysRemaining} day{trial.daysRemaining === 1 ? "" : "s"} left in your free trial.
+          {trial.daysRemaining} day{trial.daysRemaining === 1 ? "" : "s"} left in your Unestra trial.
         </span>
-        {" "}You have full Essential access until your trial ends.
+        {" "}You have full access until your trial ends.
       </span>
       <Link
         href="/settings/billing"
@@ -36,10 +36,10 @@ async function GraceBanner({ organizationId }: { organizationId: string }) {
   return (
     <div role="status" className="flex items-center justify-between gap-4 bg-amber-500 px-4 py-2 text-sm text-white">
       <span>
-        <span className="font-semibold">The latest payment for your plan didn&apos;t go through.</span> Everything continues until {until}.
+        <span className="font-semibold">We were unable to process your subscription renewal.</span> Your subscription features remain available until {until}.
       </span>
       <Link href="/settings/billing" className="shrink-0 rounded-md bg-white px-3 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-50">
-        Check payment method
+        Update payment method
       </Link>
     </div>
   );
@@ -65,7 +65,7 @@ export default async function PortalLayout({ children }: { children: React.React
   if (organizationId && hasSaasSession) {
     // No exemption here: the billing page (/settings/billing) lives outside
     // this route group and carries its own allowlisted check. An exemption
-    // keyed on a request header is not a safe basis for access.
+    // keyed on a request header could be claimed by any client.
     const access = await resolveOrganizationAccess(organizationId);
     if (!access.allowed) {
       redirect("/subscription-required");

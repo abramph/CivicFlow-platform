@@ -32,6 +32,9 @@ export async function notifyOrgAdminsOfSmsUsageThresholds(): Promise<{ notified:
       .find((threshold) => usagePercent >= threshold && settings.lastUsageThresholdNotified < threshold);
 
     if (!crossedThreshold) continue;
+    // A suspended or ended subscription sends nothing (its texts are paused anyway).
+    const { resolveOrganizationAccess } = await import("@/lib/subscription-gate");
+    if (!(await resolveOrganizationAccess(settings.organizationId)).allowed) continue;
 
     const [organization, admins] = await Promise.all([
       prisma.organization.findUnique({ where: { id: settings.organizationId }, select: { name: true } }),

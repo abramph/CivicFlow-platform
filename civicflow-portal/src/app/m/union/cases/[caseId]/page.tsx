@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { requireUnionCaseMemberAccess } from "@/lib/union/cases-guard";
 import { toMemberSafeUnionCase } from "@/lib/union/cases";
 import { prisma } from "@/lib/prisma";
@@ -26,7 +26,7 @@ export default async function MemberUnionCaseDetailPage({
   searchParams: Promise<{ org?: string }>;
 }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
