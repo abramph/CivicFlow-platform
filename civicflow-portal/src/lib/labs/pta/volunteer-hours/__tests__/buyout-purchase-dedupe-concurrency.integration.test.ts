@@ -421,6 +421,72 @@ describe.skipIf(!RUN_INTEGRATION)("PtaVolunteerBuyoutPurchase — real duplicate
     }
   });
 
+  it("a request that arrives while another is still preparing its checkout is told to retry and never reaches Stripe itself", async () => {
+    const { createVolunteerBuyoutCheckout } = await import("../purchases");
+
+    // Hold the first caller between its row insert and its Stripe call --
+    // the window in which later callers of the 10-way race used to
+    // supersede its row and mint a second (or third) session.
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const realCreate = fakeStripe.stripe.checkout.sessions.create;
+    const gatedCreate = vi.fn(async (...args: unknown[]) => {
+      if (gatedCreate.mock.calls.length === 1) await gate;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return (realCreate as any)(...args);
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (fakeStripe.stripe.checkout.sessions.create as any) = gatedCreate;
+
+    const firstPromise = createVolunteerBuyoutCheckout(orgId, periodId, householdId, { electionType: "FULL_BUYOUT" }, { userId: actorUserId });
+    for (let attempt = 0; attempt < 100 && gatedCreate.mock.calls.length === 0; attempt += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(gatedCreate).toHaveBeenCalledTimes(1);
+    const firstRow = await prisma.ptaVolunteerBuyoutPurchase.findFirstOrThrow({ where: { organizationId: orgId, householdId, status: "PENDING" } });
+    expect(firstRow.providerSessionId).toBeNull();
+
+    await expect(
+      createVolunteerBuyoutCheckout(orgId, periodId, householdId, { electionType: "FULL_BUYOUT" }, { userId: actorUserId })
+    ).rejects.toMatchObject({ code: "PTA_VOLUNTEER_CHECKOUT_IN_PROGRESS" });
+
+    releaseFirst();
+    const first = await firstPromise;
+
+    expect(gatedCreate).toHaveBeenCalledTimes(1);
+    const row = await prisma.ptaVolunteerBuyoutPurchase.findUniqueOrThrow({ where: { id: firstRow.id } });
+    expect(row.status).toBe("PENDING");
+    expect(fakeStripe.sessionsById.get(row.providerSessionId!)?.url).toBe(first.url);
+    const allRows = await prisma.ptaVolunteerBuyoutPurchase.count({ where: { organizationId: orgId, householdId } });
+    expect(allRows).toBe(1);
+  });
+
+  it("a PENDING purchase left without a Stripe session (a crash before Stripe) still gives way to a new checkout once it is old", async () => {
+    const { createVolunteerBuyoutCheckout } = await import("../purchases");
+    const stale = await prisma.ptaVolunteerBuyoutPurchase.create({
+      data: {
+        organizationId: orgId,
+        requirementPeriodId: periodId,
+        householdId,
+        electionType: "FULL_BUYOUT",
+        hoursElectedMinutes: 1200,
+        rateType: "FULL_BUYOUT",
+        rateCents: 25_000,
+        baseAmountCents: 25_000,
+        coverageAmountCents: 0,
+        totalCents: 25_000,
+        status: "PENDING",
+        paymentMethod: "STRIPE",
+        stripeConnectedAccountId: "acct_test",
+        createdAt: new Date(Date.now() - 10 * 60_000),
+      },
+    });
+
+    const result = await createVolunteerBuyoutCheckout(orgId, periodId, householdId, { electionType: "FULL_BUYOUT" }, { userId: actorUserId });
+
+    expect((await prisma.ptaVolunteerBuyoutPurchase.findUniqueOrThrow({ where: { id: stale.id } })).status).toBe("FAILED");
+    const pending = await prisma.ptaVolunteerBuyoutPurchase.findFirstOrThrow({ where: { organizationId: orgId, householdId, status: "PENDING" } });
+    expect(fakeStripe.sessionsById.get(pending.providerSessionId!)?.url).toBe(result.url);
+  });
+
   it("a repeated (sequential, non-racing) request against a purchase still advancing through checkout reuses it rather than superseding it", async () => {
     const { createVolunteerBuyoutCheckout } = await import("../purchases");
     const first = await createVolunteerBuyoutCheckout(orgId, periodId, householdId, { electionType: "FULL_BUYOUT" }, { userId: actorUserId });

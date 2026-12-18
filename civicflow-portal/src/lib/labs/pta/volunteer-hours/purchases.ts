@@ -13,23 +13,47 @@ import { closePaymentPage, isStarting, paidAmounts, paymentPageExpiry, readPayme
 import { checkingPayment, dollars, flagIfPaidTooMuch, flagPayment, minutesRequired } from "./payment-review";
 
 /**
- * Replaces a family's unfinished purchases. Each one's payment page is closed
- * at Stripe first: marking a row FAILED here doesn't stop anyone paying a
- * page that is still open in another tab.
+ * Replaces a family's unfinished purchases.
+ *
+ * Checkout passes `only`: the one PENDING row it inspected, whose page it has
+ * already read and closed (or found never reached Stripe and old enough to
+ * be a crash). Only that row is superseded, and only while it still has the
+ * session that was seen, so a row another request created, or attached a
+ * session to, after that check is never superseded.
+ *
+ * Without `only` (an offline payment), every unfinished purchase is replaced,
+ * and each one's payment page is closed at Stripe first: marking a row FAILED
+ * here doesn't stop anyone paying a page that is still open in another tab.
+ * Each row is again superseded only while it has the session that was closed.
  */
-async function supersedePendingPurchases(organizationId: string, periodId: string, householdId: string, actor: { userId: string; userEmail?: string | null }, closedId?: string) {
+async function supersedePendingPurchases(
+  organizationId: string,
+  periodId: string,
+  householdId: string,
+  actor: { userId: string; userEmail?: string | null },
+  only?: { id: string; providerSessionId: string | null }
+) {
   const pending = await prisma.ptaVolunteerBuyoutPurchase.findMany({
-    where: { organizationId, requirementPeriodId: periodId, householdId, status: "PENDING" },
+    where: {
+      organizationId,
+      requirementPeriodId: periodId,
+      householdId,
+      status: "PENDING",
+      ...(only ? { id: only.id, providerSessionId: only.providerSessionId } : {}),
+    },
   });
   if (pending.length === 0) return;
-  for (const purchase of pending) if (purchase.id !== closedId) await closePurchasePage(purchase);
+  if (!only) for (const purchase of pending) await closePurchasePage(purchase);
 
-  const ids = pending.map((p) => p.id);
-  const { count } = await prisma.ptaVolunteerBuyoutPurchase.updateMany({
-    where: { id: { in: ids }, status: "PENDING" },
-    data: { status: "FAILED" },
-  });
-  if (count === 0) return;
+  const ids: string[] = [];
+  for (const purchase of pending) {
+    const { count } = await prisma.ptaVolunteerBuyoutPurchase.updateMany({
+      where: { id: { in: [purchase.id] }, status: "PENDING", providerSessionId: only ? only.providerSessionId : purchase.providerSessionId },
+      data: { status: "FAILED" },
+    });
+    if (count > 0) ids.push(purchase.id);
+  }
+  if (ids.length === 0) return;
 
   await createAuditEvent({
     organizationId,
@@ -215,19 +239,28 @@ export async function createVolunteerBuyoutCheckout(
     baseCents: quote.totalCents,
     payerOptedIn: input.coverProcessingCosts === true,
   });
-  if (existingPending?.providerSessionId) {
-    const account = existingPending.stripeConnectedAccountId ?? stripeConnectedAccountId;
-    const sessionId = existingPending.providerSessionId;
-    const page = await checkingPayment(existingPending, () => readPaymentPage(stripe, account, sessionId));
-    const sameChoice =
-      existingPending.electionType === quote.electionType &&
-      existingPending.hoursElectedMinutes === quote.hoursElectedMinutes &&
-      existingPending.coverageAmountCents === plan.coverageCents;
-    if (page.state === "open" && page.url && sameChoice) return { url: page.url };
-    if (page.state !== "closed") await closePurchasePage({ ...existingPending, stripeConnectedAccountId: account }, stripe);
+  if (existingPending) {
+    if (existingPending.providerSessionId) {
+      const account = existingPending.stripeConnectedAccountId ?? stripeConnectedAccountId;
+      const sessionId = existingPending.providerSessionId;
+      const page = await checkingPayment(existingPending, () => readPaymentPage(stripe, account, sessionId));
+      const sameChoice =
+        existingPending.electionType === quote.electionType &&
+        existingPending.hoursElectedMinutes === quote.hoursElectedMinutes &&
+        existingPending.coverageAmountCents === plan.coverageCents;
+      if (page.state === "open" && page.url && sameChoice) return { url: page.url };
+      if (page.state !== "closed") await closePurchasePage({ ...existingPending, stripeConnectedAccountId: account }, stripe);
+    } else if (isStarting(existingPending.createdAt)) {
+      // A row with no session yet is another request still preparing its
+      // checkout. Superseding it would let both requests reach Stripe. Only a
+      // row left unattached for longer (a crash before Stripe) is replaced.
+      throw tryAgain("Another checkout for this household is already being prepared. Please try again in a moment.");
+    }
+    await supersedePendingPurchases(organizationId, periodId, householdId, actor, existingPending);
   }
-
-  await supersedePendingPurchases(organizationId, periodId, householdId, actor, existingPending?.providerSessionId ? existingPending.id : undefined);
+  // With no PENDING row seen, nothing is superseded: a row another request
+  // inserts from here on makes the `create` below fail on the partial unique
+  // index, and that path reuses the winner's session instead of making one.
 
   const env = getServerEnv();
   const baseUrl = env.NEXTAUTH_URL.replace(/\/$/, "");

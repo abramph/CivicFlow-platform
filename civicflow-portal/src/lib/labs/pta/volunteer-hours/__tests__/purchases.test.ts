@@ -146,19 +146,24 @@ describe("createVolunteerBuyoutCheckout", () => {
     expect(stripeSessionsCreate.mock.calls[0][1]).toEqual({ stripeAccount: "acct_123", idempotencyKey: "pta-volunteer-buyout-checkout:purchase-1" });
   });
 
-  it("FC-5: supersedes any other still-PENDING purchase for this household+period before creating a new one", async () => {
+  it("FC-5: supersedes the still-PENDING purchase it found dead for this household+period (and only that one) before creating a new one", async () => {
     resolveLockedOrFreshQuote.mockResolvedValue({ electionType: "PARTIAL_BUYOUT", hoursElectedMinutes: 480, rateCents: 1_500, totalCents: 12_000, pricingWindowId: "window-2" });
-    findManyPurchase.mockResolvedValue([{ id: "old-pending-1" }, { id: "old-pending-2" }]);
-    updateManyPurchase.mockResolvedValue({ count: 2 });
+    findFirstPurchase.mockResolvedValue({ id: "old-pending-1", providerSessionId: "cs_old", createdAt: new Date() });
+    stripeSessionsRetrieve.mockResolvedValue({ status: "expired", url: null });
+    findManyPurchase.mockResolvedValue([{ id: "old-pending-1" }]);
+    updateManyPurchase.mockResolvedValue({ count: 1 });
 
     const { createVolunteerBuyoutCheckout } = await import("../purchases");
     await createVolunteerBuyoutCheckout("org-1", "period-1", "hh-1", { electionType: "PARTIAL_BUYOUT" }, { userId: "u1" });
 
     expect(findManyPurchase).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ organizationId: "org-1", requirementPeriodId: "period-1", householdId: "hh-1", status: "PENDING" }) })
+      expect.objectContaining({
+        where: expect.objectContaining({ organizationId: "org-1", requirementPeriodId: "period-1", householdId: "hh-1", status: "PENDING", id: "old-pending-1" }),
+      })
     );
+    // Guarded on the session it saw: a row another request attached meanwhile is never superseded.
     expect(updateManyPurchase).toHaveBeenCalledWith({
-      where: { id: { in: ["old-pending-1", "old-pending-2"] }, status: "PENDING" },
+      where: { id: { in: ["old-pending-1"] }, status: "PENDING", providerSessionId: "cs_old" },
       data: { status: "FAILED" },
     });
     expect(createAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ action: "pta.volunteer_hours.pending_purchase_superseded" }));
@@ -213,7 +218,7 @@ describe("createVolunteerBuyoutCheckout", () => {
 
   it("RV-2: falls through to supersede+create when the existing PENDING purchase's session has expired", async () => {
     resolveLockedOrFreshQuote.mockResolvedValue({ electionType: "FULL_BUYOUT", hoursElectedMinutes: 1200, rateCents: 25_000, totalCents: 25_000, pricingWindowId: "window-1" });
-    findFirstPurchase.mockResolvedValue({ id: "existing-pending-1", providerSessionId: "cs_stale" });
+    findFirstPurchase.mockResolvedValue({ id: "existing-pending-1", providerSessionId: "cs_stale", createdAt: new Date() });
     stripeSessionsRetrieve.mockResolvedValue({ status: "expired", url: null });
     findManyPurchase.mockResolvedValue([{ id: "existing-pending-1" }]);
     updateManyPurchase.mockResolvedValue({ count: 1 });
@@ -222,19 +227,41 @@ describe("createVolunteerBuyoutCheckout", () => {
     const result = await createVolunteerBuyoutCheckout("org-1", "period-1", "hh-1", { electionType: "FULL_BUYOUT" }, { userId: "u1" });
 
     expect(result.url).toBe("https://checkout.stripe.com/cs_test_1");
-    expect(updateManyPurchase).toHaveBeenCalledWith({ where: { id: { in: ["existing-pending-1"] }, status: "PENDING" }, data: { status: "FAILED" } });
+    expect(updateManyPurchase).toHaveBeenCalledWith({
+      where: { id: { in: ["existing-pending-1"] }, status: "PENDING", providerSessionId: "cs_stale" },
+      data: { status: "FAILED" },
+    });
     expect(createPurchase).toHaveBeenCalled();
   });
 
-  it("RV-2: falls through to supersede+create when the existing PENDING purchase never reached Stripe (no session id yet)", async () => {
+  it("a PENDING purchase that hasn't reached Stripe yet (another request still preparing it) is never superseded: retryable in-progress error, no second session", async () => {
     resolveLockedOrFreshQuote.mockResolvedValue({ electionType: "FULL_BUYOUT", hoursElectedMinutes: 1200, rateCents: 25_000, totalCents: 25_000, pricingWindowId: "window-1" });
-    findFirstPurchase.mockResolvedValue({ id: "existing-pending-1", providerSessionId: null });
+    findFirstPurchase.mockResolvedValue({ id: "existing-pending-1", providerSessionId: null, createdAt: new Date() });
+
+    const { createVolunteerBuyoutCheckout } = await import("../purchases");
+    await expect(
+      createVolunteerBuyoutCheckout("org-1", "period-1", "hh-1", { electionType: "FULL_BUYOUT" }, { userId: "u1" })
+    ).rejects.toMatchObject({ code: "PTA_VOLUNTEER_CHECKOUT_IN_PROGRESS" });
+
+    expect(updateManyPurchase).not.toHaveBeenCalled();
+    expect(createPurchase).not.toHaveBeenCalled();
+    expect(stripeSessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it("RV-2: falls through to supersede+create when the existing PENDING purchase never reached Stripe and is old enough to be a crash, not a request in progress", async () => {
+    resolveLockedOrFreshQuote.mockResolvedValue({ electionType: "FULL_BUYOUT", hoursElectedMinutes: 1200, rateCents: 25_000, totalCents: 25_000, pricingWindowId: "window-1" });
+    findFirstPurchase.mockResolvedValue({ id: "existing-pending-1", providerSessionId: null, createdAt: new Date(Date.now() - 10 * 60_000) });
+    findManyPurchase.mockResolvedValue([{ id: "existing-pending-1" }]);
 
     const { createVolunteerBuyoutCheckout } = await import("../purchases");
     const result = await createVolunteerBuyoutCheckout("org-1", "period-1", "hh-1", { electionType: "FULL_BUYOUT" }, { userId: "u1" });
 
     expect(result.url).toBe("https://checkout.stripe.com/cs_test_1");
     expect(stripeSessionsRetrieve).not.toHaveBeenCalled();
+    expect(updateManyPurchase).toHaveBeenCalledWith({
+      where: { id: { in: ["existing-pending-1"] }, status: "PENDING", providerSessionId: null },
+      data: { status: "FAILED" },
+    });
     expect(createPurchase).toHaveBeenCalled();
   });
 
@@ -459,7 +486,8 @@ describe("recordOfflineVolunteerBuyoutPurchase", () => {
 
   it("FC-5: supersedes a still-open Stripe PENDING purchase before recording a paid-by-check completion — an old abandoned session can never double-credit after this", async () => {
     resolveLockedOrFreshQuote.mockResolvedValue({ electionType: "FULL_BUYOUT", hoursElectedMinutes: 1200, rateCents: 25_000, totalCents: 25_000, pricingWindowId: "window-1" });
-    findManyPurchase.mockResolvedValue([{ id: "stale-stripe-pending" }]);
+    // Abandoned before it reached Stripe, long ago: there is no page to close.
+    findManyPurchase.mockResolvedValue([{ id: "stale-stripe-pending", providerSessionId: null, createdAt: new Date(Date.now() - 10 * 60_000) }]);
     updateManyPurchase.mockResolvedValue({ count: 1 });
 
     const { recordOfflineVolunteerBuyoutPurchase } = await import("../purchases");
@@ -471,6 +499,10 @@ describe("recordOfflineVolunteerBuyoutPurchase", () => {
       { userId: "officer-1", userEmail: "officer@example.com" }
     );
 
-    expect(updateManyPurchase).toHaveBeenCalledWith({ where: { id: { in: ["stale-stripe-pending"] }, status: "PENDING" }, data: { status: "FAILED" } });
+    // Guarded on the session it saw, as checkout's own supersede is.
+    expect(updateManyPurchase).toHaveBeenCalledWith({
+      where: { id: { in: ["stale-stripe-pending"] }, status: "PENDING", providerSessionId: null },
+      data: { status: "FAILED" },
+    });
   });
 });
