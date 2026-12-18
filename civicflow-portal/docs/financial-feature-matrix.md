@@ -3,9 +3,11 @@
 Product decision from the owner (APH Technologies LLC), recorded 2026-12-18.
 This page is the reference for which money features each organization type
 gets. Documentation, marketing copy, onboarding text and demo scripts should
-follow it. It describes the **product decision**; enforcement in code is
-being changed in a separate branch, so check the code before you assume a
-given gate already exists.
+follow it. The server enforces the Giving rule from the organization's stored type
+(`src/lib/organization-modules.ts`, `src/lib/giving/module.ts`); onboarding
+creates no dues category for a church. Organizations of another type that
+already hold giving records keep read and correction access to that history
+and can create nothing new.
 
 ## The rule in one paragraph
 
