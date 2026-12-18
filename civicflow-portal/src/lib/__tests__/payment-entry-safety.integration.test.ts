@@ -199,6 +199,21 @@ describe.skipIf(!RUN)("payment entry safety (fault 12)", () => {
       expect(rows.filter((r: { voidedAt: Date | null }) => r.voidedAt === null)).toHaveLength(1);
     });
 
+    it("a correction may keep the gift's check number; a new gift with that number is still refused", async () => {
+      const { recordOfflineContribution, correctOfflineContribution } = await import("@/lib/giving/offline");
+      const gift = { organizationId: a.id, fundId: a.fundId, method: "CHECK" as const, contributionDate: new Date("2026-03-10T00:00:00Z"), memberId: a.memberId, reference: `1042-${stamp}`, actorUserId: a.admin };
+      const original = await recordOfflineContribution({ ...gift, amount: 50 });
+      const { fundId, method, contributionDate, memberId, reference } = gift;
+      const fixed = await correctOfflineContribution({
+        organizationId: a.id, contributionId: original.id, reason: "Amount was misread", actorUserId: a.admin,
+        corrected: { fundId, method, contributionDate, memberId, reference, amount: 500 },
+      });
+      expect(fixed).toBeTruthy();
+      const counted = await prisma.contribution.findMany({ where: { organizationId: a.id, notes: { startsWith: `Ref: 1042-${stamp}` }, voidedAt: null } });
+      expect(counted.map((g: { amount: unknown }) => Number(g.amount))).toEqual([500]);
+      await expect(recordOfflineContribution({ ...gift, amount: 25 })).rejects.toMatchObject({ status: 409 });
+    });
+
     it("the same PTA family payment sent twice at once is recorded once", async () => {
       const { recordManualPtaDuesPayment } = await import("@/lib/labs/pta/dues");
       const c = await charge(a, 50);

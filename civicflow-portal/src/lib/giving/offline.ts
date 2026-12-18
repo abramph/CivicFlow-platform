@@ -35,7 +35,12 @@ export interface OfflineContributionInput extends ActorInput {
   source?: "MANUAL" | "IMPORT";
 }
 
-export async function recordOfflineContribution(input: OfflineContributionInput) {
+export async function recordOfflineContribution(
+  input: OfflineContributionInput,
+  /** A correction: the gift being replaced is not a duplicate of its replacement. */
+  replacing?: { contributionId: string }
+) {
+  const notThe = replacing ? { NOT: { id: replacing.contributionId } } : {};
   await ensureContributionsEnabled(input.organizationId);
   if (!Number.isFinite(input.amount) || input.amount <= 0) throw new FinanceError("Amount must be greater than zero.");
   if (!OFFLINE_METHODS.includes(input.method)) throw new FinanceError("That payment method is not an offline method.");
@@ -93,7 +98,7 @@ export async function recordOfflineContribution(input: OfflineContributionInput)
       await entryLock(tx, `gift-entry:${input.organizationId}:${input.memberId ?? (contributorName ?? "").toLowerCase()}`);
       if (reference) {
         const sameReference = await tx.contribution.findFirst({
-          where: { organizationId: input.organizationId, ...giver, paymentMethod: input.method, notes: { startsWith: `Ref: ${reference}`, mode: "insensitive" }, voidedAt: null },
+          where: { organizationId: input.organizationId, ...giver, paymentMethod: input.method, notes: { startsWith: `Ref: ${reference}`, mode: "insensitive" }, voidedAt: null, ...notThe },
           select: { id: true, notes: true },
         });
         // "Ref: 12" must not match "Ref: 123".
@@ -111,6 +116,7 @@ export async function recordOfflineContribution(input: OfflineContributionInput)
           notes,
           voidedAt: null,
           createdAt: { gte: recentEntryCutoff() },
+          ...notThe,
         },
         select: { id: true },
       });
@@ -183,12 +189,15 @@ export async function correctOfflineContribution(input: ActorInput & {
     throw new FinanceError("Provider-processed contributions are corrected through refunds, not offline correction.", 409);
   }
 
-  const replacement = await recordOfflineContribution({
-    ...input.corrected,
-    organizationId: input.organizationId,
-    actorUserId: input.actorUserId,
-    actorEmail: input.actorEmail,
-  });
+  const replacement = await recordOfflineContribution(
+    {
+      ...input.corrected,
+      organizationId: input.organizationId,
+      actorUserId: input.actorUserId,
+      actorEmail: input.actorEmail,
+    },
+    { contributionId: original.id }
+  );
 
   // Fault 12: only one correction can void the original. If another one got
   // there first (a second press, a second officer), this replacement is

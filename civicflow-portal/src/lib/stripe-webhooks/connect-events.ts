@@ -65,6 +65,7 @@ export async function processConnectEvent(
 ): Promise<void> {
   const { event } = context;
   const { organizationId, stripeAccountId: connectedAccountId } = accountRow;
+  const eventAccount = { organizationId, stripeAccountId: connectedAccountId };
   // A test-mode event must never be recorded for a live account, or the reverse.
   if (accountRow.accountMode && typeof event.livemode === "boolean" && event.livemode !== (accountRow.accountMode === "live")) {
     context.review("The event's mode (test or live) doesn't match the organization's Stripe account; nothing was recorded");
@@ -611,12 +612,13 @@ export async function processConnectEvent(
       const sub = event.data.object as Stripe.Subscription;
       if (sub.metadata?.paymentType === "giving-recurring") {
         const { syncScheduleFromSubscription } = await import("@/lib/giving/recurring");
-        await syncScheduleFromSubscription({
+        const synced = await syncScheduleFromSubscription({
           providerSubscriptionId: sub.id,
           providerStatus: sub.status,
           cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
           deleted: false,
-        });
+        }, eventAccount);
+        if (synced === "OTHER_ACCOUNT") context.review("A recurring gift of another organization or account was named");
       }
       break;
     }
@@ -630,7 +632,8 @@ export async function processConnectEvent(
           providerStatus: sub.status,
           cancelAtPeriodEnd: false,
           deleted: true,
-        });
+        }, eventAccount);
+        if (synced === "OTHER_ACCOUNT") context.review("A recurring gift of another organization or account was named");
         if (synced === "NOT_GIVING") waitForRelatedEvent(context, "A recurring gift's checkout hasn't been recorded yet");
       }
       break;
@@ -647,7 +650,8 @@ export async function processConnectEvent(
           providerSubscriptionId: subId,
           providerInvoiceId: invoice.id,
           requiresAction: invoice.status === "open" && Boolean((invoice as { payment_intent?: unknown }).payment_intent),
-        });
+        }, eventAccount);
+        if (marked === "OTHER_ACCOUNT") context.review("A recurring gift of another organization or account was named");
         if (marked === "NOT_GIVING" && (await invoiceIsOurs(invoice, subId, accountRow))) waitForRelatedEvent(context, "A recurring gift's checkout hasn't been recorded yet");
       }
       break;
@@ -674,7 +678,7 @@ export async function processConnectEvent(
             typeof (invoice as { payment_intent?: unknown }).payment_intent === "string"
               ? ((invoice as { payment_intent?: string }).payment_intent ?? null)
               : null,
-        });
+        }, eventAccount);
         if (result.outcome === "REJECTED") {
           console.error(JSON.stringify({ event: "giving_recurring_invoice_connect_webhook_rejected", stripeInvoiceId: invoice.id }));
           context.review("A recurring gift was paid but not recorded");

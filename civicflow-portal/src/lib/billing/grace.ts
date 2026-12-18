@@ -22,6 +22,13 @@ const GRACE_MS = GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000;
 
 export type GraceChange = { graceEndsAt: Date; paymentFailedAt: Date } | null;
 
+/** The grace period running for a subscription, if any; used to send the
+ *  owners' notice once per grace period, also when the first try failed. */
+export function runningGrace(status: string, data: { graceEndsAt: Date | null; paymentFailedAt: Date | null }, now: Date): GraceChange {
+  if (!inGrace({ status, graceEndsAt: data.graceEndsAt }, now) || !data.paymentFailedAt) return null;
+  return { graceEndsAt: data.graceEndsAt as Date, paymentFailedAt: data.paymentFailedAt };
+}
+
 /**
  * The grace fields for a subscription after Stripe reports `status`.
  * `previous` is what is stored now. Returns the fields to write and whether a
@@ -29,11 +36,14 @@ export type GraceChange = { graceEndsAt: Date; paymentFailedAt: Date } | null;
  */
 export function nextGrace(
   status: string,
-  previous: { graceEndsAt: Date | null; paymentFailedAt: Date | null } | null,
+  previous: { status?: string | null; graceEndsAt: Date | null; paymentFailedAt: Date | null } | null,
   learnedAt: Date
 ): { data: { graceEndsAt: Date | null; paymentFailedAt: Date | null }; started: GraceChange } {
   if (status === "past_due") {
     if (previous?.graceEndsAt) return { data: { graceEndsAt: previous.graceEndsAt, paymentFailedAt: previous.paymentFailedAt }, started: null };
+    // Already past due before grace existed (or with its grace cleared by Stripe
+    // giving up): no grace now. Only a failure after a paid period starts one.
+    if (previous?.status === "past_due" || previous?.status === "unpaid") return { data: { graceEndsAt: null, paymentFailedAt: previous.paymentFailedAt }, started: null };
     const graceEndsAt = new Date(learnedAt.getTime() + GRACE_MS);
     return { data: { graceEndsAt, paymentFailedAt: learnedAt }, started: { graceEndsAt, paymentFailedAt: learnedAt } };
   }

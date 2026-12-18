@@ -1,7 +1,7 @@
 import type Stripe from "stripe";
 import type { SubscriptionStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { inGrace, nextGrace, type GraceChange } from "@/lib/billing/grace";
+import { inGrace, nextGrace, runningGrace, type GraceChange } from "@/lib/billing/grace";
 import { getPlan } from "@/lib/plans";
 import { SMS_ADDON } from "@/lib/sms-pricing";
 import { isSeatPriceId, isSmsAddOnPriceId, planFromPriceId } from "@/lib/stripe";
@@ -75,7 +75,7 @@ export function interpretSubscription(sub: Stripe.Subscription) {
 }
 
 export type SyncResult =
-  | { outcome: "synced"; orgId: string; record: { id: string; status: SubscriptionStatus }; unknownPrice: boolean; graceStarted: GraceChange }
+  | { outcome: "synced"; orgId: string; record: { id: string; status: SubscriptionStatus }; unknownPrice: boolean; grace: GraceChange }
   | { outcome: "stale"; orgId: string }
   | { outcome: "unmatched" }
   /** A member's recurring gift, which is never an organization's plan. */
@@ -101,7 +101,7 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
 
     const existing = await tx.subscription.findUnique({
       where: { stripeSubscriptionId: sub.id },
-      select: { stripeSyncedAt: true, graceEndsAt: true, paymentFailedAt: true },
+      select: { stripeSyncedAt: true, status: true, graceEndsAt: true, paymentFailedAt: true },
     });
     if (existing?.stripeSyncedAt && existing.stripeSyncedAt > askedAt) return { outcome: "stale", orgId };
 
@@ -136,7 +136,7 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
           where: { organizationId: orgId, status: { in: ["active", "trialing"] }, NOT: { stripeSubscriptionId: sub.id } },
           select: { id: true },
         });
-    if (current) return { outcome: "synced", orgId, record, unknownPrice, graceStarted: null };
+    if (current) return { outcome: "synced", orgId, record, unknownPrice, grace: runningGrace(status, grace.data, askedAt) };
 
     await tx.organization.update({
       where: { id: orgId },
@@ -167,6 +167,6 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
         ...(rolledOver ? { smsUsedThisPeriod: 0, smsBillingPeriodStart: currentPeriodStart, smsBillingPeriodEnd: currentPeriodEnd } : {}),
       },
     });
-    return { outcome: "synced", orgId, record, unknownPrice, graceStarted: grace.started };
+    return { outcome: "synced", orgId, record, unknownPrice, grace: runningGrace(status, grace.data, askedAt) };
   });
 }

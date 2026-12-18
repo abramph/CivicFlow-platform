@@ -221,8 +221,8 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     timeoutSeconds: 5 * MINUTE,
     maxAttempts: 3,
     maxItemAgeHours: null,
-    communicates: false,
-    caution: "Records payments and updates plans from the events it recovers. Reads from Stripe; changes nothing there.",
+    communicates: true,
+    caution: "Records payments and updates plans from the events it recovers, and can send what those events send (receipts, the failed-renewal notice to owners). Reads from Stripe; changes nothing there.",
     handler: async () => {
       const { retryFailedStripeEvents, recoverMissedPlatformEvents, recoverMissedConnectEvents } = await import("@/lib/stripe-webhooks/recovery");
       return { failed: await retryFailedStripeEvents(), missed: await recoverMissedPlatformEvents(), missedConnected: await recoverMissedConnectEvents() };

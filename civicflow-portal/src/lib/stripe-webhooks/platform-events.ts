@@ -37,12 +37,13 @@ async function syncAndAudit(
     return;
   }
   if (result.outcome === "stale") return;
-  if (result.graceStarted) {
-    // Once per grace period, however many copies of the notice arrive.
-    const graceStarted = result.graceStarted;
+  if (result.grace) {
+    // Once per grace period, however many notices arrive. If sending fails the
+    // marker isn't kept, so the event fails and the notice is sent on its retry.
+    const grace = result.grace;
     const { notifyGraceStarted } = await import("@/lib/billing/grace");
-    await recordOnce(`grace-notice:${stripeSubscriptionId}:${graceStarted.paymentFailedAt.toISOString()}`, event.id, async (tx) => {
-      await notifyGraceStarted(tx, result.orgId, graceStarted.graceEndsAt);
+    await recordOnce(`grace-notice:${stripeSubscriptionId}:${grace.paymentFailedAt.toISOString()}`, event.id, async (tx) => {
+      await notifyGraceStarted(tx, result.orgId, grace.graceEndsAt);
     });
   }
   if (result.unknownPrice) {

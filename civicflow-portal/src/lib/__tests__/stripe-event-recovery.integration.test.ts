@@ -140,6 +140,8 @@ describe.skipIf(!RUN)("Stripe event recovery and review (faults 1 and 3)", () =>
     const ours = { organization: { slug: { startsWith: tag } } };
     await prisma?.contribution.deleteMany({ where: ours });
     await prisma?.paymentLink.deleteMany({ where: ours });
+    await prisma?.recurringContributionSchedule.deleteMany({ where: ours });
+    await prisma?.fund.deleteMany({ where: ours });
     await prisma?.organizationStripeAccount.deleteMany({ where: ours });
     await prisma?.auditEvent.deleteMany({ where: { actorId: { in: [admin?.id, staff?.id].filter(Boolean) as string[] } } });
     await prisma?.auditEvent.deleteMany({ where: ours });
@@ -271,6 +273,27 @@ describe.skipIf(!RUN)("Stripe event recovery and review (faults 1 and 3)", () =>
       // The list never carries the event's payload (amounts, names, e-mails).
       expect(JSON.stringify(listed)).not.toMatch(/2500|Drive|example\.org/);
       expect((await call({ action: "resolve", id, note: "Checked in Stripe: refunded to the payer by hand" })).status).toBe(200);
+    });
+  });
+
+  describe("recurring gifts on organizations' own accounts", () => {
+    it("a message from one organization's account never changes another organization's recurring gift", async () => {
+      const a = await connected();
+      const b = await connected();
+      const fund = await prisma.fund.create({ data: { organizationId: b.org.id, name: "General" } });
+      const donor = await prisma.user.create({ data: { email: `donor.${tag}@example.org`, passwordHash: "x" } });
+      const schedule = await prisma.recurringContributionSchedule.create({
+        data: { organizationId: b.org.id, contributorUserId: donor.id, fundId: fund.id, amount: 25, frequency: "MONTHLY", status: "ACTIVE", providerSubscriptionId: `sub_${tag}_b`, stripeConnectedAccountId: b.stripeAccountId, providerAccountContext: "CONNECTED_ACCOUNT_PAYMENT" },
+      });
+      const sub = { id: `sub_${tag}_b`, object: "subscription", status: "canceled", cancel_at_period_end: false, metadata: { paymentType: "giving-recurring" } };
+      const deleted = event("customer.subscription.deleted", sub, { account: a.stripeAccountId, livemode: false });
+      expect((await deliver(deleted, "stripe-connect")).status).toBe(200);
+      const paid = event("invoice.paid", { id: `in_${tag}_b`, object: "invoice", subscription: sub.id, amount_paid: 2500, currency: "usd", billing_reason: "subscription_cycle", lines: { data: [] } }, { account: a.stripeAccountId, livemode: false });
+      expect((await deliver(paid, "stripe-connect")).status).toBe(200);
+      expect(await prisma.recurringContributionSchedule.findUniqueOrThrow({ where: { id: schedule.id } })).toMatchObject({ status: "ACTIVE" });
+      expect(await gifts(b.org.id)).toBe(0);
+      expect((await row(deleted.id)).status).toBe("NEEDS_REVIEW");
+      expect((await row(paid.id)).status).toBe("NEEDS_REVIEW");
     });
   });
 

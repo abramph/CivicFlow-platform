@@ -124,7 +124,7 @@ export async function handleStripeEvent(
         stripeEventType: event.type,
         stripeEventId: event.id,
         ...(event.account ? { stripeAccountId: event.account } : {}),
-        error: error instanceof Error ? error.message : String(error),
+        error: describeError(error),
       })
     );
     Sentry.captureMessage(`Stripe event could not be processed (${event.type})`, {

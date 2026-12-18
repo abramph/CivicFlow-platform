@@ -186,6 +186,15 @@ export interface RecurringInvoiceInput {
   defaultPaymentMethodDescriptor?: string | null;
 }
 
+/** The organization's own Stripe account a connected-account event came from.
+ *  A schedule of another organization, or set up under another account, is
+ *  never touched by it. */
+export type EventAccount = { organizationId: string; stripeAccountId: string };
+function otherAccount(schedule: { organizationId: string; stripeConnectedAccountId: string | null }, account?: EventAccount) {
+  if (!account) return false;
+  return schedule.organizationId !== account.organizationId || (schedule.stripeConnectedAccountId !== null && schedule.stripeConnectedAccountId !== account.stripeAccountId);
+}
+
 export type RecurringInvoiceResult =
   | { outcome: "RECORDED"; contributionId: string; organizationId: string }
   | { outcome: "DUPLICATE" }
@@ -194,12 +203,13 @@ export type RecurringInvoiceResult =
 
 /** invoice.paid: schedule is resolved by OUR unique providerSubscriptionId —
  * never by trusting invoice metadata. Idempotent on the invoice id. */
-export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): Promise<RecurringInvoiceResult> {
+export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput, account?: EventAccount): Promise<RecurringInvoiceResult> {
   const schedule = await prisma.recurringContributionSchedule.findUnique({
     where: { providerSubscriptionId: input.providerSubscriptionId },
     include: { contributionProgram: { select: { taxDeductibility: true } } },
   });
   if (!schedule) return { outcome: "NOT_GIVING" };
+  if (otherAccount(schedule, account)) return { outcome: "REJECTED", reason: "other_account" };
   if (!Number.isInteger(input.amountPaidCents) || input.amountPaidCents <= 0) {
     return { outcome: "REJECTED", reason: "invalid_amount" };
   }
@@ -298,11 +308,12 @@ export async function markRecurringInvoiceFailed(input: {
   providerSubscriptionId: string;
   requiresAction: boolean;
   providerInvoiceId?: string;
-}): Promise<"MARKED" | "NOT_GIVING"> {
+}, account?: EventAccount): Promise<"MARKED" | "NOT_GIVING" | "OTHER_ACCOUNT"> {
   const schedule = await prisma.recurringContributionSchedule.findUnique({
     where: { providerSubscriptionId: input.providerSubscriptionId },
   });
   if (!schedule) return "NOT_GIVING";
+  if (otherAccount(schedule, account)) return "OTHER_ACCOUNT";
   // A late notice: the schedule has ended, or this invoice was paid since.
   if (schedule.status === "CANCELLED") return "MARKED";
   if (input.providerInvoiceId) {
@@ -343,11 +354,12 @@ export async function syncScheduleFromSubscription(input: {
   providerStatus: string;
   cancelAtPeriodEnd: boolean;
   deleted: boolean;
-}): Promise<"SYNCED" | "NOT_GIVING"> {
+}, account?: EventAccount): Promise<"SYNCED" | "NOT_GIVING" | "OTHER_ACCOUNT"> {
   const schedule = await prisma.recurringContributionSchedule.findUnique({
     where: { providerSubscriptionId: input.providerSubscriptionId },
   });
   if (!schedule) return "NOT_GIVING";
+  if (otherAccount(schedule, account)) return "OTHER_ACCOUNT";
 
   if (input.deleted || input.providerStatus === "canceled") {
     if (schedule.status !== "CANCELLED") {

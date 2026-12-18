@@ -57,10 +57,14 @@ vi.mock("@/lib/env", async (original) => ({
   getServerEnv: () => ({ STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: SECRET, NEXTAUTH_URL: "https://portal.test" }),
 }));
 const texts: string[] = [];
-const { mails } = vi.hoisted(() => ({ mails: [] as { to: string; subject: string; text: string }[] }));
+const { mails, mailFails } = vi.hoisted(() => ({ mails: [] as { to: string; subject: string; text: string }[], mailFails: { count: 0 } }));
 vi.mock("@/lib/mail", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   sendEmail: async (input: { to: string; subject: string; text: string }) => {
+    if (mailFails.count > 0) {
+      mailFails.count -= 1;
+      throw new Error("simulated: mail provider unavailable");
+    }
     mails.push(input);
   },
 }));
@@ -268,6 +272,39 @@ describe.skipIf(!RUN)("billing from trial to cancellation — real database", ()
       await change(sub, { status: "unpaid" });
       expect(await resolveOrganizationAccess(id)).toMatchObject({ allowed: false, reason: "SUBSCRIPTION_INCOMPLETE" });
       expect((await org(id)).plan).toBe("free");
+    });
+
+    it("a subscription already past due before grace existed gets none, and isn't told", async () => {
+      const { id } = await makeOrg();
+      await withOwner(id);
+      const sub = await subscribe(id, "month");
+      await change(sub, { status: "past_due" });
+      // As the version before this one left it: past due, no grace recorded, free plan.
+      await prisma.subscription.update({ where: { stripeSubscriptionId: sub }, data: { graceEndsAt: null, paymentFailedAt: null } });
+      await prisma.organization.update({ where: { id }, data: { plan: "free", seatLimit: null } });
+      mails.length = 0;
+      await change(sub, { status: "past_due" });
+      expect(await subRow(sub)).toMatchObject({ graceEndsAt: null });
+      expect((await org(id)).plan).toBe("free");
+      expect((await resolveOrganizationAccess(id)).allowed).toBe(false);
+      expect(mails).toHaveLength(0);
+    });
+
+    it("if the notice can't be sent, the event fails and Stripe's retry sends it, once", async () => {
+      const { id } = await makeOrg();
+      const owner = await withOwner(id);
+      const sub = await subscribe(id, "month");
+      mails.length = 0;
+      mailFails.count = 1;
+      stripeTruth.set(sub, { ...stripeTruth.get(sub)!, status: "past_due" });
+      const body = JSON.stringify({ id: `evt_${tag}_${++seq}`, type: "customer.subscription.updated", created: now + seq, data: { object: stripeTruth.get(sub) } });
+      const send = () => webhook(new Request("https://portal.test/x", { method: "POST", headers: { "stripe-signature": Stripe.webhooks.generateTestHeaderString({ payload: body, secret: SECRET }) }, body }));
+      expect((await send()).status).toBe(500);
+      expect(mails).toHaveLength(0);
+      expect((await send()).status).toBe(200);
+      expect((await send()).status).toBe(200);
+      expect(mails.map((m) => m.to)).toEqual([owner]);
+      expect((await resolveOrganizationAccess(id)).allowed).toBe(true);
     });
 
     it("a cancelled subscription has no grace", async () => {
