@@ -73,7 +73,8 @@ describe("e-mail text", () => {
     expect(subject).toContain("Oak Ridge PTA");
     expect(text).toContain("Hello Oak Ridge PTA Administrator,");
     expect(text).toContain("https://app.example/settings/billing");
-    expect(text).toContain("support@example");
+    // The first e-mail keeps the approved wording, which names Unestra Support without an address.
+    expect(text).toContain(kind === "PAYMENT_FAILED" ? "please contact Unestra Support." : "support@example");
     expect(`${subject}\n${text}`).not.toMatch(/\$|\bcard\b|\d{4}\s*$|free plan/im);
   });
 
@@ -83,6 +84,19 @@ describe("e-mail text", () => {
 
   it("falls back to UTC for an unknown time zone", () => {
     expect(renderBillingNotice("PAYMENT_FAILED", { ...input, timeZone: "Not/AZone" }).text).toContain("at 3:00 PM UTC");
+  });
+
+  it("the first e-mail is the approved template word for word, with only its placeholders filled in", () => {
+    // As approved by the owner on 18 December 2026.
+    const approved =
+      "Hello [Organization Name] Administrator, We were unable to process your recent Unestra subscription renewal. To avoid interrupting your organization's activities, we have automatically applied a seven-day grace period. Your existing subscription features will remain available during this period. Grace period ends: [Date and Time] Please review your billing information and resolve the payment issue before the grace period expires. Manage your subscription: [Secure Billing Link] If payment remains outstanding when the grace period expires, your organization's subscription access will be temporarily suspended. Your existing organizational records will remain preserved, and applicable subscription access will be restored upon successful payment. If you need assistance, please contact Unestra Support. Thank you for choosing Unestra. The Unestra Team APH Technologies LLC getunestra.com";
+    const { text } = renderBillingNotice("PAYMENT_FAILED", input);
+    const ends = /Grace period ends: (.+)/.exec(text)![1];
+    const filled = approved
+      .replace("[Organization Name]", input.organizationName)
+      .replace("[Date and Time]", ends)
+      .replace("[Secure Billing Link]", input.billingUrl);
+    expect(text.replace(/\s+/g, " ").trim()).toBe(filled);
   });
 
   it("the first e-mail follows the approved wording", () => {

@@ -169,7 +169,8 @@ export function renderBillingNotice(
           "",
           onExpiry,
           "",
-          help,
+          // The approved wording, word for word: no address on this line.
+          "If you need assistance, please contact Unestra Support.",
           "",
           ...signature,
         ].join("\n"),

@@ -374,7 +374,7 @@ describe.skipIf(!RUN)("billing from trial to cancellation — real database", ()
         expect(mail.text).toMatch(/Grace period ends: \w+ \d{1,2}, \d{4} at \d{1,2}:\d{2}/);
         expect(mail.text).toContain("Manage your subscription: https://portal.test/settings/billing");
         expect(mail.text).toContain("temporarily suspended");
-        expect(mail.text).toContain("support@getunestra.com");
+        expect(mail.text).toContain("If you need assistance, please contact Unestra Support.");
         expect(mail.text).not.toMatch(/free plan/i);
         expect(`${mail.subject} ${mail.text}`).not.toMatch(/\$|4900|49\.00|card ending|\*\*\*\*/);
         const row = (await notices(sub))[0];
