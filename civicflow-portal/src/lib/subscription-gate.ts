@@ -1,3 +1,4 @@
+import { inGrace } from "@/lib/billing/grace";
 import { prisma } from "@/lib/prisma";
 import type { SubscriptionStatus } from "@prisma/client";
 
@@ -44,6 +45,8 @@ export interface OrganizationAccessResult {
   trialEndsAt: Date | null;
   subscriptionStatus: SubscriptionStatus | null;
   billingExempt: boolean;
+  /** Set while a failed renewal's seven days of grace run (src/lib/billing/grace.ts). */
+  graceEndsAt?: Date | null;
 }
 
 const REASON_MESSAGES: Record<AccessDenialReason, string> = {
@@ -81,7 +84,7 @@ export async function resolveOrganizationAccess(
     prisma.subscription.findMany({
       where: { organizationId },
       orderBy: { updatedAt: "desc" },
-      select: { status: true },
+      select: { status: true, graceEndsAt: true },
     }),
   ]);
 
@@ -106,6 +109,13 @@ export async function resolveOrganizationAccess(
   const activeSubscription = subscriptions.find((s) => s.status === "active");
   if (activeSubscription) {
     return { allowed: true, reason: null, trialEndsAt: org.trialEndsAt, subscriptionStatus: "active", billingExempt: false };
+  }
+
+  // A failed renewal keeps access for its seven days of grace, then ends it at
+  // that moment, checked against the clock like a trial.
+  const graceSubscription = subscriptions.find((s) => inGrace(s, now));
+  if (graceSubscription) {
+    return { allowed: true, reason: null, trialEndsAt: org.trialEndsAt, subscriptionStatus: "past_due", billingExempt: false, graceEndsAt: graceSubscription.graceEndsAt };
   }
 
   // Denied. Pick the most specific, actionable reason: prefer the most

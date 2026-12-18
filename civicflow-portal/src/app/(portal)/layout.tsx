@@ -29,6 +29,22 @@ async function TrialBanner({ organizationId }: { organizationId: string }) {
   );
 }
 
+async function GraceBanner({ organizationId }: { organizationId: string }) {
+  const access = await resolveOrganizationAccess(organizationId);
+  if (!access.graceEndsAt) return null;
+  const until = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" }).format(access.graceEndsAt);
+  return (
+    <div role="status" className="flex items-center justify-between gap-4 bg-amber-500 px-4 py-2 text-sm text-white">
+      <span>
+        <span className="font-semibold">The latest payment for your plan didn&apos;t go through.</span> Everything continues until {until}.
+      </span>
+      <Link href="/settings/billing" className="shrink-0 rounded-md bg-white px-3 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-50">
+        Check payment method
+      </Link>
+    </div>
+  );
+}
+
 export default async function PortalLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession(authOptions);
   const hasSaasSession = Boolean(session?.userId);
@@ -59,6 +75,7 @@ export default async function PortalLayout({ children }: { children: React.React
   return (
     <>
       {organizationId && hasSaasSession && <TrialBanner organizationId={organizationId} />}
+      {organizationId && hasSaasSession && <GraceBanner organizationId={organizationId} />}
       {children}
     </>
   );

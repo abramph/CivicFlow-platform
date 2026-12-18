@@ -1,6 +1,7 @@
 import type Stripe from "stripe";
 import type { SubscriptionStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { inGrace, nextGrace, type GraceChange } from "@/lib/billing/grace";
 import { getPlan } from "@/lib/plans";
 import { SMS_ADDON } from "@/lib/sms-pricing";
 import { isSeatPriceId, isSmsAddOnPriceId, planFromPriceId } from "@/lib/stripe";
@@ -74,7 +75,7 @@ export function interpretSubscription(sub: Stripe.Subscription) {
 }
 
 export type SyncResult =
-  | { outcome: "synced"; orgId: string; record: { id: string; status: SubscriptionStatus }; unknownPrice: boolean }
+  | { outcome: "synced"; orgId: string; record: { id: string; status: SubscriptionStatus }; unknownPrice: boolean; graceStarted: GraceChange }
   | { outcome: "stale"; orgId: string }
   | { outcome: "unmatched" }
   /** A member's recurring gift, which is never an organization's plan. */
@@ -98,8 +99,15 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
     // One billing change per organization at a time, all of it or none of it.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`billing:${orgId}`}, 0))`;
 
-    const existing = await tx.subscription.findUnique({ where: { stripeSubscriptionId: sub.id }, select: { stripeSyncedAt: true } });
+    const existing = await tx.subscription.findUnique({
+      where: { stripeSubscriptionId: sub.id },
+      select: { stripeSyncedAt: true, graceEndsAt: true, paymentFailedAt: true },
+    });
     if (existing?.stripeSyncedAt && existing.stripeSyncedAt > askedAt) return { outcome: "stale", orgId };
+
+    // Seven days of grace after a failed renewal; repeated notices never extend it.
+    const grace = nextGrace(status, existing, askedAt);
+    const entitled = isActive || inGrace({ status, graceEndsAt: grace.data.graceEndsAt }, askedAt);
 
     const data = {
       stripeCustomerId,
@@ -110,6 +118,8 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
       currentPeriodEnd,
       cancelAtPeriodEnd: status === "cancelled" ? false : Boolean(sub.cancel_at_period_end),
       stripeSyncedAt: askedAt,
+      graceEndsAt: grace.data.graceEndsAt,
+      paymentFailedAt: grace.data.paymentFailedAt,
     };
     const record = await tx.subscription.upsert({
       where: { stripeSubscriptionId: sub.id },
@@ -120,17 +130,17 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
 
     // An organization can have old subscriptions beside its current one. The
     // end of an old one must not take away what the current one pays for.
-    const current = isActive
+    const current = entitled
       ? null
       : await tx.subscription.findFirst({
           where: { organizationId: orgId, status: { in: ["active", "trialing"] }, NOT: { stripeSubscriptionId: sub.id } },
           select: { id: true },
         });
-    if (current) return { outcome: "synced", orgId, record, unknownPrice };
+    if (current) return { outcome: "synced", orgId, record, unknownPrice, graceStarted: null };
 
     await tx.organization.update({
       where: { id: orgId },
-      data: { plan: isActive ? plan : "free", seatLimit: isActive ? seatLimit : null },
+      data: { plan: entitled ? plan : "free", seatLimit: entitled ? seatLimit : null },
     });
 
     // The text add-on follows Stripe too, even when it was changed in the
@@ -157,6 +167,6 @@ export async function syncSubscription({ subscription: sub, askedAt }: ReadSubsc
         ...(rolledOver ? { smsUsedThisPeriod: 0, smsBillingPeriodStart: currentPeriodStart, smsBillingPeriodEnd: currentPeriodEnd } : {}),
       },
     });
-    return { outcome: "synced", orgId, record, unknownPrice };
+    return { outcome: "synced", orgId, record, unknownPrice, graceStarted: grace.started };
   });
 }

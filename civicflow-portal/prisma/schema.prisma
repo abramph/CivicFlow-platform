@@ -1069,6 +1069,10 @@ model Subscription {
   /// When we last asked Stripe for this subscription's current state. An
   /// answer older than this is ignored, so late events cannot undo newer ones.
   stripeSyncedAt       DateTime?
+  /// Seven days of grace after a failed renewal (src/lib/billing/grace.ts).
+  /// Set at the first failure only; a successful payment clears both.
+  paymentFailedAt      DateTime?
+  graceEndsAt          DateTime?
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
 

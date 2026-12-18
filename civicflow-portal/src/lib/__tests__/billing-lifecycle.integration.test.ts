@@ -54,9 +54,16 @@ vi.mock("@/lib/auth-guards", async (original) => ({
 vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: async () => null }));
 vi.mock("@/lib/env", async (original) => ({
   ...(await original<Record<string, unknown>>()),
-  getServerEnv: () => ({ STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: SECRET }),
+  getServerEnv: () => ({ STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: SECRET, NEXTAUTH_URL: "https://portal.test" }),
 }));
 const texts: string[] = [];
+const { mails } = vi.hoisted(() => ({ mails: [] as { to: string; subject: string; text: string }[] }));
+vi.mock("@/lib/mail", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  sendEmail: async (input: { to: string; subject: string; text: string }) => {
+    mails.push(input);
+  },
+}));
 vi.mock("@/lib/sms", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   sendSms: async ({ body }: { body: string }) => {
@@ -127,8 +134,10 @@ describe.skipIf(!RUN)("billing from trial to cancellation — real database", ()
   });
   afterAll(async () => {
     await prisma?.stripeWebhookEvent.deleteMany({ where: { stripeEventId: { startsWith: `evt_${tag}` } } });
+    await prisma?.stripeProcessedEffect.deleteMany({ where: { stripeEventId: { startsWith: `evt_${tag}` } } });
+    await prisma?.organizationMembership.deleteMany({ where: { organization: { slug: { startsWith: tag } } } });
     await prisma?.organization.deleteMany({ where: { slug: { startsWith: tag } } });
-    await prisma?.user.deleteMany({ where: { id: session.userId } });
+    await prisma?.user.deleteMany({ where: { OR: [{ id: session.userId }, { email: { endsWith: `.${tag}@example.org` } }] } });
     await prisma?.$disconnect();
   });
 
@@ -175,14 +184,100 @@ describe.skipIf(!RUN)("billing from trial to cancellation — real database", ()
     expect((await getSmsEntitlement(id)).allowed).toBe(false);
   });
 
-  it("a failed payment stops access until it is paid", async () => {
-    const { id } = await makeOrg();
-    const sub = await subscribe(id, "month");
-    await change(sub, { status: "past_due" });
-    await deliver("invoice.payment_failed", { id: `in_${sub}`, subscription: sub, amount_due: 4900, status: "open" });
-    expect(await resolveOrganizationAccess(id)).toMatchObject({ allowed: false, reason: "SUBSCRIPTION_PAST_DUE" });
-    await change(sub, { status: "active" });
-    expect((await resolveOrganizationAccess(id)).allowed).toBe(true);
+  describe("seven days of grace after a failed renewal", () => {
+    const DAY_MS = 86_400_000;
+    const later = (days: number) => new Date(Date.now() + days * DAY_MS);
+    const subRow = (id: string) => prisma.subscription.findUniqueOrThrow({ where: { stripeSubscriptionId: id } });
+    async function withOwner(organizationId: string) {
+      const user = await prisma.user.create({ data: { email: `owner.${++seq}.${tag}@example.org`, passwordHash: "not-a-real-hash" } });
+      await prisma.organizationMembership.create({ data: { organizationId, userId: user.id, role: "ORG_OWNER" } });
+      return user.email;
+    }
+
+    it("a failed renewal keeps the plan and texts for seven days and tells the owner once", async () => {
+      const { id } = await makeOrg();
+      const owner = await withOwner(id);
+      const sub = await subscribe(id, "month");
+      await buyTexts(id);
+      mails.length = 0;
+      await change(sub, { status: "past_due" });
+      await deliver("invoice.payment_failed", { id: `in_${sub}`, subscription: sub, amount_due: 4900, status: "open" });
+
+      const access = await resolveOrganizationAccess(id);
+      expect(access).toMatchObject({ allowed: true, subscriptionStatus: "past_due" });
+      expect(access.graceEndsAt!.getTime()).toBeGreaterThan(later(6.9).getTime());
+      expect(access.graceEndsAt!.getTime()).toBeLessThan(later(7.1).getTime());
+      expect((await org(id)).plan).toBe("pta_monthly");
+      expect((await getSmsEntitlement(id)).allowed).toBe(true);
+
+      expect(mails.map((m) => m.to)).toEqual([owner]);
+      // No amount, no card, nothing financial in the subject.
+      expect(mails[0].subject).not.toMatch(/\$|\d{2}/);
+      expect(mails[0].text).not.toMatch(/4900|49\.00/);
+      expect(mails[0].text).toContain("https://portal.test/settings/billing");
+    });
+
+    it("repeated and late failure notices never extend the grace or tell the owner again", async () => {
+      const { id } = await makeOrg();
+      await withOwner(id);
+      const sub = await subscribe(id, "month");
+      mails.length = 0;
+      await change(sub, { status: "past_due" });
+      const first = (await subRow(sub)).graceEndsAt!;
+      // Stripe tries again and fails, a day apart; the same notice is sent twice.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await change(sub, { status: "past_due" });
+        await deliver("invoice.payment_failed", { id: `in_${sub}`, subscription: sub, amount_due: 4900, status: "open" });
+      }
+      expect((await subRow(sub)).graceEndsAt!.getTime()).toBe(first.getTime());
+      expect(mails).toHaveLength(1);
+    });
+
+    it("access ends the moment the seven days run out, without any job", async () => {
+      const { id } = await makeOrg();
+      const sub = await subscribe(id, "month");
+      await change(sub, { status: "past_due" });
+      expect((await resolveOrganizationAccess(id, later(6.9))).allowed).toBe(true);
+      expect(await resolveOrganizationAccess(id, later(7.1))).toMatchObject({ allowed: false, reason: "SUBSCRIPTION_PAST_DUE" });
+    });
+
+    it("an event arriving after the seven days sets the plan to free, and payment restores it with nothing lost", async () => {
+      const { id } = await makeOrg();
+      const sub = await subscribe(id, "month");
+      await change(sub, { status: "past_due" });
+      // Move the grace into the past, as if eight days had gone by.
+      await prisma.subscription.update({ where: { stripeSubscriptionId: sub }, data: { graceEndsAt: later(-1), paymentFailedAt: later(-8) } });
+      await change(sub, { status: "past_due" });
+      expect((await org(id)).plan).toBe("free");
+      expect((await subRow(sub)).graceEndsAt!.getTime()).toBeLessThan(Date.now()); // not restarted
+      expect((await resolveOrganizationAccess(id)).allowed).toBe(false);
+
+      await change(sub, { status: "active" });
+      expect((await org(id)).plan).toBe("pta_monthly");
+      expect((await resolveOrganizationAccess(id)).allowed).toBe(true);
+      expect(await subRow(sub)).toMatchObject({ graceEndsAt: null, paymentFailedAt: null });
+    });
+
+    it("a later failure after a successful payment starts a new grace, and Stripe giving up ends it", async () => {
+      const { id } = await makeOrg();
+      const sub = await subscribe(id, "month");
+      await change(sub, { status: "past_due" });
+      await change(sub, { status: "active" });
+      await change(sub, { status: "past_due" });
+      expect((await resolveOrganizationAccess(id)).allowed).toBe(true);
+      await change(sub, { status: "unpaid" });
+      expect(await resolveOrganizationAccess(id)).toMatchObject({ allowed: false, reason: "SUBSCRIPTION_INCOMPLETE" });
+      expect((await org(id)).plan).toBe("free");
+    });
+
+    it("a cancelled subscription has no grace", async () => {
+      const { id } = await makeOrg();
+      const sub = await subscribe(id, "month");
+      await change(sub, { status: "past_due" });
+      await change(sub, { status: "canceled" }, "customer.subscription.deleted");
+      expect(await resolveOrganizationAccess(id)).toMatchObject({ allowed: false, reason: "SUBSCRIPTION_CANCELED" });
+      expect(await subRow(sub)).toMatchObject({ graceEndsAt: null });
+    });
   });
 
   it("cancelling keeps access to the end of the paid period, then ends plan and texts", async () => {
