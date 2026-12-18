@@ -15,11 +15,37 @@ type Bucket = {
 
 const memoryStore = new Map<string, Bucket>();
 
+/**
+ * Most counters the memory limiter keeps. Without a ceiling, requests from
+ * many different addresses would grow the map until the process ran out of
+ * memory. When it is full, finished windows are dropped first, then the
+ * oldest counters (a Map keeps insertion order).
+ */
+export const MEMORY_STORE_MAX_KEYS = 50_000;
+
+function makeRoomInMemoryStore(now: number): void {
+  if (memoryStore.size < MEMORY_STORE_MAX_KEYS) return;
+  for (const [key, bucket] of memoryStore) {
+    if (now >= bucket.resetAt) memoryStore.delete(key);
+  }
+  for (const key of memoryStore.keys()) {
+    if (memoryStore.size < MEMORY_STORE_MAX_KEYS) break;
+    memoryStore.delete(key);
+  }
+}
+
+/** Test seam: how many counters the memory limiter holds. */
+export function memoryRateLimitKeyCountForTests(): number {
+  return memoryStore.size;
+}
+
 function checkMemoryLimit(key: string, limit: number, windowMs: number): RateLimitDecision {
   const now = Date.now();
   const bucket = memoryStore.get(key);
 
   if (!bucket || now >= bucket.resetAt) {
+    if (bucket) memoryStore.delete(key);
+    makeRoomInMemoryStore(now);
     memoryStore.set(key, { count: 1, resetAt: now + windowMs });
     return { allowed: true, remaining: limit - 1, retryAfterSeconds: Math.ceil(windowMs / 1000) };
   }
@@ -49,17 +75,61 @@ function getRedis(): Redis | null {
   const url = process.env.RATE_LIMIT_REDIS_URL;
   const token = process.env.RATE_LIMIT_REDIS_TOKEN;
   if (!url || !token) return null;
-  _redis = new Redis({ url, token });
+  // The store is consulted on sign-in requests, so it must never be able to
+  // hold one up. The client's defaults retry five times with back-off (about
+  // four seconds before giving up) and set no time limit at all on a store
+  // that accepts the connection and then says nothing. One attempt, bounded.
+  _redis = new Redis({
+    url,
+    token,
+    retry: { retries: 0 },
+    signal: () => AbortSignal.timeout(STORE_TIMEOUT_MS),
+  });
   return _redis;
 }
 
+/** Longest a single store call may take before the memory limiter is used. */
+const STORE_TIMEOUT_MS = 800;
+/** After a store failure, how long to use the memory limiter without asking again. */
+const STORE_RETRY_AFTER_MS = 30_000;
+let storeUnavailableUntil = 0;
+
+function noteStoreFailure(error: unknown): void {
+  const wasAvailable = Date.now() >= storeUnavailableUntil;
+  storeUnavailableUntil = Date.now() + STORE_RETRY_AFTER_MS;
+  if (wasAvailable) {
+    // Once per outage, and never with a key: keys contain addresses.
+    console.warn(
+      JSON.stringify({
+        event: "rate_limit_store_unavailable",
+        fallback: "memory",
+        retryInSeconds: STORE_RETRY_AFTER_MS / 1000,
+        error: error instanceof Error ? error.name : "unknown",
+      })
+    );
+  }
+}
+
+/** Test seam: forget the cached client and any recorded outage. */
+export function resetRateLimitStoreForTests(): void {
+  _redis = null;
+  storeUnavailableUntil = 0;
+  memoryStore.clear();
+}
+
 // Atomic fixed-window counter via Lua: INCR + conditional PEXPIRE in one round-trip.
+// The second PEXPIRE is a guard: a counter that somehow exists without an
+// expiry would otherwise block its key for ever.
 const RATE_LIMIT_SCRIPT = `
 local count = redis.call('INCR', KEYS[1])
 if count == 1 then
   redis.call('PEXPIRE', KEYS[1], ARGV[2])
 end
 local pttl = redis.call('PTTL', KEYS[1])
+if pttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+  pttl = tonumber(ARGV[2])
+end
 return {count, pttl}
 `;
 
@@ -70,6 +140,9 @@ async function checkRedisLimit(
   windowMs: number
 ): Promise<RateLimitDecision> {
   const raw = await redis.eval(RATE_LIMIT_SCRIPT, [key], [limit, windowMs]);
+  if (!Array.isArray(raw) || typeof raw[0] !== "number" || typeof raw[1] !== "number") {
+    throw new Error("unexpected reply from the rate-limit store");
+  }
   const result = raw as [number, number];
   const count = result[0];
   const pttlMs = result[1] > 0 ? result[1] : windowMs;
@@ -128,11 +201,14 @@ export async function applyRateLimit(params: {
   }
 
   const redis = getRedis();
-  if (redis) {
+  if (redis && Date.now() >= storeUnavailableUntil) {
     try {
       return await checkRedisLimit(redis, key, params.limit, params.windowMs);
-    } catch {
-      // Redis unavailable — fall through to memory limiter rather than failing open
+    } catch (error) {
+      // Store unavailable, slow, over quota or answering nonsense: use the
+      // memory limiter rather than failing open or holding the request, and
+      // leave the store alone for a short while.
+      noteStoreFailure(error);
       return checkMemoryLimit(key, params.limit, params.windowMs);
     }
   }
