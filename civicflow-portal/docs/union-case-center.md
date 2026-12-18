@@ -54,9 +54,9 @@ Requests' multi-tier shape:
 
 | Permission | ORG_OWNER/ADMIN | STAFF (Steward/Rep) | FINANCE | READ_ONLY | MEMBER |
 |---|---|---|---|---|---|
-| `union:cases:read` | ✅ | ✅ | — | ✅ | — |
+| `union:cases:read` (case record and member-visible updates only) | ✅ | ✅ | — | ✅ | — |
 | `union:cases:manage` (triage/assign/reassign/status/member-visible updates/contract refs) | ✅ | ✅ | — | — | — |
-| `union:cases:notes:internal` (add INTERNAL comments) | ✅ | ✅ | — | — | — |
+| `union:cases:notes:internal` (add and read INTERNAL comments, status-history notes, case documents) | ✅ | ✅ | — | — | — |
 | `union:cases:deadlines:manage` | ✅ | ✅ | — | — | — |
 | `union:cases:close` (resolve/close — terminal) | ✅ | — | — | — | — |
 

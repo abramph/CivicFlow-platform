@@ -62,8 +62,10 @@ const readPermissions: Record<AttachmentEntityType, Permission> = {
   // Staff path only, same shape as HOA_ARCHITECTURAL_REQUEST just above -- a
   // member's own read access to their own case's member-visible attachments
   // does NOT go through this at all; see requireUnionCaseMemberAccess() in
-  // src/lib/union/cases-guard.ts.
-  UNION_CASE: "union:cases:read",
+  // src/lib/union/cases-guard.ts. Case documents are steward-internal
+  // content: reading them needs the same permission as internal notes
+  // (canReadUnionCaseInternal), not union:cases:read alone.
+  UNION_CASE: "union:cases:notes:internal",
   // Staff/officer path only, same shape as HOA_ARCHITECTURAL_REQUEST and
   // UNION_CASE above -- a parent's own family photo read access does NOT go
   // through this at all; it goes through a dedicated household-linkage-

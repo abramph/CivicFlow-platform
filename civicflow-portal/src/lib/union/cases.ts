@@ -635,20 +635,33 @@ export async function listUnionCasesByBucket(organizationId: string, bucket: Uni
   }
 }
 
-export async function getUnionCaseDetail(organizationId: string, caseId: string) {
+/**
+ * Staff-side case detail. `includeInternal` must be decided by the caller
+ * from the viewer's effective permissions (see canReadUnionCaseInternal()
+ * in cases-guard.ts): without it, internal (isPrivate) comments are filtered
+ * out in the query and status-history notes are dropped, so a role that only
+ * holds union:cases:read never receives steward-internal content.
+ */
+export async function getUnionCaseDetail(organizationId: string, caseId: string, options: { includeInternal: boolean }) {
+  const { includeInternal } = options;
   const unionCase = await prisma.unionCase.findFirst({
     where: { id: caseId, organizationId },
     include: {
       member: { select: { id: true, firstName: true, lastName: true } },
       assignedTo: { select: { id: true, firstName: true, lastName: true } },
-      comments: { orderBy: { createdAt: "desc" } },
+      comments: { where: includeInternal ? undefined : { isPrivate: false }, orderBy: { createdAt: "desc" } },
       statusHistory: { orderBy: { createdAt: "desc" } },
       contractReferences: { orderBy: { createdAt: "desc" } },
       deadlines: { orderBy: { dueAt: "asc" } },
     },
   });
   if (!unionCase) throw new UnionError("UNION_CASE_NOT_FOUND", "Case not found.");
-  return unionCase;
+  if (includeInternal) return unionCase;
+  return {
+    ...unionCase,
+    comments: unionCase.comments.filter((c) => !c.isPrivate),
+    statusHistory: unionCase.statusHistory.map((h) => ({ ...h, notes: null })),
+  };
 }
 
 // ── Member-safe projection ───────────────────────────────────────────────

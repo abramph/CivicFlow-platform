@@ -49,9 +49,23 @@ export async function checkUnionCaseManagementAvailable(organizationId: string):
 }
 
 async function requireUnionCaseAccess(permission: Permission) {
-  const { organizationId, session, role } = await requirePermission(permission, "throw");
+  const { organizationId, session, role, can } = await requirePermission(permission, "throw");
   await requireUnionCaseManagementEnabled(organizationId);
-  return { organizationId, session, role };
+  return { organizationId, session, role, can };
+}
+
+/**
+ * Who may READ steward-internal case content: internal (isPrivate) notes,
+ * status-history notes and case documents. Tied to the same permission that
+ * governs writing internal notes, so union:cases:read alone (READ_ONLY by
+ * default, or any custom OrgRolePermissionSet without it) sees the case
+ * record but not the internal file. Resolved from the caller's effective
+ * permissions (role defaults plus org overrides), never from client input.
+ */
+export const UNION_CASE_INTERNAL_READ_PERMISSION: Permission = PERMISSIONS.UNION_CASES_NOTES_INTERNAL;
+
+export function canReadUnionCaseInternal(can: (permission: Permission) => boolean): boolean {
+  return can(UNION_CASE_INTERNAL_READ_PERMISSION);
 }
 
 export async function requireUnionCaseRead() {

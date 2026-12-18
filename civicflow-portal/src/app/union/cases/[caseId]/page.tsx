@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { getUnionCasesPageGate } from "@/lib/union/cases-guard";
+import { canReadUnionCaseInternal, getUnionCasesPageGate } from "@/lib/union/cases-guard";
 import { getUnionCaseDetail } from "@/lib/union/cases";
 import { prisma } from "@/lib/prisma";
 import { PERMISSIONS } from "@/lib/rbac";
@@ -33,7 +33,8 @@ function memberLabel(m: { firstName: string; lastName: string } | null) {
 export default async function UnionCaseDetailPage({ params }: { params: Promise<{ caseId: string }> }) {
   const { organizationId, can } = await getUnionCasesPageGate(PERMISSIONS.UNION_CASES_READ);
   const { caseId } = await params;
-  const unionCase = await getUnionCaseDetail(organizationId, caseId);
+  const canReadInternal = canReadUnionCaseInternal(can);
+  const unionCase = await getUnionCaseDetail(organizationId, caseId, { includeInternal: canReadInternal });
 
   const canManage = can(PERMISSIONS.UNION_CASES_MANAGE);
   const canClose = can(PERMISSIONS.UNION_CASES_CLOSE);
@@ -90,7 +91,14 @@ export default async function UnionCaseDetailPage({ params }: { params: Promise<
         </SectionCard>
       ) : null}
 
-      <SectionCard title="Notes" description="Internal notes (default) are union-staff-only and never shown to the member.">
+      <SectionCard
+        title="Notes"
+        description={
+          canReadInternal
+            ? "Internal notes (default) are union-staff-only and never shown to the member."
+            : "Only member-visible updates are shown. Internal notes need case-notes permission."
+        }
+      >
         {unionCase.comments.length === 0 ? (
           <p className="text-sm text-slate-600">No notes yet.</p>
         ) : (
