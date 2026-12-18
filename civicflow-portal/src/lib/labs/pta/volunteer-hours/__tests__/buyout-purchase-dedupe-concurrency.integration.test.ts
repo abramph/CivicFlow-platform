@@ -51,6 +51,9 @@ interface FakeSession {
   status: "open" | "complete" | "expired";
 }
 
+// Unique per test run, so that copies of this file can share one database.
+const RUN_TAG = `${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+
 function createFakeStripe() {
   const sessionsById = new Map<string, FakeSession>();
   const sessionsByIdempotencyKey = new Map<string, FakeSession>();
@@ -61,7 +64,7 @@ function createFakeStripe() {
       return sessionsByIdempotencyKey.get(options.idempotencyKey)!;
     }
     counter += 1;
-    const session: FakeSession = { id: `cs_test_${counter}`, url: `https://checkout.example.test/cs_test_${counter}`, status: "open" };
+    const session: FakeSession = { id: `cs_test_${RUN_TAG}_${counter}`, url: `https://checkout.example.test/cs_test_${RUN_TAG}_${counter}`, status: "open" };
     sessionsById.set(session.id, session);
     if (options.idempotencyKey) sessionsByIdempotencyKey.set(options.idempotencyKey, session);
     return session;
@@ -90,11 +93,11 @@ describe.skipIf(!RUN_INTEGRATION)("PtaVolunteerBuyoutPurchase — real duplicate
     prisma = new PrismaClient();
 
     const org = await prisma.organization.create({
-      data: { slug: `pta-purchase-dedupe-${Date.now()}`, name: "Purchase Dedupe Test PTA", primaryVertical: "PTA" },
+      data: { slug: `pta-purchase-dedupe-${RUN_TAG}`, name: "Purchase Dedupe Test PTA", primaryVertical: "PTA" },
     });
     orgId = org.id;
 
-    const actor = await prisma.user.create({ data: { email: `purchase-dedupe-actor-${Date.now()}@example.test`, passwordHash: "test-hash-not-real" } });
+    const actor = await prisma.user.create({ data: { email: `purchase-dedupe-actor-${RUN_TAG}@example.test`, passwordHash: "test-hash-not-real" } });
     actorUserId = actor.id;
 
     const household = await prisma.ptaHousehold.create({
@@ -236,7 +239,7 @@ describe.skipIf(!RUN_INTEGRATION)("PtaVolunteerBuyoutPurchase — real duplicate
       purchaseId: purchaseA.id,
       amountTotalCents: purchaseA.totalCents,
       stripeConnectedAccountId: "acct_test",
-      providerPaymentIntentId: "pi_test_1",
+      providerPaymentIntentId: `pi_test_${RUN_TAG}`,
       providerSessionId: purchaseA.providerSessionId!,
     });
     expect(settleResult).toEqual({ outcome: "RECORDED" });
@@ -310,7 +313,7 @@ describe.skipIf(!RUN_INTEGRATION)("PtaVolunteerBuyoutPurchase — real duplicate
         purchaseId: purchaseA.id,
         amountTotalCents: purchaseA.totalCents,
         stripeConnectedAccountId: "acct_test",
-        providerPaymentIntentId: "pi_test_1",
+        providerPaymentIntentId: `pi_test_${RUN_TAG}`,
         providerSessionId: purchaseA.providerSessionId!,
       }),
       createVolunteerBuyoutCheckout(orgId, periodId, householdId, { electionType: "FULL_BUYOUT" }, { userId: actorUserId }),
@@ -512,7 +515,7 @@ describe.skipIf(!RUN_INTEGRATION)("PtaVolunteerBuyoutPurchase — real duplicate
     });
 
     const otherOrg = await prisma.organization.create({
-      data: { slug: `pta-purchase-dedupe-other-${Date.now()}`, name: "Other Org PTA", primaryVertical: "PTA" },
+      data: { slug: `pta-purchase-dedupe-other-${RUN_TAG}`, name: "Other Org PTA", primaryVertical: "PTA" },
     });
     const now = new Date();
     const otherPeriod = await prisma.ptaVolunteerRequirementPeriod.create({
