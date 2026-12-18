@@ -284,6 +284,10 @@ async function runScenario(
 // ── application handles (loaded after the guards, never before) ────────────
 
 let prisma: any;
+const heldFor = async (userId: string) => {
+  const r = await prisma.accountDeletionReview.findUnique({ where: { userId } });
+  return r ? [r.status, ((r.issues as { category: string }[]) ?? []).map((i) => i.category).join(",")] : [null, null];
+};
 let createAccountDeletionToken: (userId: string) => Promise<string>;
 let createAuditEvent: (input: Record<string, unknown>) => Promise<unknown>;
 type Handler = (request: Request, context?: any) => Promise<Response>;
@@ -385,7 +389,8 @@ async function makeOrg(label: string, account: string | null = null): Promise<Or
   }
   const name = `${label} (fictional) ${RUN}`;
   const org = await prisma.organization.create({
-    data: { name, slug: `qual-${label.toLowerCase().replace(/\W+/g, "-")}-${RUN.toLowerCase()}-${next()}` },
+    // Giving is a church module (2026-12-18): these organizations are churches.
+    data: { name, primaryVertical: "CHURCH", slug: `qual-${label.toLowerCase().replace(/\W+/g, "-")}-${RUN.toLowerCase()}-${next()}` },
   });
   if (account) {
     await prisma.organizationStripeAccount.create({
@@ -1219,7 +1224,9 @@ describe.skipIf(!REAL)("account deletion with recurring gifts — REAL Stripe SD
         const first = await call(confirmPOST, { token });
         sc.observed.firstAttempt = brief(first);
         sc.observed.firstAttemptProviderCalls = callsSince(from);
-        sc.check("first attempt refused: 503 RECURRING_CANCELLATION_FAILED naming one gift", [first.status, first.body.ok, first.body.code, first.body.failedRecurringGifts?.length], [503, false, "RECURRING_CANCELLATION_FAILED", 1]);
+        sc.check("first attempt held for review: 409 DELETION_PENDING_RESOLUTION naming one gift", [first.status, first.body.ok, first.body.code, first.body.failedRecurringGifts?.length], [409, false, "DELETION_PENDING_RESOLUTION", 1]);
+        sc.observed.firstAttemptReview = await heldFor(user.id);
+        sc.check("a review record is pending", (await heldFor(user.id))[0], "PENDING_RESOLUTION");
         sc.check("the response carries no provider id", brief(first).mentionsProviderIds, false);
         sc.check("nothing reports completion: account intact", untouched(await userState(user)), true);
         sc.check("Stripe: the two cancellable gifts are canceled, the third is still active", await stripeStatuses([ok1, bad, ok2]), ["canceled", "active", "canceled"]);
@@ -1268,7 +1275,9 @@ describe.skipIf(!REAL)("account deletion with recurring gifts — REAL Stripe SD
           const res = await call(confirmPOST, { token });
           h.clientOverride = null;
           outcomes[label] = { confirm: brief(res), providerCalls: callsSince(from).map((c) => `${c.op}:${c.outcome}`) };
-          sc.check(`${label}: refused with 503 RECURRING_CANCELLATION_FAILED`, [res.status, res.body.code], [503, "RECURRING_CANCELLATION_FAILED"]);
+          sc.check(`${label}: held for review with 409 DELETION_PENDING_RESOLUTION`, [res.status, res.body.code], [409, "DELETION_PENDING_RESOLUTION"]);
+          (outcomes[label] as Record<string, unknown>).review = await heldFor(user.id);
+          sc.check(`${label}: review pending`, (await heldFor(user.id))[0], "PENDING_RESOLUTION");
           sc.check(`${label}: account not anonymized`, untouched(await userState(user)), true);
           sc.check(`${label}: subscription still active at Stripe, schedule still ACTIVE`, [await stripeStatus(gift.subId as string, gift.account), (await scheduleRow(gift.scheduleId)).status], ["active", "ACTIVE"]);
           sc.check(`${label}: nothing secret-shaped or provider-specific in the response`, brief(res).mentionsProviderIds || /sk_|api key|ECONN|ETIMEDOUT/i.test(JSON.stringify(res.body)), false);
@@ -1558,7 +1567,8 @@ describe.skipIf(!DRY)("account deletion qualification harness — DRY RUN (local
       const token = await createAccountDeletionToken(user.id);
       const res = await call(confirmPOST, { token });
       sc.observed.confirm = brief(res);
-      sc.check("503 RECURRING_CANCELLATION_FAILED", [res.status, res.body.code, res.body.failedRecurringGifts?.length], [503, "RECURRING_CANCELLATION_FAILED", 1]);
+      sc.check("409 DELETION_PENDING_RESOLUTION", [res.status, res.body.code, res.body.failedRecurringGifts?.length], [409, "DELETION_PENDING_RESOLUTION", 1]);
+      sc.observed.review = await heldFor(user.id);
       sc.check("account intact, schedule still ACTIVE, link still valid", [untouched(await userState(user)), (await scheduleRow(gift.scheduleId)).status, (await call(preflightPOST, { token })).status], [true, "ACTIVE", 200]);
       sc.check("no call reached a Stripe client", h.providerCalls.length, 0);
     }));
