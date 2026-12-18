@@ -1,5 +1,4 @@
 import { redirect } from "next/navigation";
-import { headers } from "next/headers";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { getTrialStatus } from "@/lib/plan-gate";
@@ -48,16 +47,12 @@ export default async function PortalLayout({ children }: { children: React.React
   // resolveOrganizationAccess() every other chokepoint uses; never re-derive
   // trial/subscription state independently here.
   if (organizationId && hasSaasSession) {
-    const hdrs = await headers();
-    const pathname = hdrs.get("x-pathname") ?? "";
-    // Recovery-path allowlist: billing settings must stay reachable even
-    // when access is denied — it's how an owner restores it.
-    const isBillingPage = pathname.startsWith("/settings/billing");
-    if (!isBillingPage) {
-      const access = await resolveOrganizationAccess(organizationId);
-      if (!access.allowed) {
-        redirect("/subscription-required");
-      }
+    // No exemption here: the billing page (/settings/billing) lives outside
+    // this route group and carries its own allowlisted check. An exemption
+    // keyed on a request header is not a safe basis for access.
+    const access = await resolveOrganizationAccess(organizationId);
+    if (!access.allowed) {
+      redirect("/subscription-required");
     }
   }
 

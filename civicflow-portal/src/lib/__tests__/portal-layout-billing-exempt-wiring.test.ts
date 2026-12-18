@@ -38,8 +38,12 @@ describe("PortalLayout delegates to the canonical subscription gate", () => {
     expect(source).not.toMatch(/const trialExpired\s*=/);
   });
 
-  it("still exempts the billing settings page from the gate (recovery-path allowlist)", () => {
-    expect(source).toMatch(/isBillingPage/);
-    expect(source).toMatch(/\/settings\/billing/);
+  it("has no exemption a client could claim: the gate isn't skipped on a request header", () => {
+    // The billing page (/settings/billing) is outside this route group and
+    // has its own allowlisted check; an exemption keyed on x-pathname could
+    // be sent by any client.
+    expect(source).not.toMatch(/isBillingPage/);
+    expect(source).not.toMatch(/x-pathname/);
+    expect(source).toMatch(/if \(!access\.allowed\)/);
   });
 });
