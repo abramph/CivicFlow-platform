@@ -84,7 +84,7 @@ export default async function SmsConsentPage() {
             </div>
           </div>
         ) : (
-          <p className="text-sm text-slate-600">Unable to determine this site's public URL to generate a QR code.</p>
+          <p className="text-sm text-slate-600">Unable to determine this site&apos;s public URL to generate a QR code.</p>
         )}
       </SectionCard>
 

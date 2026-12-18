@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 
 import { useState, useRef } from "react";
 import { PortalShell } from "@/components/app/PortalShell";
@@ -174,7 +175,7 @@ export default function MigrationPage() {
                     {result.counts.expenditures > 0 && <li>Expenditures: <strong>{result.counts.expenditures}</strong></li>}
                   </ul>
                   <p className="text-sm text-emerald-700">
-                    Head to <a href="/members" className="underline font-medium">Members</a> to verify your data.
+                    Head to <Link href="/members" className="underline font-medium">Members</Link> to verify your data.
                   </p>
                 </div>
               ) : (

@@ -70,7 +70,7 @@ export default async function PaymentLinkDetailPage({
         </div>
         {link.status !== "active" && (
           <p className="mt-3 text-sm text-yellow-700">
-            This link is {link.status} — payers will see a "not available" message.
+            This link is {link.status} — payers will see a &ldquo;not available&rdquo; message.
           </p>
         )}
       </SectionCard>

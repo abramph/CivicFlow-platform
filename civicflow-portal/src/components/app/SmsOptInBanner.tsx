@@ -1,7 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+
+function subscribeToStorage(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  return () => window.removeEventListener("storage", onChange);
+}
 
 function dismissKey(organizationId: string, memberId: string) {
   return `cf_sms_opt_in_banner_dismissed:${organizationId}:${memberId}`;
@@ -14,15 +19,23 @@ function dismissKey(organizationId: string, memberId: string) {
  * server round trip or schema field for it.
  */
 export function SmsOptInBanner({ organizationId, memberId }: { organizationId: string; memberId: string }) {
-  const [dismissed, setDismissed] = useState(true);
-
-  useEffect(() => {
-    try {
-      setDismissed(window.localStorage.getItem(dismissKey(organizationId, memberId)) === "1");
-    } catch {
-      setDismissed(false);
-    }
-  }, [organizationId, memberId]);
+  // Read from localStorage without setting state inside an effect. On the
+  // server, and on the first render before hydration, the banner counts as
+  // dismissed (nothing flashes); a dismissal in another tab is picked up.
+  const key = dismissKey(organizationId, memberId);
+  const storedDismissed = useSyncExternalStore(
+    subscribeToStorage,
+    () => {
+      try {
+        return window.localStorage.getItem(key) === "1";
+      } catch {
+        return false;
+      }
+    },
+    () => true
+  );
+  const [dismissedNow, setDismissed] = useState(false);
+  const dismissed = storedDismissed || dismissedNow;
 
   if (dismissed) return null;
 
