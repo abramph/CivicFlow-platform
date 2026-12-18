@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { applyRateLimit, requireRateLimit } from "@/lib/rate-limit";
+import { applyRateLimit, clientAddressFrom, requireRateLimit } from "@/lib/rate-limit";
 
 /**
  * Attempt limits that follow the ACCOUNT, not the network address.
@@ -141,8 +141,9 @@ export function clientAddressFromHeaders(headers: Record<string, unknown> | unde
     const value = headers?.[name];
     return typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "";
   };
-  // Same preference as getClientIp(): Cloudflare's own header cannot be chosen by the client.
-  return read("cf-connecting-ip").trim() || read("x-forwarded-for").split(",")[0].trim() || undefined;
+  // Same order of trust as getClientIp().
+  const address = clientAddressFrom(read);
+  return address === "unknown" ? undefined : address;
 }
 
 export function tooManyAttemptsResponse(retryAfterSeconds: number): Response {

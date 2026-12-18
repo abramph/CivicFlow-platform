@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { requireRateLimit } from "@/lib/rate-limit";
+import { getClientIp, requireRateLimit } from "@/lib/rate-limit";
 import { recordLabUsage } from "@/lib/labs/usage";
 import { SupportAssistantError } from "./errors";
 
@@ -24,7 +24,7 @@ function todayKey(): string {
 }
 
 function clientIp(request: Request): string {
-  return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "unknown";
+  return getClientIp(request);
 }
 
 export async function enforcePublicUsageLimits(request: Request): Promise<void> {
