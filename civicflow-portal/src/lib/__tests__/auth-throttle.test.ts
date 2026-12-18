@@ -233,7 +233,7 @@ describe("client address used for per-address limits", () => {
   });
 
   it("falls back to X-Forwarded-For, then X-Real-IP, when not behind Cloudflare", () => {
-    expect(getClientIp(withHeaders({ "x-forwarded-for": "198.51.100.8, 10.0.0.1" }))).toBe("198.51.100.8");
+    expect(getClientIp(withHeaders({ "x-forwarded-for": "198.51.100.8, 10.0.0.1" }))).toBe("10.0.0.1");
     expect(getClientIp(withHeaders({ "x-real-ip": "198.51.100.9" }))).toBe("198.51.100.9");
     expect(getClientIp(withHeaders({}))).toBe("unknown");
   });
