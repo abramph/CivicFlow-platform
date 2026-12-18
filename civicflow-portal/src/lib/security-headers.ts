@@ -13,14 +13,25 @@
  * addresses (QR codes). There is no third-party script, and Stripe checkout
  * is a page the browser navigates to, not something embedded.
  */
-export function contentSecurityPolicy(options: { nonce: string; development?: boolean; https?: boolean }): string {
+/** Where the browser error reporter sends reports, when one is configured. */
+function errorReportOrigin(dsn = process.env.NEXT_PUBLIC_SENTRY_DSN): string | null {
+  if (!dsn) return null;
+  try {
+    return new URL(dsn).origin;
+  } catch {
+    return null;
+  }
+}
+
+export function contentSecurityPolicy(options: { nonce: string; development?: boolean; https?: boolean; errorReportDsn?: string }): string {
+  const reportOrigin = errorReportOrigin(options.errorReportDsn ?? process.env.NEXT_PUBLIC_SENTRY_DSN);
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${options.nonce}' 'strict-dynamic'${options.development ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https://*.digitaloceanspaces.com",
     "font-src 'self' data:",
-    `connect-src 'self'${options.development ? " ws:" : ""}`,
+    `connect-src 'self'${reportOrigin ? ` ${reportOrigin}` : ""}${options.development ? " ws:" : ""}`,
     "frame-src 'none'",
     "frame-ancestors 'none'",
     "object-src 'none'",

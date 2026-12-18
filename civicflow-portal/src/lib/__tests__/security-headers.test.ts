@@ -43,4 +43,13 @@ describe("applySecurityHeaders", () => {
     expect(res.headers.get("Strict-Transport-Security")).toContain("max-age=31536000");
     expect(res.status).toBe(429);
   });
+
+  it("lets the browser reach only this site, plus the error reporter when one is configured", () => {
+    const connect = (p: string) => p.split("; ").find((part) => part.startsWith("connect-src"));
+    expect(connect(contentSecurityPolicy({ nonce: "n", errorReportDsn: "" }))).toBe("connect-src 'self'");
+    expect(connect(contentSecurityPolicy({ nonce: "n", errorReportDsn: "https://key@o1.ingest.example.io/42" }))).toBe(
+      "connect-src 'self' https://o1.ingest.example.io"
+    );
+    expect(connect(contentSecurityPolicy({ nonce: "n", errorReportDsn: "not a url" }))).toBe("connect-src 'self'");
+  });
 });
