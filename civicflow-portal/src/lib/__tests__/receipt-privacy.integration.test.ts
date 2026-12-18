@@ -55,7 +55,7 @@ describe.skipIf(!RUN)("receipt privacy", () => {
 
   async function makeOrg(label: string): Promise<Org> {
     const org = await prisma.organization.create({
-      data: { slug: `receipt-privacy-${label}-${stamp}`, name: `Receipt Privacy ${label}`, primaryVertical: "COMMUNITY", billingExempt: true },
+      data: { slug: `receipt-privacy-${label}-${stamp}`, name: `Receipt Privacy ${label}`, primaryVertical: "CHURCH", billingExempt: true },
     });
     ids.orgs.push(org.id);
     const admin = await prisma.user.create({ data: { email: `admin-${label}-${stamp}@example.test`, passwordHash: "x" } });
