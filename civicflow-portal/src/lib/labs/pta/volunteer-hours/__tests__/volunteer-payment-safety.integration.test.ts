@@ -1464,6 +1464,20 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(1);
       });
 
+      it("a charge settled as not paid and then paid by cheque refuses a late 'paid' as already paid", async () => {
+        const { id } = await newCharge();
+        const page = stripe.pay((await startCharge(id)).url);
+        await prisma.pendingPayment.updateMany({ where: { stripeSessionId: page.id }, data: { createdAt: new Date(Date.now() - 3 * 60 * 60_000) } });
+        stripe.fail.accountLost = true;
+        const { settlePayment } = await recovery();
+        await settlePayment(orgId, { kind: "charge", id, outcome: "NOT_PAID", evidence }, actor);
+        await (await assess()).recordOfflineVolunteerAssessmentPayment(orgId, id, { paymentMethod: "CHECK", reference: "3301" }, actor);
+        await expect(settlePayment(orgId, { kind: "charge", id, outcome: "PAID", evidence, stripePaymentId: `pi_late${householdId}` }, actor)).rejects.toMatchObject({
+          ...BUSY,
+          message: expect.stringMatching(/already paid offline/),
+        });
+      });
+
       it("marks a charge whose payment needs checking", async () => {
         const { id } = await newCharge();
         const page = stripe.pay((await startCharge(id)).url);

@@ -82,7 +82,10 @@ async function loadAttempt(organizationId: string, kind: PaymentKind, id: string
     const settled =
       kind === "purchase"
         ? (await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id, organizationId, providerSessionId: { not: null } }, select: { status: true } }))?.status
-        : (await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id, organizationId, status: "PAID", paymentMethod: "STRIPE" }, select: { status: true } }))?.status;
+        : await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id, organizationId, status: "PAID" }, select: { status: true, paymentMethod: true } }).then((c) =>
+            c && c.paymentMethod !== "STRIPE" ? "OFFLINE" : c?.status
+          );
+    if (settled === "OFFLINE") throw tryAgain("This charge was already paid offline. Reload the page.");
     if (settled && settled !== "PENDING") {
       throw tryAgain(`This payment was already settled as ${settled === "FAILED" ? "not paid" : "paid"}. Reload the page.`);
     }
