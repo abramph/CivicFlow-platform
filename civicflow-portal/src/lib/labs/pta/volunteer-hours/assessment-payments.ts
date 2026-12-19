@@ -8,7 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { PtaError } from "../errors";
 import { postLedgerEntry } from "./ledger";
 import { closePaymentPage, isStarting, paidAmounts, paymentPageExpiry, readPaymentPage, stripeForAccount, tryAgain } from "./payment-pages";
-import { checkingPayment, dollars, flagPayment, noteStripeConfirmation } from "./payment-review";
+import { checkingPayment, dollars, flagPayment, noteStripeConfirmation, supersedePendingResolutions } from "./payment-review";
 
 const UNPAID = ["PENDING", "PARTIAL"] as const;
 
@@ -200,6 +200,8 @@ export async function recordVolunteerAssessmentPayment(input: {
   attempt?: { pendingPaymentId: string | null; providerSessionId: string | null };
   /** The answer came from Stripe itself (its message, or the daily check), not from an officer. */
   fromStripe?: boolean;
+  /** The amount and account come from an officer's answer, not from Stripe: a mismatch is refused, never reported as money Stripe received. */
+  officerAnswer?: boolean;
   /** Saved together with the payment, or not at all. */
   alsoSave?: (tx: Prisma.TransactionClient) => Promise<unknown>;
 }): Promise<RecordAssessmentPaymentOutcome> {
@@ -222,7 +224,7 @@ export async function recordVolunteerAssessmentPayment(input: {
       sourceId: input.providerSessionId,
     });
   const reject = async (reason: string, problem = `it could not be credited (${reason})`): Promise<RecordAssessmentPaymentOutcome> => {
-    await flag(problem);
+    if (!input.officerAnswer) await flag(problem);
     return { outcome: "REJECTED", reason };
   };
   const paidAnotherWay = () => reject("already paid another way", "the charge was already paid another way");
@@ -297,6 +299,7 @@ export async function recordVolunteerAssessmentPayment(input: {
       tx,
     });
     await input.alsoSave?.(tx);
+    await supersedePendingResolutions(tx, { organizationId: charge.organizationId, action: "PAYMENT", targetId: charge.id, reason: "The payment was recorded another way first." });
     return true;
   });
   if (recorded) return { outcome: "RECORDED" };
@@ -362,6 +365,7 @@ export async function recordOfflineVolunteerAssessmentPayment(
       metadata: { paymentMethod: input.paymentMethod, amountCents: charge.amountCents },
       tx,
     });
+    await supersedePendingResolutions(tx, { organizationId, action: "PAYMENT", targetId: charge.id, reason: "The charge was paid offline." });
     return tx.ptaVolunteerAssessmentCharge.findUniqueOrThrow({ where: { id: charge.id } });
   });
 }

@@ -1047,6 +1047,126 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       expect(await decide((result as { resolutionId: string }).resolutionId, "APPROVE", checker)).toMatchObject({ settledBy: "officer", outcome: "NOT_SENT" });
       expect((await purchases())[0]).toMatchObject({ refundedAmountCents: 0, refundedMinutes: 0 });
     });
+    it("two officers only when the approving officer is on record, and the family panel shows the same", async () => {
+      const { id } = await stranded();
+      const resolutionId = await propose(id);
+      await decide(resolutionId, "APPROVE", checker);
+      const tag = `Two${Date.now()}`;
+      await prisma.ptaHousehold.update({ where: { id: householdId }, data: { displayName: `Lee ${tag}` } });
+      const panel = async () =>
+        (await (await import("../household-payments")).searchPaymentHouseholds(orgId, periodId, tag, { canRecordOffline: true, canSettle: true })).results[0].history.find((h) => h.id === id);
+      expect(await panel()).toMatchObject({ display: "MANUALLY_VERIFIED" });
+      // The same approval, but the audit doesn't name who approved it: one officer.
+      const [settled] = await audits("payment_settled", id);
+      const rest = { ...(settled.after as Record<string, unknown>) };
+      delete rest.approvedByUserId;
+      await prisma.auditEvent.update({ where: { id: settled.id }, data: { after: rest as object } });
+      expect((await (await raw()).listVolunteerPayments(orgId, periodId)).history.find((h) => h.id === id)?.display).toBe("MANUALLY_VERIFIED_ONE_OFFICER");
+      expect(await panel()).toMatchObject({ display: "MANUALLY_VERIFIED_ONE_OFFICER" });
+    });
+
+    it("keeps the approver's notes with the approval", async () => {
+      const { id } = await stranded();
+      const resolutionId = await propose(id);
+      await (await raw()).decidePaymentResolution(orgId, resolutionId, "APPROVE", "  Matched the bank statement  ", checker);
+      expect(await resolution(resolutionId)).toMatchObject({ status: "APPROVED", decisionNotes: "Matched the bank statement" });
+      const [approved] = await audits("payment_resolution_approved", resolutionId);
+      expect(approved.after).toMatchObject({ notes: "Matched the bank statement" });
+    });
+
+    it("an approval and Stripe's message for the same payment make one change", async () => {
+      const { id, url } = await stranded();
+      const resolutionId = await propose(id);
+      const page = stripe.pay(url);
+      const results = await Promise.allSettled([decide(resolutionId, "APPROVE", checker), recordPurchase(page)]);
+      for (const r of results) if (r.status === "rejected") expect(r.reason).toMatchObject(BUSY);
+      expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(1);
+      expect(await minutes()).toBe(1200);
+      expect((await resolution(resolutionId)).status).toMatch(/^(APPROVED|SUPERSEDED)$/);
+    });
+
+    it("Stripe's message closes an answer still waiting, so it neither blocks nor counts twice", async () => {
+      const { id, url } = await stranded();
+      const resolutionId = await propose(id);
+      await recordPurchase(stripe.pay(url));
+      expect(await resolution(resolutionId)).toMatchObject({ status: "SUPERSEDED" });
+      expect(await audits("payment_resolution_superseded", resolutionId)).toHaveLength(1);
+      await expect(decide(resolutionId, "APPROVE", checker)).rejects.toMatchObject(BUSY);
+      expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(1);
+    });
+
+    it("an approval that finds the item settled another way closes the answer", async () => {
+      const { id } = await stranded();
+      const resolutionId = await propose(id, { outcome: "NOT_PAID", stripePaymentId: null });
+      // Settled behind the answer's back, as an older version or a manual fix would.
+      await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { status: "FAILED" } });
+      await expect(decide(resolutionId, "APPROVE", checker)).rejects.toMatchObject(BUSY);
+      expect(await resolution(resolutionId)).toMatchObject({ status: "SUPERSEDED" });
+      expect(await minutes()).toBe(0);
+    });
+
+    it("refuses a refund approval when the amount changed since the answer, and closes the answer", async () => {
+      await recordPurchase(stripe.pay((await start()).url));
+      const [{ id }] = await purchases();
+      await stoppedHalfway(id);
+      stripe.fail.accountLost = true;
+      const proposed = await (await raw()).settleRefund(orgId, { purchaseId: id, outcome: "NOT_SENT", evidence, explanation: EXPLAIN }, actor);
+      const resolutionId = (proposed as { resolutionId: string }).resolutionId;
+      expect((await resolution(resolutionId)).details).toMatchObject({ refundAmountCents: 12_500, refundMinutes: 600 });
+      // The unfinished refund is now a different one from the one the approver is shown.
+      await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { refundedAmountCents: 20_000, refundedMinutes: 960 } });
+      await prisma.$executeRaw`UPDATE "PtaVolunteerBuyoutPurchase" SET "updatedAt" = now() - interval '1 hour' WHERE id = ${id}`;
+      await expect(decide(resolutionId, "APPROVE", checker)).rejects.toMatchObject({ code: "PTA_VALIDATION_ERROR", message: expect.stringMatching(/changed since the answer was given/) });
+      expect((await purchases())[0]).toMatchObject({ refundedAmountCents: 20_000, refundedMinutes: 960 });
+      expect(await resolution(resolutionId)).toMatchObject({ status: "SUPERSEDED" });
+    });
+
+    it("refuses an answer whose amount doesn't match the payment, without calling it money Stripe received", async () => {
+      const { id } = await stranded();
+      const resolutionId = await propose(id);
+      await prisma.pendingPayment.updateMany({ where: { organizationId: orgId, stripeSessionId: { in: [...stripe.pages.keys()] } }, data: { totalCents: 9_900 } });
+      await expect(decide(resolutionId, "APPROVE", checker)).rejects.toMatchObject({ code: "PTA_VALIDATION_ERROR", message: expect.stringMatching(/doesn't match the payment/) });
+      expect(await prisma.ptaVolunteerReviewFlag.count({ where: { organizationId: orgId, householdId, description: { contains: "Stripe received" } } })).toBe(0);
+      expect((await purchases())[0].status).toBe("PENDING");
+      expect(await minutes()).toBe(0);
+      expect(await resolution(resolutionId)).toMatchObject({ status: "SUPERSEDED" });
+    });
+
+    it("the daily check and an offline record close answers still waiting", async () => {
+      const waiting = (targetKind: "purchase" | "charge", targetId: string) =>
+        prisma.ptaVolunteerPaymentResolution.create({
+          data: { organizationId: orgId, requirementPeriodId: periodId, householdId, action: "PAYMENT", targetKind, targetId, outcome: "NOT_PAID", details: {}, evidence, explanation: EXPLAIN, initiatedByUserId: actor.userId },
+        });
+      const { url } = await start();
+      const [{ id }] = await purchases();
+      const forPurchase = await waiting("purchase", id);
+      [...stripe.pages.values()].find((p) => p.url === url)!.status = "expired";
+      await (await import("../payment-check")).checkVolunteerPayments(Date.now() + 3 * 60 * 60_000);
+      expect((await purchases())[0].status).toBe("FAILED");
+      expect(await resolution(forPurchase.id)).toMatchObject({ status: "SUPERSEDED" });
+
+      const { id: chargeId } = await newCharge();
+      await startCharge(chargeId);
+      const forCharge = await waiting("charge", chargeId);
+      await (await import("../assessment-payments")).recordOfflineVolunteerAssessmentPayment(orgId, chargeId, { paymentMethod: "CHECK" }, actor);
+      expect(await resolution(forCharge.id)).toMatchObject({ status: "SUPERSEDED" });
+    });
+
+    it("an approver who loses the role while approving changes nothing", async () => {
+      const { id } = await stranded();
+      const resolutionId = await propose(id);
+      const demoted = await officer();
+      // The role is taken away after the first check, while Stripe is being asked.
+      stripe.api.checkout.sessions.retrieve.mockImplementationOnce(async () => {
+        await prisma.organizationMembership.updateMany({ where: { organizationId: orgId, userId: demoted.userId }, data: { role: "STAFF" } });
+        throw Object.assign(new Error("account no longer connected"), { type: "StripePermissionError", code: "account_invalid", statusCode: 403 });
+      });
+      await expect(decide(resolutionId, "APPROVE", demoted)).rejects.toMatchObject(FORBIDDEN);
+      expect(await resolution(resolutionId)).toMatchObject({ status: "PENDING", decidedByUserId: null });
+      expect((await purchases())[0].status).toBe("PENDING");
+      expect(await minutes()).toBe(0);
+      expect(await decide(resolutionId, "APPROVE", checker)).toMatchObject({ result: "PAID" });
+    });
   });
 
   describe("after the organization turns buyouts off", () => {
@@ -1249,6 +1369,18 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       await prisma.pendingPayment.updateMany({ where: { organizationId: orgId, stripeSessionId: { in: [...stripe.pages.keys()] } }, data: { status: "PROCESSING" } });
       const [found] = (await search(tag)).results;
       expect(found).toMatchObject({ paymentStatus: "BANK_PROCESSING", actions: { recordOffline: false, settle: false } });
+    });
+
+    it("matches % and _ as themselves, not as any letters", async () => {
+      const tag = `Pct${Date.now()}`;
+      await prisma.ptaHousehold.createMany({
+        data: [`${tag} Smith`, `${tag} 100% Volunteer`, `${tag} Under_score`].map((displayName) => ({ organizationId: orgId, displayName, status: "ACTIVE", schoolYear: "2026-2027" })),
+      });
+      // Without escaping, these two would match every family.
+      expect((await search("%%")).results).toEqual([]);
+      expect((await search("__")).results).toEqual([]);
+      expect((await search("0% v")).results.map((r) => r.name)).toEqual([`${tag} 100% Volunteer`]);
+      expect((await search("r_s")).results.map((r) => r.name)).toEqual([`${tag} Under_score`]);
     });
 
     it("shows at most ten families and says there are more", async () => {

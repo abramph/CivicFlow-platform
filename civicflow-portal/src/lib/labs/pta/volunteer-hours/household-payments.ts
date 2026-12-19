@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { PtaError } from "../errors";
 import { buildBuyoutQuote, getFamilyVolunteerSummary } from "./elections";
+import { paymentStates } from "./payment-recovery";
 import { getVolunteerRequirementPeriod } from "./periods";
 
 /**
@@ -24,7 +25,8 @@ export async function searchPaymentHouseholds(organizationId: string, periodId: 
   await getVolunteerRequirementPeriod(organizationId, periodId);
 
   const households = await prisma.ptaHousehold.findMany({
-    where: { organizationId, displayName: { contains: text, mode: "insensitive" } },
+    // Prisma passes the text to LIKE as it is: % and _ must match themselves, not any letters.
+    where: { organizationId, displayName: { contains: text.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" } },
     select: { id: true, displayName: true, status: true },
     orderBy: { displayName: "asc" },
     take: MAX_RESULTS + 1,
@@ -37,6 +39,8 @@ export async function searchPaymentHouseholds(organizationId: string, periodId: 
     prisma.ptaVolunteerAssessmentCharge.findMany({ where: { ...where, status: { not: "VOID" } }, orderBy: { createdAt: "desc" } }),
   ]);
   const pendingIds = [...purchases, ...charges].map((p) => p.pendingPaymentId).filter((id): id is string => Boolean(id));
+  // The same state the payments page shows: a payment officers settled by hand is never shown as Stripe's.
+  const { display } = await paymentStates(organizationId, [...purchases, ...charges].map((p) => p.id));
   const processing = new Set(
     (await prisma.pendingPayment.findMany({ where: { id: { in: pendingIds }, status: "PROCESSING" }, select: { id: true } })).map((r) => r.id)
   );
@@ -76,8 +80,28 @@ export async function searchPaymentHouseholds(organizationId: string, periodId: 
       fullBuyoutCents: summary.fullBuyoutRateCents,
       paymentStatus,
       history: [
-        ...own.map((p) => ({ kind: "purchase" as const, id: p.id, status: p.status, method: p.paymentMethod, cents: p.totalCents, refundedCents: p.refundedAmountCents, date: (p.completedAt ?? p.createdAt).toISOString() })),
-        ...owed.map((c) => ({ kind: "charge" as const, id: c.id, status: c.status, method: c.paymentMethod, cents: c.amountCents, refundedCents: c.refundedCents, date: (c.paidAt ?? c.createdAt).toISOString() })),
+        ...own.map((p) => ({
+          kind: "purchase" as const,
+          id: p.id,
+          status: p.status,
+          display: display(p),
+          bankProcessing: p.status === "PENDING" && Boolean(p.pendingPaymentId && processing.has(p.pendingPaymentId)),
+          method: p.paymentMethod,
+          cents: p.totalCents,
+          refundedCents: p.refundedAmountCents,
+          date: (p.completedAt ?? p.createdAt).toISOString(),
+        })),
+        ...owed.map((c) => ({
+          kind: "charge" as const,
+          id: c.id,
+          status: c.status,
+          display: display(c),
+          bankProcessing: c.status !== "PAID" && Boolean(c.pendingPaymentId && processing.has(c.pendingPaymentId)),
+          method: c.paymentMethod,
+          cents: c.amountCents,
+          refundedCents: c.refundedCents,
+          date: (c.paidAt ?? c.createdAt).toISOString(),
+        })),
       ],
       actions: {
         // Never while a bank payment may still arrive: it could be paid twice.

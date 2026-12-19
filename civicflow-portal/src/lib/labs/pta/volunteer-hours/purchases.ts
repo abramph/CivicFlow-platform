@@ -10,7 +10,7 @@ import { PtaError } from "../errors";
 import { resolveLockedOrFreshQuote } from "./elections";
 import { postLedgerEntry } from "./ledger";
 import { closePaymentPage, isStarting, paidAmounts, paymentPageExpiry, readPaymentPage, stripeForAccount, tryAgain } from "./payment-pages";
-import { checkingPayment, dollars, flagIfPaidTooMuch, flagPayment, minutesRequired, noteStripeConfirmation } from "./payment-review";
+import { checkingPayment, dollars, flagIfPaidTooMuch, flagPayment, minutesRequired, noteStripeConfirmation, supersedePendingResolutions } from "./payment-review";
 
 /**
  * Replaces a family's unfinished purchases.
@@ -438,6 +438,8 @@ export async function recordVolunteerBuyoutPurchase(input: {
   currency?: string | null;
   /** Only a purchase still waiting: an officer's answer must not undo another officer's "not paid". */
   onlyPending?: boolean;
+  /** The amount and account come from an officer's answer, not from Stripe: a mismatch is refused, never reported as money Stripe received. */
+  officerAnswer?: boolean;
   /** The answer came from Stripe itself (its message, or the daily check), not from an officer. */
   fromStripe?: boolean;
   /** Saved together with the payment, or not at all. */
@@ -462,6 +464,7 @@ export async function recordVolunteerBuyoutPurchase(input: {
 
   // Stripe has the family's money, so an officer must hear about it.
   const reject = async (reason: string): Promise<RecordPurchaseOutcome> => {
+    if (input.officerAnswer) return { outcome: "REJECTED", reason };
     await flagPayment({
       organizationId: purchase.organizationId,
       requirementPeriodId: purchase.requirementPeriodId,
@@ -504,6 +507,7 @@ export async function recordVolunteerBuyoutPurchase(input: {
     });
     await flagIfPaidTooMuch(purchase, requiredMinutes, tx);
     await input.alsoSave?.(tx);
+    await supersedePendingResolutions(tx, { organizationId: purchase.organizationId, action: "PAYMENT", targetId: purchase.id, reason: "The payment was recorded another way first." });
     return true;
   });
   if (!recorded) {

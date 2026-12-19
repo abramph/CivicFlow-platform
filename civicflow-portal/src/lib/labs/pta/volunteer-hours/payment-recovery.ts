@@ -1,14 +1,14 @@
 import type { Prisma, PtaVolunteerAssessmentCharge, PtaVolunteerBuyoutPurchase } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { PERMISSIONS } from "@/lib/rbac";
+import { PERMISSIONS, type Role } from "@/lib/rbac";
 import { canDoForOrg, hasCurrentPermissionForOrg } from "@/lib/role-permissions";
 import { PtaError } from "../errors";
 import { recordVolunteerAssessmentPayment } from "./assessment-payments";
 import { postRefund, unfinishedRefund } from "./corrections";
 import { postLedgerEntry } from "./ledger";
 import { closePaymentPage, isAccountLost, paidAmounts, StripeAccountLost, stripeForAccount, tryAgain } from "./payment-pages";
-import { dollars, STRIPE_CONFIRMED, UNCHECKED } from "./payment-review";
+import { dollars, STRIPE_CONFIRMED, supersedePendingResolutions, UNCHECKED } from "./payment-review";
 import { recordVolunteerBuyoutPurchase } from "./purchases";
 
 /**
@@ -27,7 +27,20 @@ import { recordVolunteerBuyoutPurchase } from "./purchases";
 type Actor = { userId: string; userEmail?: string | null };
 export type PaymentKind = "purchase" | "charge";
 /** A second officer approving an answer that Stripe can't confirm. */
-type Approval = { resolutionId: string; approver: Actor; initiatedByUserId: string };
+type Approval = {
+  resolutionId: string;
+  approver: Actor;
+  initiatedByUserId: string;
+  householdId: string;
+  notes: string | null;
+  /** The refund the approving officer was shown. Applied only if it is still the same. */
+  expected?: { minutes?: number; cents?: number };
+};
+
+/** The item was settled another way, or no longer matches the answer: the waiting answer is closed. */
+class NoLongerApplies extends PtaError {}
+const settledElsewhere = (message: string) => new NoLongerApplies("PTA_VOLUNTEER_CHECKOUT_IN_PROGRESS", message);
+const noLongerMatches = (message: string) => new NoLongerApplies("PTA_VALIDATION_ERROR", message);
 
 const HOUR = 60 * 60_000;
 const DAY = 24 * HOUR;
@@ -122,9 +135,19 @@ async function propose(
 
 /** Marks the answer approved, in the same transaction as what it changes: two approvals can't both count. */
 async function approveInside(tx: Prisma.TransactionClient, organizationId: string, approval: Approval, effect: Prisma.InputJsonObject) {
+  // Checked again here, with the approver's membership held, so that a role taken away a moment ago counts.
+  const { userId } = approval.approver;
+  const [membership] = await tx.$queryRaw<{ role: string; status: string }[]>`
+    SELECT "role", "status" FROM "OrganizationMembership" WHERE "organizationId" = ${organizationId} AND "userId" = ${userId} FOR SHARE`;
+  const allowed = membership?.status === "active" && (await canDoForOrg(organizationId, membership.role as Role, PERMISSIONS.PTA_VOLUNTEER_PAYMENTS_REFUND));
+  if (!allowed) throw new PtaError("PTA_SELF_APPROVAL_FORBIDDEN", "Only an officer who can settle volunteer payments can approve or reject this.");
+  if (userId === approval.initiatedByUserId) throw new PtaError("PTA_SELF_APPROVAL_FORBIDDEN", "You gave this answer, so a different authorized officer has to approve or reject it.");
+  if (await tx.ptaHouseholdAdult.findFirst({ where: { organizationId, householdId: approval.householdId, userId }, select: { id: true } })) {
+    throw new PtaError("PTA_SELF_APPROVAL_FORBIDDEN", "You can't settle a payment of your own family. Ask another authorized officer.");
+  }
   const { count } = await tx.ptaVolunteerPaymentResolution.updateMany({
     where: { id: approval.resolutionId, organizationId, status: "PENDING" },
-    data: { status: "APPROVED", decidedByUserId: approval.approver.userId, decidedAt: new Date() },
+    data: { status: "APPROVED", decidedByUserId: userId, decidedAt: new Date(), decisionNotes: approval.notes },
   });
   if (count === 0) throw tryAgain("This answer was already approved, rejected or cancelled. Reload the page.");
   await createAuditEvent({
@@ -134,7 +157,7 @@ async function approveInside(tx: Prisma.TransactionClient, organizationId: strin
     action: "pta.volunteer_hours.payment_resolution_approved",
     entityType: "pta_volunteer_payment_resolution",
     entityId: approval.resolutionId,
-    metadata: { initiatedByUserId: approval.initiatedByUserId, ...effect },
+    metadata: { initiatedByUserId: approval.initiatedByUserId, notes: approval.notes, ...effect },
     tx,
   });
 }
@@ -286,16 +309,17 @@ async function settlePaymentAs(organizationId: string, input: SettlePaymentInput
     prisma.$transaction(async (tx) => {
       if (input.kind === "purchase") {
         const { count } = await tx.ptaVolunteerBuyoutPurchase.updateMany({ where: { id: row.id, status: "PENDING" }, data: { status: "FAILED" } });
-        if (count === 0) throw tryAgain("This payment was already settled by another answer. Reload the page.");
+        if (count === 0) throw settledElsewhere("This payment was already settled by another answer. Reload the page.");
       } else {
         // The charge stays owed, but no longer points at this attempt.
         const { count } = await tx.ptaVolunteerAssessmentCharge.updateMany({
           where: { id: row.id, status: { in: ["PENDING", "PARTIAL"] }, pendingPaymentId: row.pendingPaymentId, providerSessionId: row.providerSessionId },
           data: { pendingPaymentId: null, providerSessionId: null },
         });
-        if (count === 0) throw tryAgain("This payment was already settled by another answer. Reload the page.");
+        if (count === 0) throw settledElsewhere("This payment was already settled by another answer. Reload the page.");
       }
       if (settledBy === "officer") await approve(tx, "NOT_PAID");
+      await supersedePendingResolutions(tx, { organizationId, action: "PAYMENT", targetId: row.id, reason: settledBy === "stripe" ? "Stripe answered." : "The payment was settled another way first." });
       return finish(settledBy, "NOT_PAID", tx);
     });
 
@@ -344,17 +368,30 @@ async function settlePaymentAs(organizationId: string, input: SettlePaymentInput
   };
   const amounts = { amountTotalCents: totalCents, providerPaymentIntentId: paymentId, providerSessionId: sessionId, alsoSave };
   let outcome: string;
+  let rejected: string | undefined;
   try {
-    ({ outcome } =
+    const done =
       input.kind === "purchase"
-        ? await recordVolunteerBuyoutPurchase({ organizationId, purchaseId: row.id, stripeConnectedAccountId: account, ...amounts, onlyPending: true })
-        : await recordVolunteerAssessmentPayment({ organizationId, chargeId: row.id, stripeConnectedAccountId: account, ...amounts, attempt: { pendingPaymentId: row.pendingPaymentId, providerSessionId: row.providerSessionId } }));
+        ? await recordVolunteerBuyoutPurchase({ organizationId, purchaseId: row.id, stripeConnectedAccountId: account, ...amounts, onlyPending: true, officerAnswer: true })
+        : await recordVolunteerAssessmentPayment({
+            organizationId,
+            chargeId: row.id,
+            stripeConnectedAccountId: account,
+            ...amounts,
+            attempt: { pendingPaymentId: row.pendingPaymentId, providerSessionId: row.providerSessionId },
+            officerAnswer: true,
+          });
+    outcome = done.outcome;
+    if (done.outcome === "REJECTED") rejected = done.reason;
   } catch (error) {
     // Recorded somewhere a moment ago.
     if ((error as { code?: string } | null)?.code === "P2002") throw badId();
     throw error;
   }
-  if (outcome !== "RECORDED" || !settled) throw tryAgain("This payment was already settled by another answer. Reload the page.");
+  if (rejected && rejected !== "already paid another way") {
+    throw noLongerMatches(`This answer doesn't match the payment that was started (${rejected}). Nothing was changed; give a new answer if it is still needed.`);
+  }
+  if (outcome !== "RECORDED" || !settled) throw settledElsewhere("This payment was already settled by another answer. Reload the page.");
   return settled;
 }
 
@@ -398,7 +435,10 @@ async function settleRefundAs(organizationId: string, input: SettleRefundInput, 
   const unfinished = await unfinishedRefund(purchase);
   const minutes = unfinished?.minutes ?? input.refundMinutes ?? 0;
   const cents = unfinished?.cents ?? input.refundAmountCents ?? 0;
-  if (!unfinished && input.outcome === "NOT_SENT") throw invalid("This purchase has no unfinished refund.");
+  if (!unfinished && input.outcome === "NOT_SENT") throw (approval ? settledElsewhere("This refund was already settled. Reload the page.") : invalid("This purchase has no unfinished refund."));
+  if (approval && (approval.expected?.minutes !== minutes || approval.expected?.cents !== cents)) {
+    throw noLongerMatches("This refund changed since the answer was given, so the answer was not applied. Reload the page and give a new answer.");
+  }
   if (unfinished && Date.now() - purchase.updatedAt.getTime() < REFUND_WAIT) {
     throw tryAgain("This refund was started a few minutes ago and may still be on its way to Stripe. Please wait 10 minutes, then check again.");
   }
@@ -437,14 +477,14 @@ async function settleRefundAs(organizationId: string, input: SettleRefundInput, 
     await tx.$queryRaw`SELECT id FROM "PtaVolunteerBuyoutPurchase" WHERE id = ${purchase.id} FOR UPDATE`;
     if (unfinished) {
       const still = await unfinishedRefund(purchase, tx);
-      if (still?.cents !== unfinished.cents || still?.minutes !== unfinished.minutes) throw tryAgain("This refund was just settled. Reload the page.");
+      if (still?.cents !== unfinished.cents || still?.minutes !== unfinished.minutes) throw settledElsewhere("This refund was just settled. Reload the page.");
     }
     if (input.outcome === "SENT") {
       const posted = await tx.ptaVolunteerLedgerEntry.findFirst({
         where: { organizationId, sourceType: "buyoutPurchaseRefundPayment", sourceId: refundId },
         select: { id: true },
       });
-      if (posted) throw invalid("That refund is already recorded.");
+      if (posted) throw (approval ? settledElsewhere : invalid)("That refund is already recorded.");
     }
     const seen = { id: purchase.id, refundedMinutes: purchase.refundedMinutes, refundedAmountCents: purchase.refundedAmountCents };
     const change = input.outcome === "NOT_SENT" ? -1 : unfinished ? 0 : 1;
@@ -459,6 +499,7 @@ async function settleRefundAs(organizationId: string, input: SettleRefundInput, 
     });
     if (count === 0) throw tryAgain("This purchase just changed. Reload the page.");
     if (settledBy === "officer" && approval) await approveInside(tx, organizationId, approval, { targetKind: "purchase", targetId: purchase.id, outcome: input.outcome, minutes, cents });
+    await supersedePendingResolutions(tx, { organizationId, action: "REFUND", targetId: purchase.id, reason: "The refund was settled another way first." });
     if (input.outcome === "SENT") await postRefund(purchase, { minutes, cents, sourceId: refundId, reason: evidence, userId: actor.userId }, tx);
     await resolveFlags(
       tx,
@@ -515,7 +556,10 @@ async function settleFailedRefund(
   });
   const cents = lines.find((l) => l.entryType === "REFUND")?.amountCents ?? 0;
   const minutes = lines.find((l) => l.entryType === "PURCHASE_REFUND")?.minutes ?? 0;
-  if (!refundId || cents <= 0) throw invalid("That refund isn't recorded for this purchase.");
+  if (!refundId || cents <= 0) throw (approval ? settledElsewhere("That refund was already settled. Reload the page.") : invalid("That refund isn't recorded for this purchase."));
+  if (approval && (approval.expected?.minutes !== minutes || approval.expected?.cents !== cents)) {
+    throw noLongerMatches("This refund changed since the answer was given, so the answer was not applied. Reload the page and give a new answer.");
+  }
 
   let settledBy: "stripe" | "officer" = "stripe";
   try {
@@ -534,16 +578,18 @@ async function settleFailedRefund(
     settledBy = "officer";
   }
   if (settledBy === "officer" && !approval) {
-    return propose(purchase, { action: "REFUND", targetKind: "purchase", outcome: "FAILED", details: { stripeRefundId: refundId }, evidence, explanation }, actor);
+    const details = { stripeRefundId: refundId, refundMinutes: minutes, refundAmountCents: cents };
+    return propose(purchase, { action: "REFUND", targetKind: "purchase", outcome: "FAILED", details, evidence, explanation }, actor);
   }
 
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "PtaVolunteerBuyoutPurchase" WHERE id = ${purchase.id} FOR UPDATE`;
     const undone = await tx.ptaVolunteerLedgerEntry.findFirst({ where: { organizationId, sourceType: "buyoutPurchaseRefundFailed", sourceId: refundId }, select: { id: true } });
-    if (undone) throw invalid("That failed refund is already recorded.");
+    if (undone) throw (approval ? settledElsewhere : invalid)("That failed refund is already recorded.");
     const now = await tx.ptaVolunteerBuyoutPurchase.findUniqueOrThrow({ where: { id: purchase.id } });
     if (now.refundedAmountCents < cents || now.refundedMinutes < minutes) throw tryAgain("This purchase just changed. Reload the page.");
     if (settledBy === "officer" && approval) await approveInside(tx, organizationId, approval, { targetKind: "purchase", targetId: purchase.id, outcome: "FAILED", minutes, cents });
+    await supersedePendingResolutions(tx, { organizationId, action: "REFUND", targetId: purchase.id, reason: "The refund was settled another way first." });
     await tx.ptaVolunteerBuyoutPurchase.update({
       where: { id: purchase.id },
       data: { refundedAmountCents: now.refundedAmountCents - cents, refundedMinutes: now.refundedMinutes - minutes, status: "COMPLETED" },
@@ -611,9 +657,16 @@ export async function decidePaymentResolution(organizationId: string, resolution
   }
 
   if (decision === "APPROVE") {
-    const approval: Approval = { resolutionId, approver: actor, initiatedByUserId: resolution.initiatedByUserId };
-    const initiator = { userId: resolution.initiatedByUserId };
     const details = resolution.details as { stripePaymentId?: string; stripeRefundId?: string | null; refundMinutes?: number; refundAmountCents?: number };
+    const approval: Approval = {
+      resolutionId,
+      approver: actor,
+      initiatedByUserId: resolution.initiatedByUserId,
+      householdId: resolution.householdId,
+      notes: notes?.trim() || null,
+      ...(resolution.action === "REFUND" ? { expected: { minutes: details.refundMinutes, cents: details.refundAmountCents } } : {}),
+    };
+    const initiator = { userId: resolution.initiatedByUserId };
     const common = { evidence: resolution.evidence, explanation: resolution.explanation };
     try {
       return resolution.action === "PAYMENT"
@@ -637,6 +690,11 @@ export async function decidePaymentResolution(organizationId: string, resolution
             approval
           );
     } catch (error) {
+      // Settled another way, or no longer the same: the answer can't wait any longer.
+      if (error instanceof NoLongerApplies) {
+        await supersede(organizationId, approval, error.message);
+        throw error;
+      }
       // Another officer's approval came first.
       const now = await prisma.ptaVolunteerPaymentResolution.findUnique({ where: { id: resolutionId }, select: { status: true } });
       if (now && now.status !== "PENDING") throw tryAgain(`This answer was already ${now.status.toLowerCase()}. Reload the page.`);
@@ -663,6 +721,80 @@ export async function decidePaymentResolution(organizationId: string, resolution
     });
   });
   return { status };
+}
+
+type Payment = { id: string; status: string; paymentMethod: string | null };
+
+/**
+ * Each payment's state, as the payments page shows it, wherever it is shown:
+ * Stripe's confirmation, an offline record, one officer's word and two
+ * officers' word are never shown alike. Changes nothing and doesn't ask Stripe.
+ */
+export async function paymentStates(organizationId: string, ids: string[], awaiting?: Set<string>) {
+  // Online payments an officer entered because Stripe couldn't be asked: Stripe never confirmed them.
+  const settled = ids.length
+    ? await prisma.auditEvent.findMany({
+        where: { organizationId, action: { in: ["pta.volunteer_hours.payment_settled", STRIPE_CONFIRMED] }, resourceId: { in: ids } },
+        select: { resourceId: true, action: true, after: true },
+      })
+    : [];
+  const confirmedLater = new Set(settled.filter((e) => e.action === STRIPE_CONFIRMED).map((e) => e.resourceId));
+  type Settled = { settledBy?: string; result?: string; resolutionId?: string; approvedByUserId?: string; initiatedByUserId?: string };
+  const byOfficers = settled
+    .map((e) => ({ resourceId: e.resourceId, after: (e.after ?? {}) as Settled }))
+    .filter((e) => e.after.settledBy === "officer" && e.after.result === "PAID" && !confirmedLater.has(e.resourceId));
+  // Two officers only when a second, different officer's approval is on record; before that, one officer's word was enough.
+  const claimed = byOfficers.flatMap((e) => (e.after.resolutionId && e.after.approvedByUserId ? [e.after.resolutionId] : []));
+  const approved = new Map(
+    claimed.length
+      ? (
+          await prisma.ptaVolunteerPaymentResolution.findMany({
+            where: { organizationId, id: { in: claimed }, status: "APPROVED" },
+            select: { id: true, targetId: true, initiatedByUserId: true, decidedByUserId: true },
+          })
+        ).map((r) => [r.id, r])
+      : []
+  );
+  const twoOfficers = new Set(
+    byOfficers
+      .filter((e) => {
+        const r = approved.get(e.after.resolutionId ?? "");
+        return r && r.targetId === e.resourceId && r.decidedByUserId === e.after.approvedByUserId && r.decidedByUserId !== r.initiatedByUserId;
+      })
+      .map((e) => e.resourceId)
+  );
+  const unverified = new Set(byOfficers.map((e) => e.resourceId));
+  const waiting =
+    awaiting ??
+    new Set(
+      ids.length
+        ? (
+            await prisma.ptaVolunteerPaymentResolution.findMany({
+              where: { organizationId, action: "PAYMENT", status: "PENDING", targetId: { in: ids } },
+              select: { targetId: true },
+            })
+          ).map((r) => `PAYMENT:${r.targetId}`)
+        : []
+    );
+  const confirmation = (p: Pick<Payment, "id" | "paymentMethod">) =>
+    p.paymentMethod && p.paymentMethod !== "STRIPE"
+      ? ("OFFLINE" as const)
+      : unverified.has(p.id)
+        ? twoOfficers.has(p.id)
+          ? ("MANUALLY_VERIFIED" as const)
+          : ("MANUALLY_VERIFIED_ONE_OFFICER" as const)
+        : ("STRIPE" as const);
+  const display = (p: Payment) =>
+    p.status === "REFUNDED"
+      ? ("REFUNDED" as const)
+      : p.status === "FAILED"
+        ? ("FAILED" as const)
+        : p.status === "COMPLETED" || p.status === "PAID"
+          ? ({ STRIPE: "CONFIRMED_BY_STRIPE", OFFLINE: "RECORDED_OFFLINE", MANUALLY_VERIFIED: "MANUALLY_VERIFIED", MANUALLY_VERIFIED_ONE_OFFICER: "MANUALLY_VERIFIED_ONE_OFFICER" } as const)[confirmation(p)]
+          : waiting.has(`PAYMENT:${p.id}`)
+            ? ("AWAITING_APPROVAL" as const)
+            : ("UNRESOLVED" as const);
+  return { confirmation, display };
 }
 
 /** Everything an officer needs to see about this period's payments. Changes nothing and doesn't ask Stripe. */
@@ -751,24 +883,6 @@ export async function listVolunteerPayments(organizationId: string, requirementP
     if (now - purchase.updatedAt.getTime() >= REFUND_WAIT) unfinishedRefunds.push({ purchaseId: purchase.id, family: purchase.household.displayName, ...missing });
   }
 
-  // Online payments an officer entered because Stripe couldn't be asked: Stripe never confirmed them.
-  const settled = await prisma.auditEvent.findMany({
-    where: { organizationId, action: { in: ["pta.volunteer_hours.payment_settled", STRIPE_CONFIRMED] }, resourceId: { in: [...purchases, ...allCharges].map((p) => p.id) } },
-    select: { resourceId: true, action: true, after: true },
-  });
-  const confirmedLater = new Set(settled.filter((e) => e.action === STRIPE_CONFIRMED).map((e) => e.resourceId));
-  const byOfficers = settled.filter(
-    (e) => (e.after as { settledBy?: string; result?: string } | null)?.settledBy === "officer" && (e.after as { result?: string }).result === "PAID" && !confirmedLater.has(e.resourceId)
-  );
-  // Two officers only when a second officer's approval is on record; before that, one officer's word was enough.
-  const claimed = byOfficers.map((e) => (e.after as { resolutionId?: string }).resolutionId).filter((id): id is string => Boolean(id));
-  const approvedResolutions = new Set(
-    claimed.length
-      ? (await prisma.ptaVolunteerPaymentResolution.findMany({ where: { organizationId, id: { in: claimed }, status: "APPROVED" }, select: { id: true } })).map((r) => r.id)
-      : []
-  );
-  const twoOfficers = new Set(byOfficers.filter((e) => approvedResolutions.has((e.after as { resolutionId?: string }).resolutionId ?? "")).map((e) => e.resourceId));
-  const unverified = new Set(byOfficers.map((e) => e.resourceId));
   const review = new Set(
     (
       await prisma.ptaVolunteerReviewFlag.findMany({
@@ -787,25 +901,7 @@ export async function listVolunteerPayments(organizationId: string, requirementP
   const mismatched = new Set(chargeFlags.filter((f) => f.sourceType === "paymentIdMismatch").map((f) => f.sourceId));
   const chargeNeedsReview = (c: { id: string; householdId: string; providerPaymentIntentId: string | null }) =>
     flaggedFamilies.has(c.householdId) || mismatched.has(c.id) || Boolean(c.providerPaymentIntentId && refundedPayments.has(c.providerPaymentIntentId));
-  const confirmation = (p: { id: string; paymentMethod: string | null }) =>
-    p.paymentMethod && p.paymentMethod !== "STRIPE"
-      ? ("OFFLINE" as const)
-      : unverified.has(p.id)
-        ? twoOfficers.has(p.id)
-          ? ("MANUALLY_VERIFIED" as const)
-          : ("MANUALLY_VERIFIED_ONE_OFFICER" as const)
-        : ("STRIPE" as const);
-  /** One state for each payment, never confusing one kind of proof with another. */
-  const display = (p: { id: string; status: string; paymentMethod: string | null }) =>
-    p.status === "REFUNDED"
-      ? ("REFUNDED" as const)
-      : p.status === "FAILED"
-        ? ("FAILED" as const)
-        : p.status === "COMPLETED" || p.status === "PAID"
-          ? ({ STRIPE: "CONFIRMED_BY_STRIPE", OFFLINE: "RECORDED_OFFLINE", MANUALLY_VERIFIED: "MANUALLY_VERIFIED", MANUALLY_VERIFIED_ONE_OFFICER: "MANUALLY_VERIFIED_ONE_OFFICER" } as const)[confirmation(p)]
-          : awaiting.has(`PAYMENT:${p.id}`)
-            ? ("AWAITING_APPROVAL" as const)
-            : ("UNRESOLVED" as const);
+  const { confirmation, display } = await paymentStates(organizationId, [...purchases, ...allCharges].map((p) => p.id), new Set(awaiting.keys()));
 
   // Refunds recorded here that failed in Stripe later.
   const failedFlags = await prisma.ptaVolunteerReviewFlag.findMany({ where: { ...where, sourceType: "stripeRefundFailed", status: "OPEN" }, select: { sourceId: true } });

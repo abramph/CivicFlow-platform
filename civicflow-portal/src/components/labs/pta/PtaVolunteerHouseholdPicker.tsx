@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { DISPLAY, type Display } from "./PtaVolunteerPaymentsManager";
 
 export interface PaymentHousehold {
   id: string;
@@ -13,7 +14,7 @@ export interface PaymentHousehold {
   buyoutCents: number | null;
   fullBuyoutCents: number | null;
   paymentStatus: "BANK_PROCESSING" | "PAYMENT_PENDING" | "REQUIREMENT_MET" | "CHARGE_OUTSTANDING" | "NOTHING_PAID_FOR_REMAINING_HOURS";
-  history: { kind: "purchase" | "charge"; id: string; status: string; method: string | null; cents: number; refundedCents: number; date: string }[];
+  history: { kind: "purchase" | "charge"; id: string; status: string; display: Display; bankProcessing: boolean; method: string | null; cents: number; refundedCents: number; date: string }[];
   actions: { recordOffline: boolean; refund: boolean; settle: boolean };
 }
 
@@ -118,8 +119,8 @@ export function PtaVolunteerHouseholdPicker({ periodId, onSelect }: { periodId: 
             <ul className="list-disc pl-5 text-xs text-slate-700">
               {chosen.history.map((p) => (
                 <li key={p.id}>
-                  {p.date.slice(0, 10)} · {p.kind === "charge" ? "leftover-hour charge" : "buyout"} · {money(p.cents)} · {p.status.toLowerCase()}
-                  {p.method ? ` · ${p.method.replace("_", " ").toLowerCase()}` : ""}
+                  {p.date.slice(0, 10)} · {p.kind === "charge" ? "leftover-hour charge" : "buyout"} · {money(p.cents)}
+                  {p.method && p.method !== "STRIPE" ? ` · ${p.method.replace("_", " ").toLowerCase()}` : ""} · {p.bankProcessing ? "Bank still processing" : p.kind === "charge" && p.display === "UNRESOLVED" ? "Outstanding" : DISPLAY[p.display]}
                   {p.refundedCents > 0 ? ` · ${money(p.refundedCents)} refunded` : ""}
                 </li>
               ))}

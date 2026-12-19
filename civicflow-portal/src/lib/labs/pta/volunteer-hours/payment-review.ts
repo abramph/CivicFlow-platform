@@ -249,3 +249,33 @@ export async function noteStripeConfirmation(input: Household & {
     return true;
   });
 }
+
+/**
+ * Closes answers still waiting for a second officer about a payment or refund
+ * that has just been settled another way (Stripe, the daily check, an offline
+ * record), so that they neither block a new answer nor change it twice.
+ */
+export async function supersedePendingResolutions(
+  db: Prisma.TransactionClient,
+  input: { organizationId: string; action: "PAYMENT" | "REFUND"; targetId: string; reason: string }
+) {
+  const open = await db.ptaVolunteerPaymentResolution.findMany({
+    where: { organizationId: input.organizationId, action: input.action, targetId: input.targetId, status: "PENDING" },
+    select: { id: true },
+  });
+  for (const { id } of open) {
+    const { count } = await db.ptaVolunteerPaymentResolution.updateMany({
+      where: { id, status: "PENDING" },
+      data: { status: "SUPERSEDED", decidedAt: new Date(), decisionNotes: input.reason },
+    });
+    if (count === 0) continue;
+    await createAuditEvent({
+      organizationId: input.organizationId,
+      action: "pta.volunteer_hours.payment_resolution_superseded",
+      entityType: "pta_volunteer_payment_resolution",
+      entityId: id,
+      metadata: { reason: input.reason },
+      tx: db,
+    });
+  }
+}

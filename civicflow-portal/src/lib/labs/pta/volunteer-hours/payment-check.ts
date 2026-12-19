@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { unfinishedRefund } from "./corrections";
 import { recordVolunteerAssessmentPayment } from "./assessment-payments";
 import { paidAmounts, readPaymentPage, stripeForAccount } from "./payment-pages";
-import { checkingPayment, checkMoneyReturned, dollars, flagPayment } from "./payment-review";
+import { checkingPayment, checkMoneyReturned, dollars, flagPayment, supersedePendingResolutions } from "./payment-review";
 import { recordVolunteerBuyoutPurchase } from "./purchases";
 
 const HOUR = 60 * 60_000;
@@ -40,6 +40,9 @@ export async function checkPurchase(purchase: PtaVolunteerBuyoutPurchase): Promi
   }
   if (page.state !== "closed") return "waiting";
   const { count } = await prisma.ptaVolunteerBuyoutPurchase.updateMany({ where: { id: purchase.id, status: "PENDING" }, data: { status: "FAILED" } });
+  if (count > 0) {
+    await supersedePendingResolutions(prisma, { organizationId: purchase.organizationId, action: "PAYMENT", targetId: purchase.id, reason: "Stripe closed the payment page unpaid." });
+  }
   await markClosed(sessionId);
   return count ? "closed" : "none";
 }

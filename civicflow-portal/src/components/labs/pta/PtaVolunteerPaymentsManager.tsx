@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 
 type Confirmation = "STRIPE" | "OFFLINE" | "MANUALLY_VERIFIED" | "MANUALLY_VERIFIED_ONE_OFFICER";
-type Display =
+export type Display =
   | "CONFIRMED_BY_STRIPE"
   | "RECORDED_OFFLINE"
   | "MANUALLY_VERIFIED"
