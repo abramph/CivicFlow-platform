@@ -173,17 +173,27 @@ export async function settlePayment(organizationId: string, input: SettlePayment
   }
 
   const paymentId = input.stripePaymentId?.trim() ?? "";
-  if (!/^(pi|ch|py)_[A-Za-z0-9]{8,}$/.test(paymentId)) throw invalid("Enter the payment ID from the organization's Stripe dashboard. It starts with pi_, ch_ or py_.");
+  // One answer for a malformed ID and for one that can't be used here, wherever it is recorded.
+  const badId = () => invalid("Enter the payment ID from the organization's Stripe dashboard. It starts with pi_, ch_ or py_, and isn't recorded for another payment.");
+  if (!/^(pi|ch|py)_[A-Za-z0-9]{8,}$/.test(paymentId)) throw badId();
   const used =
-    (await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } })) ??
-    (await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } })) ??
+    // Volunteer payment IDs are unique across all organizations.
+    (await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { providerPaymentIntentId: paymentId }, select: { id: true } })) ??
+    (await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { providerPaymentIntentId: paymentId }, select: { id: true } })) ??
     (await prisma.contribution.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } }));
-  if (used) throw invalid("That payment ID is already recorded for another payment.");
+  if (used) throw badId();
   const amounts = { amountTotalCents: totalCents, providerPaymentIntentId: paymentId, providerSessionId: sessionId };
-  const { outcome } =
-    input.kind === "purchase"
-      ? await recordVolunteerBuyoutPurchase({ organizationId, purchaseId: row.id, stripeConnectedAccountId: account, ...amounts, onlyPending: true })
-      : await recordVolunteerAssessmentPayment({ organizationId, chargeId: row.id, stripeConnectedAccountId: account, ...amounts, attemptId: row.pendingPaymentId });
+  let outcome: string;
+  try {
+    ({ outcome } =
+      input.kind === "purchase"
+        ? await recordVolunteerBuyoutPurchase({ organizationId, purchaseId: row.id, stripeConnectedAccountId: account, ...amounts, onlyPending: true })
+        : await recordVolunteerAssessmentPayment({ organizationId, chargeId: row.id, stripeConnectedAccountId: account, ...amounts, attemptId: row.pendingPaymentId }));
+  } catch (error) {
+    // Recorded somewhere a moment ago.
+    if ((error as { code?: string } | null)?.code === "P2002") throw badId();
+    throw error;
+  }
   if (outcome !== "RECORDED") throw tryAgain("This payment was already settled by another answer. Reload the page.");
   return finish("officer", "PAID");
 }

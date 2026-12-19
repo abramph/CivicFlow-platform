@@ -967,6 +967,21 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(paidAnswers.length);
       });
 
+      it("refuses a payment ID used by another organization exactly as it refuses an invalid one", async () => {
+        const theirs = await otherStale();
+        await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id: theirs.id }, data: { status: "COMPLETED", providerPaymentIntentId: `pi_elsewhere${householdId}` } });
+        const { id } = await stale();
+        stripe.fail.accountLost = true;
+        const { settlePayment } = await recovery();
+        const paid = (stripePaymentId: string) => settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId }, actor);
+        const invalidAnswer = await paid("not-an-id").catch((e) => e);
+        const elsewhere = await paid(`pi_elsewhere${householdId}`).catch((e) => e);
+        expect(elsewhere).toBeInstanceOf((await import("../../errors")).PtaError);
+        expect({ code: elsewhere.code, message: elsewhere.message }).toEqual({ code: invalidAnswer.code, message: invalidAnswer.message });
+        expect((await purchases())[0].status).toBe("PENDING");
+        expect(await settledEvents(id)).toHaveLength(0);
+      });
+
       it("ten settlements and the webhook at once credit a Stripe-paid page once", async () => {
         const { id, page } = await stale();
         stripe.pay(page.url);
