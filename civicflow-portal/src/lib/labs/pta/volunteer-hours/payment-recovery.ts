@@ -251,7 +251,8 @@ export async function settleRefund(organizationId: string, input: SettleRefundIn
       {
         OR: [
           { sourceType: { in: ["buyoutRefund", "buyoutRefundUnfinished"] }, sourceId: { startsWith: `${purchase.id}:` } },
-          { sourceType: "stripeRefund", sourceId: { startsWith: `${purchase.providerPaymentIntentId}:` } },
+          // Money Stripe shows as refunded is answered only by recording a refund that was sent.
+          ...(input.outcome === "SENT" ? [{ sourceType: "stripeRefund", sourceId: { startsWith: `${purchase.providerPaymentIntentId}:` } }] : []),
         ],
       },
       `${input.outcome === "SENT" ? "Refund sent" : "Refund not sent"}. ${evidence}`,

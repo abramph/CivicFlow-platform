@@ -951,6 +951,18 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(events[0]).toMatchObject({ actorId: actor.userId, after: expect.objectContaining({ evidence, stripeRefundId: made.id, cents: 12_500 }) });
       });
 
+      it("cancelling a halfway refund leaves Stripe's own refunds on the review list", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id, providerPaymentIntentId: pi }] = await purchases();
+        const { flagMoneyReturned } = await import("../payment-review");
+        await flagMoneyReturned({ organizationId: orgId, stripeConnectedAccountId: ACCOUNT, providerPaymentIntentId: pi, returnedCents: 5_000 });
+        await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { refundedAmountCents: 12_500, refundedMinutes: 600 } });
+        stripe.fail.accountLost = true;
+        const { settleRefund } = await recovery();
+        await settleRefund(orgId, { purchaseId: id, outcome: "NOT_SENT", evidence }, actor);
+        expect((await flags()).map((f: { sourceType: string; status: string }) => [f.sourceType, f.status])).toEqual([["stripeRefund", "OPEN"]]);
+      });
+
       it("refuses a refund whose amount, payment or size doesn't match Stripe", async () => {
         await recordPurchase(stripe.pay((await start()).url));
         const [{ id, providerPaymentIntentId: pi }] = await purchases();
