@@ -1,4 +1,5 @@
 import type { PtaVolunteerBuyoutPurchase } from "@prisma/client";
+import { isPtaVolunteerHoursOrgAllowed, isPtaVolunteerHoursPlatformEnabled } from "@/lib/env";
 import { prisma } from "@/lib/prisma";
 import { unfinishedRefund } from "./corrections";
 import { recordVolunteerAssessmentPayment } from "./assessment-payments";
@@ -53,6 +54,9 @@ const markClosed = (stripeSessionId: string) =>
  */
 export async function checkVolunteerPayments(now = Date.now()) {
   const result = { checked: 0, credited: 0, closed: 0, flagged: 0, failed: 0 };
+  // The same two switches that decide whether volunteer hours exist at all.
+  if (!isPtaVolunteerHoursPlatformEnabled()) return { ...result, skipped: "volunteer hours are switched off" };
+  const allowed = (row: { organizationId: string }) => isPtaVolunteerHoursOrgAllowed(row.organizationId);
   const recent = { gte: new Date(now - 30 * 24 * HOUR), lte: new Date(now - HOUR) };
 
   for await (const purchases of inBatches((page) =>
@@ -67,7 +71,7 @@ export async function checkVolunteerPayments(now = Date.now()) {
       select: { stripeSessionId: true },
     });
     const known = new Set(closed.map((c) => c.stripeSessionId));
-    for (const purchase of purchases) {
+    for (const purchase of purchases.filter(allowed)) {
       if (purchase.status === "FAILED" && known.has(purchase.providerSessionId)) continue;
       result.checked += 1;
       try {
@@ -97,7 +101,7 @@ export async function checkVolunteerPayments(now = Date.now()) {
       select: { providerSessionId: true },
     });
     const done = new Set(credited.map((c) => c.providerSessionId));
-    for (const attempt of attempts) {
+    for (const attempt of attempts.filter(allowed)) {
       const sessionId = attempt.stripeSessionId!;
       if (attempt.status === "COMPLETED" && done.has(sessionId)) continue;
       result.checked += 1;
@@ -134,18 +138,22 @@ export async function checkVolunteerPayments(now = Date.now()) {
   for await (const purchases of inBatches((page) =>
     prisma.ptaVolunteerBuyoutPurchase.findMany({ where: { refundedAmountCents: { gt: 0 }, updatedAt: recent }, ...page })
   )) {
-    for (const purchase of purchases) {
-      const missing = await unfinishedRefund(purchase);
-      if (!missing) continue;
-      await flagPayment({
-        organizationId: purchase.organizationId,
-        requirementPeriodId: purchase.requirementPeriodId,
-        householdId: purchase.householdId,
-        description: `A refund of ${dollars(missing.cents)} for purchase ${purchase.id} is unfinished: the hours were never taken back. Check in Stripe whether it was sent, then settle it under "Payments to settle".`,
-        sourceType: "buyoutRefundUnfinished",
-        sourceId: `${purchase.id}:${purchase.refundedAmountCents}`,
-      });
-      result.flagged += 1;
+    for (const purchase of purchases.filter(allowed)) {
+      try {
+        const missing = await unfinishedRefund(purchase);
+        if (!missing) continue;
+        await flagPayment({
+          organizationId: purchase.organizationId,
+          requirementPeriodId: purchase.requirementPeriodId,
+          householdId: purchase.householdId,
+          description: `A refund of ${dollars(missing.cents)} for purchase ${purchase.id} is unfinished: the hours were never taken back. Check in Stripe whether it was sent, then settle it under "Payments to settle".`,
+          sourceType: "buyoutRefundUnfinished",
+          sourceId: `${purchase.id}:${purchase.refundedAmountCents}`,
+        });
+        result.flagged += 1;
+      } catch {
+        result.failed += 1;
+      }
     }
   }
 
@@ -153,7 +161,7 @@ export async function checkVolunteerPayments(now = Date.now()) {
   const online = { stripeConnectedAccountId: { not: null }, providerPaymentIntentId: { not: null } };
   const sincePaid = { gte: new Date(now - RETURN_DAYS * 24 * HOUR) };
   const look = async (payments: { organizationId: string; stripeConnectedAccountId: string | null; providerPaymentIntentId: string | null }[]) => {
-    for (const { organizationId, stripeConnectedAccountId, providerPaymentIntentId } of payments) {
+    for (const { organizationId, stripeConnectedAccountId, providerPaymentIntentId } of payments.filter(allowed)) {
       result.checked += 1;
       try {
         const account = stripeConnectedAccountId!;

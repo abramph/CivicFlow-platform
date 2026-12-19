@@ -30,10 +30,14 @@ vi.mock("@/lib/env", async (original) => {
   return {
     ...real,
     getServerEnv: () => ({ ...process.env, NEXTAUTH_URL: "https://example.test", STRIPE_CONNECT_WEBHOOK_SECRET: "simulated" }),
+    isPtaVolunteerHoursPlatformEnabled: () => switches.platform,
+    isPtaVolunteerHoursOrgAllowed: (organizationId: string) => !switches.blocked.has(organizationId),
   };
 });
 
 const ACCOUNT = `acct_safety_${Date.now()}`;
+/** The platform switch, and organizations left off the pilot list. */
+const switches = { platform: true, blocked: new Set<string>() };
 /** Other organizations' own Stripe accounts. */
 const accountOf = new Map<string, string>();
 const FULL = { electionType: "FULL_BUYOUT" as const };
@@ -822,6 +826,8 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
     afterEach(async () => {
       await prisma.ptaVolunteerBuyoutPurchase.deleteMany({ where: { organizationId: other.orgId } });
       await prisma.pendingPayment.deleteMany({ where: { organizationId: other.orgId } });
+      await prisma.ptaVolunteerLedgerEntry.deleteMany({ where: { organizationId: other.orgId } });
+      await prisma.ptaVolunteerReviewFlag.deleteMany({ where: { organizationId: other.orgId } });
     });
     const otherStale = async () => {
       const { url } = await (await lib()).createVolunteerBuyoutCheckout(other.orgId, other.periodId, other.householdId, FULL, actor);
@@ -1045,6 +1051,43 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         await daily();
         expect(await minutes()).toBe(0);
         expect(await ledgerCount()).toEqual({ purchase: 1, paid: 1, refund: 1 });
+      });
+
+      it("does nothing while volunteer hours are switched off, and skips organizations not on the pilot list", async () => {
+        const ours = await stale();
+        stripe.pay(ours.page.url);
+        const theirs = await otherStale();
+        stripe.pay(theirs.page.url);
+        switches.platform = false;
+        try {
+          expect(await daily()).toMatchObject({ checked: 0, skipped: expect.any(String) });
+          expect((await purchases())[0].status).toBe("PENDING");
+          switches.platform = true;
+          switches.blocked.add(other.orgId);
+          await daily();
+          expect((await purchases())[0].status).toBe("COMPLETED");
+          expect(await prisma.ptaVolunteerBuyoutPurchase.findUnique({ where: { id: theirs.id } })).toMatchObject({ status: "PENDING" });
+        } finally {
+          switches.platform = true;
+          switches.blocked.clear();
+        }
+      });
+
+      it("one item that can't be handled doesn't stop the others", async () => {
+        const half = { refundedAmountCents: 12_500, refundedMinutes: 600 };
+        await recordPurchase(stripe.pay((await start()).url));
+        await prisma.ptaVolunteerBuyoutPurchase.updateMany({ where: { householdId }, data: half });
+        const theirs = await otherStale();
+        await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id: theirs.id }, data: { status: "COMPLETED", completedAt: new Date(), totalCents: 30_000, hoursElectedMinutes: 1200, ...half } });
+        const name = `no_flag_${householdId}`;
+        await prisma.$executeRawUnsafe(`ALTER TABLE "PtaVolunteerReviewFlag" ADD CONSTRAINT "${name}" CHECK ("householdId" <> '${householdId}') NOT VALID`);
+        try {
+          expect((await daily()).failed).toBeGreaterThan(0);
+        } finally {
+          await prisma.$executeRawUnsafe(`ALTER TABLE "PtaVolunteerReviewFlag" DROP CONSTRAINT "${name}"`);
+        }
+        expect(await prisma.ptaVolunteerReviewFlag.findMany({ where: { organizationId: other.orgId, sourceType: "buyoutRefundUnfinished" } })).toHaveLength(1);
+        await prisma.ptaVolunteerReviewFlag.deleteMany({ where: { organizationId: other.orgId } });
       });
 
       it("keeps organizations apart: one's lost account changes nothing for the other", async () => {
