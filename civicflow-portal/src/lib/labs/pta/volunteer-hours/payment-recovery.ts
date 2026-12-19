@@ -72,7 +72,8 @@ export interface SettlePaymentInput {
   stripePaymentId?: string | null;
 }
 
-export type SettlePaymentResult = { settledBy: "stripe" | "officer"; result: "PAID" | "NOT_PAID" };
+/** NEEDS_REVIEW: Stripe has the money, but it couldn't be credited; it is on the officers' review list. */
+export type SettlePaymentResult = { settledBy: "stripe" | "officer"; result: "PAID" | "NOT_PAID" | "NEEDS_REVIEW"; alreadyRecorded?: true };
 
 export async function settlePayment(organizationId: string, input: SettlePaymentInput, actor: Actor): Promise<SettlePaymentResult> {
   const evidence = input.evidence.trim();
@@ -85,8 +86,8 @@ export async function settlePayment(organizationId: string, input: SettlePayment
       ? recordVolunteerBuyoutPurchase({ organizationId, purchaseId: row.id, stripeConnectedAccountId: account, ...amounts })
       : recordVolunteerAssessmentPayment({ organizationId, chargeId: row.id, stripeConnectedAccountId: account, ...amounts });
 
-  const finish = async (settledBy: "stripe" | "officer", result: "PAID" | "NOT_PAID", tx?: Prisma.TransactionClient) => {
-    await resolveFlags(tx ?? prisma, organizationId, { sourceType: UNCHECKED, sourceId: sessionId }, `${result === "PAID" ? "Paid" : "Not paid"}. ${evidence}`, actor);
+  const finish = async (settledBy: "stripe" | "officer", result: SettlePaymentResult["result"], tx?: Prisma.TransactionClient): Promise<SettlePaymentResult> => {
+    if (result !== "NEEDS_REVIEW") await resolveFlags(tx ?? prisma, organizationId, { sourceType: UNCHECKED, sourceId: sessionId }, `${result === "PAID" ? "Paid" : "Not paid"}. ${evidence}`, actor);
     await createAuditEvent({
       organizationId,
       actorUserId: actor.userId,
@@ -120,8 +121,10 @@ export async function settlePayment(organizationId: string, input: SettlePayment
     const page = await closePaymentPage(await stripeForAccount(account), account, sessionId);
     if (page.state === "processing") throw tryAgain("Stripe can still see this payment, and the bank is processing it. It settles by itself; please wait.");
     if (page.state === "closed") return giveUp("stripe");
-    await credit(paidAmounts(page.session));
-    return finish("stripe", "PAID");
+    const { outcome } = await credit(paidAmounts(page.session));
+    if (outcome === "REJECTED") return finish("stripe", "NEEDS_REVIEW");
+    const done = await finish("stripe", "PAID");
+    return outcome === "ALREADY_RECORDED" ? { ...done, alreadyRecorded: true } : done;
   } catch (error) {
     if (!(error instanceof StripeAccountLost)) throw error;
   }

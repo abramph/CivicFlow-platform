@@ -895,6 +895,20 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(await settledEvents(id)).toHaveLength(1);
       });
 
+      it("doesn't report a paid page that couldn't be credited as paid, and keeps it on the review list", async () => {
+        const { id, page } = await stale();
+        stripe.fail.accountLost = true;
+        await daily();
+        stripe.fail.accountLost = false;
+        stripe.pay(page.url);
+        page.amount_total = 100;
+        const { settlePayment } = await recovery();
+        expect(await settlePayment(orgId, { kind: "purchase", id, outcome: "NOT_PAID", evidence }, actor)).toEqual({ settledBy: "stripe", result: "NEEDS_REVIEW" });
+        expect(await minutes()).toBe(0);
+        expect((await flags()).filter((f: { status: string }) => f.status === "OPEN").map((f: { sourceType: string }) => f.sourceType).sort()).toEqual(["buyoutPurchase", "paymentUnchecked"]);
+        expect((await settledEvents(id))[0].after).toMatchObject({ result: "NEEDS_REVIEW" });
+      });
+
       it("ten settlements and the webhook at once credit a Stripe-paid page once", async () => {
         const { id, page } = await stale();
         stripe.pay(page.url);

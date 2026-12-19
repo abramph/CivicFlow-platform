@@ -111,7 +111,10 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
                       send(
                         "payments/settle",
                         { kind: p.kind, id: p.id, outcome, evidence: value(`${p.id}:evidence`), stripePaymentId: value(`${p.id}:payment`) || null },
-                        (d) => `${d.settledBy === "stripe" ? "Stripe confirmed" : "Recorded"}: ${d.result === "PAID" ? "paid, and credited to the family" : "not paid. The family can pay again"}.`
+                        (d) =>
+                          d.result === "NEEDS_REVIEW"
+                            ? "Stripe received this payment, but it couldn't be credited. It is on the review list; nothing was changed."
+                            : `${d.settledBy === "stripe" ? "Stripe confirmed" : "Recorded"}: ${d.result === "PAID" ? (d.alreadyRecorded ? "paid. It was already credited" : "paid, and credited to the family") : "not paid. The family can pay again"}.`
                       )
                     }
                   >
