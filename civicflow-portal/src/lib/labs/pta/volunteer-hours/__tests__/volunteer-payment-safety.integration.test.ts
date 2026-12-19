@@ -1112,6 +1112,52 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       }
     });
 
+    it("makes no new leftover-hour charge or payment page, but settles the charges already made", async () => {
+      const { requireNewVolunteerChargesAllowed } = await import("../guard");
+      await prisma.ptaProfile.update({ where: { organizationId: orgId }, data: { ptaVolunteerBuyoutEnabled: true, ptaVolunteerAssessmentsEnabled: true } });
+      await expect(requireNewVolunteerChargesAllowed(orgId)).resolves.toBeUndefined();
+      const made: Record<string, { household: string; chargeId: string; page: Page }> = {};
+      for (const name of ["webhook", "daily", "missed", "lost"]) {
+        const household = await family();
+        const { id } = await newCharge();
+        const { url } = await startCharge(id);
+        const page = [...stripe.pages.values()].find((p) => p.url === url)!;
+        made[name] = { household, chargeId: id, page };
+      }
+      const offline = { household: await family(), chargeId: (await newCharge()).id };
+
+      await prisma.ptaProfile.update({ where: { organizationId: orgId }, data: { ptaVolunteerBuyoutEnabled: false } });
+      await expect(requireNewVolunteerChargesAllowed(orgId)).rejects.toMatchObject({ code: "PTA_VOLUNTEER_BUYOUT_DISABLED" });
+
+      expect((await deliver(stripe.pay(made.webhook.page.url))).status).toBe(200);
+      expect((await charge(made.webhook.chargeId)).status).toBe("PAID");
+
+      stripe.pay(made.daily.page.url);
+      await prisma.pendingPayment.updateMany({ where: { stripeSessionId: made.daily.page.id }, data: { createdAt: new Date(Date.now() - 3 * 60 * 60_000) } });
+      await (await import("../payment-check")).checkVolunteerPayments(Date.now() + 3 * 60 * 60_000);
+      expect((await charge(made.daily.chargeId)).status).toBe("PAID");
+
+      const missed = stripe.pay(made.missed.page.url);
+      await prisma.organizationStripeAccount.updateMany({ where: { stripeAccountId: ACCOUNT }, data: { detailsSubmitted: true } });
+      const event = { id: `evt_missed_${missed.id}`, type: "checkout.session.completed", account: ACCOUNT, created: Math.floor(Date.now() / 1000) - 3600, data: { object: missed } };
+      const client = { events: { list: (_: unknown, options: { stripeAccount: string }) => (async function* () { if (options.stripeAccount === ACCOUNT) yield event; })() } };
+      await (await import("@/lib/stripe-webhooks/recovery")).recoverMissedConnectEvents(3, async () => client as never);
+      expect((await charge(made.missed.chargeId)).status).toBe("PAID");
+
+      stripe.pay(made.lost.page.url);
+      await prisma.pendingPayment.updateMany({ where: { stripeSessionId: made.lost.page.id }, data: { createdAt: new Date(Date.now() - 3 * 60 * 60_000) } });
+      stripe.fail.accountLost = true;
+      householdId = made.lost.household;
+      const recovery = withTwoOfficers(await import("../payment-recovery"));
+      await recovery.settlePayment(orgId, { kind: "charge", id: made.lost.chargeId, outcome: "PAID", evidence, stripePaymentId: `pi_off${made.lost.household}` }, actor);
+      expect((await charge(made.lost.chargeId)).status).toBe("PAID");
+      stripe.fail.accountLost = false;
+
+      householdId = offline.household;
+      await (await assess()).recordOfflineVolunteerAssessmentPayment(orgId, offline.chargeId, { paymentMethod: "CHECK", reference: "4410" }, checker);
+      expect((await charge(offline.chargeId)).status).toBe("PAID");
+    });
+
     it("the daily check still obeys the platform switch and the pilot list", async () => {
       const household = await family();
       const { url } = await start();

@@ -276,14 +276,18 @@ export function PtaVolunteerRequirementCard({ buyoutAvailable, reportsAvailable 
               <p className="text-sm font-semibold text-slate-900">Remaining-hours assessment</p>
               <p className="text-sm text-slate-700">{money(c.amountCents - c.amountPaidCents)} due</p>
             </div>
-            <button
-              type="button"
-              disabled={payingChargeId === c.id}
-              onClick={() => payAssessment(c.id)}
-              className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-            >
-              {payingChargeId === c.id ? "Redirecting..." : "Pay assessment"}
-            </button>
+            {buyoutAvailable ? (
+              <button
+                type="button"
+                disabled={payingChargeId === c.id}
+                onClick={() => payAssessment(c.id)}
+                className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                {payingChargeId === c.id ? "Redirecting..." : "Pay assessment"}
+              </button>
+            ) : (
+              <p className="text-sm text-slate-700">Online payment is off. Ask your PTA how to pay.</p>
+            )}
           </div>
         ))}
 

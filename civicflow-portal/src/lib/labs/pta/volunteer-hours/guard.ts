@@ -88,6 +88,16 @@ export async function requireVolunteerHoursFlag(organizationId: string, capabili
   return profile;
 }
 
+/**
+ * New money asked of families (a buyout, or a new leftover-hour charge and its
+ * payment page) needs buyouts switched on, besides the capability's own
+ * switch: either one off stops it. Settling, reconciling and refunding what
+ * already exists never asks this.
+ */
+export async function requireNewVolunteerChargesAllowed(organizationId: string) {
+  await requireVolunteerHoursFlag(organizationId, "buyout");
+}
+
 /** Officer/admin-facing composed guard: RBAC permission + PTA vertical +
  * platform/org flags for the requested capability. Mirrors requirePtaAccess. */
 export async function requireVolunteerHoursAccess(permission: Permission, capability: VolunteerHoursCapability) {
