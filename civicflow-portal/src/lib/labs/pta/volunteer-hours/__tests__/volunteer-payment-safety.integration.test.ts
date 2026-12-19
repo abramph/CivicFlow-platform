@@ -967,6 +967,25 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(paidAnswers.length);
       });
 
+      it("'paid' and 'not paid' at once for a charge with no checkout record settle it one way only", async () => {
+        const { settlePayment } = await recovery();
+        const { id } = await newCharge();
+        for (let n = 0; n < 8; n++) {
+          await prisma.ptaVolunteerAssessmentCharge.update({
+            where: { id },
+            data: { status: "PENDING", amountPaidCents: 0, paidAt: null, paymentMethod: null, pendingPaymentId: null, providerPaymentIntentId: null, providerSessionId: `cs_legacy${n}${householdId}`, stripeConnectedAccountId: ACCOUNT, createdAt: new Date(Date.now() - 3 * 60 * 60_000) },
+          });
+          await prisma.ptaVolunteerLedgerEntry.deleteMany({ where: { householdId } });
+          stripe.fail.accountLost = true;
+          const results = await Promise.allSettled([
+            settlePayment(orgId, { kind: "charge", id, outcome: "PAID", evidence, stripePaymentId: `pi_legacy${n}${householdId}` }, actor),
+            settlePayment(orgId, { kind: "charge", id, outcome: "NOT_PAID", evidence }, actor),
+          ]);
+          expect(results.filter((r) => r.status === "fulfilled"), `round ${n}`).toHaveLength(1);
+          expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength((await charge(id)).status === "PAID" ? 1 : 0);
+        }
+      });
+
       it("refuses a payment ID used by another organization exactly as it refuses an invalid one", async () => {
         const theirs = await otherStale();
         await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id: theirs.id }, data: { status: "COMPLETED", providerPaymentIntentId: `pi_elsewhere${householdId}` } });

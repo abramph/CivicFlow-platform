@@ -138,7 +138,7 @@ export async function settlePayment(organizationId: string, input: SettlePayment
       } else {
         // The charge stays owed, but no longer points at this attempt.
         const { count } = await tx.ptaVolunteerAssessmentCharge.updateMany({
-          where: { id: row.id, status: { in: ["PENDING", "PARTIAL"] }, pendingPaymentId: row.pendingPaymentId },
+          where: { id: row.id, status: { in: ["PENDING", "PARTIAL"] }, pendingPaymentId: row.pendingPaymentId, providerSessionId: row.providerSessionId },
           data: { pendingPaymentId: null, providerSessionId: null },
         });
         if (count === 0) throw tryAgain("This payment was already settled by another answer. Reload the page.");
@@ -188,7 +188,7 @@ export async function settlePayment(organizationId: string, input: SettlePayment
     ({ outcome } =
       input.kind === "purchase"
         ? await recordVolunteerBuyoutPurchase({ organizationId, purchaseId: row.id, stripeConnectedAccountId: account, ...amounts, onlyPending: true })
-        : await recordVolunteerAssessmentPayment({ organizationId, chargeId: row.id, stripeConnectedAccountId: account, ...amounts, attemptId: row.pendingPaymentId }));
+        : await recordVolunteerAssessmentPayment({ organizationId, chargeId: row.id, stripeConnectedAccountId: account, ...amounts, attempt: { pendingPaymentId: row.pendingPaymentId, providerSessionId: row.providerSessionId } }));
   } catch (error) {
     // Recorded somewhere a moment ago.
     if ((error as { code?: string } | null)?.code === "P2002") throw badId();

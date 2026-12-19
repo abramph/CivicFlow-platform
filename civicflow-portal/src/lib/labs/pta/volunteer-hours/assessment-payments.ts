@@ -197,7 +197,7 @@ export async function recordVolunteerAssessmentPayment(input: {
   providerSessionId: string;
   currency?: string | null;
   /** Only while the charge still points at this attempt: an officer's answer must not undo another officer's "not paid". */
-  attemptId?: string | null;
+  attempt?: { pendingPaymentId: string | null; providerSessionId: string | null };
 }): Promise<RecordAssessmentPaymentOutcome> {
   const charge = await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id: input.chargeId, organizationId: input.organizationId } });
   if (!charge) return { outcome: "REJECTED", reason: "assessment charge not found in this organization" };
@@ -255,7 +255,7 @@ export async function recordVolunteerAssessmentPayment(input: {
         id: charge.id,
         status: { in: [...UNPAID] },
         amountPaidCents: charge.amountPaidCents,
-        ...(input.attemptId !== undefined ? { pendingPaymentId: input.attemptId } : {}),
+        ...(input.attempt ? { pendingPaymentId: input.attempt.pendingPaymentId, providerSessionId: input.attempt.providerSessionId } : {}),
       },
       data: {
         status: "PAID",
@@ -282,7 +282,7 @@ export async function recordVolunteerAssessmentPayment(input: {
 
   const current = await prisma.ptaVolunteerAssessmentCharge.findUnique({ where: { id: charge.id } });
   // The attempt was settled another way meanwhile; Stripe's money isn't involved.
-  if (input.attemptId !== undefined && current?.status !== "PAID") return { outcome: "ALREADY_RECORDED" };
+  if (input.attempt && current?.status !== "PAID") return { outcome: "ALREADY_RECORDED" };
   if (current?.status !== "PAID") return reject("lost settle race");
   return isThisPayment(current) ? { outcome: "ALREADY_RECORDED" } : paidAnotherWay();
 }
