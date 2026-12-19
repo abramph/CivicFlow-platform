@@ -1137,6 +1137,52 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
     });
   });
 
+  describe("finding a family on the payments page", () => {
+    const search = async (query: string, organizationId = orgId, period = periodId) =>
+      (await import("../household-payments")).searchPaymentHouseholds(organizationId, period, query, { canRecordOffline: true, canSettle: true });
+
+    it("finds this organization's families by name, with hours, the buyout amount, payments and allowed actions", async () => {
+      const tag = `Zz${Date.now()}`;
+      const name = `Okafor ${tag}`;
+      await prisma.ptaHousehold.update({ where: { id: householdId }, data: { displayName: name } });
+      const otherOrg = await prisma.organization.create({ data: { slug: `pta-search-${Date.now()}`, name: "Search Other PTA", primaryVertical: "PTA" } });
+      await prisma.ptaHousehold.create({ data: { organizationId: otherOrg.id, displayName: `Okafor ${tag} elsewhere`, status: "ACTIVE", schoolYear: "2026-2027" } });
+
+      const { results } = await search(`okafor ${tag}`.toLowerCase());
+      expect(results.map((r) => r.name)).toEqual([name]);
+      expect(results[0]).toMatchObject({ id: householdId, requiredMinutes: 1200, completedMinutes: 0, remainingMinutes: 1200, buyoutCents: 30_000, fullBuyoutCents: 25_000, paymentStatus: "NOTHING_PAID_FOR_REMAINING_HOURS" });
+      expect(results[0].actions).toEqual({ recordOffline: true, refund: false, settle: false });
+
+      await recordPurchase(stripe.pay((await start()).url));
+      const [after] = (await search(tag)).results;
+      expect(after).toMatchObject({ remainingMinutes: 0, paymentStatus: "REQUIREMENT_MET" });
+      expect(after.history).toMatchObject([{ kind: "purchase", status: "COMPLETED", cents: 25_000 }]);
+      expect(after.actions).toEqual({ recordOffline: false, refund: true, settle: false });
+
+      // Another organization can't see this family, or use this period.
+      const outside = await (await import("../household-payments")).searchPaymentHouseholds(otherOrg.id, periodId, tag, { canRecordOffline: true, canSettle: true }).catch((e) => e);
+      expect(outside).toMatchObject({ code: "PTA_VOLUNTEER_PERIOD_NOT_FOUND" });
+      await expect(search("x")).rejects.toMatchObject({ code: "PTA_VALIDATION_ERROR" });
+    });
+
+    it("offers nothing to record or settle while a bank payment is still processing", async () => {
+      const tag = `Bank${Date.now()}`;
+      await prisma.ptaHousehold.update({ where: { id: householdId }, data: { displayName: `Nguyen ${tag}` } });
+      await start();
+      await prisma.pendingPayment.updateMany({ where: { organizationId: orgId, stripeSessionId: { in: [...stripe.pages.keys()] } }, data: { status: "PROCESSING" } });
+      const [found] = (await search(tag)).results;
+      expect(found).toMatchObject({ paymentStatus: "BANK_PROCESSING", actions: { recordOffline: false, settle: false } });
+    });
+
+    it("shows at most ten families and says there are more", async () => {
+      const tag = `Many${Date.now()}`;
+      await prisma.ptaHousehold.createMany({ data: Array.from({ length: 12 }, (_, i) => ({ organizationId: orgId, displayName: `${tag} ${i}`, status: "ACTIVE", schoolYear: "2026-2027" })) });
+      const found = await search(tag);
+      expect(found.results).toHaveLength(10);
+      expect(found.more).toBe(true);
+    });
+  });
+
   describe("acceptance: settling, the daily check and the officer list", () => {
     const recovery = () => import("../payment-recovery").then(withTwoOfficers);
     const daily = async (hoursLater = 3) => (await import("../payment-check")).checkVolunteerPayments(Date.now() + hoursLater * 60 * 60_000);

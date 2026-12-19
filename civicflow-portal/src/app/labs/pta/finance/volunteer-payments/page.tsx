@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { SectionCard } from "@/components/app/PageChrome";
+import { PtaVolunteerHouseholdPicker } from "@/components/labs/pta/PtaVolunteerHouseholdPicker";
 import { PtaVolunteerOfflinePaymentForm } from "@/components/labs/pta/PtaVolunteerOfflinePaymentForm";
 import { PtaVolunteerPaymentsManager } from "@/components/labs/pta/PtaVolunteerPaymentsManager";
 import { getPtaPageGate } from "@/lib/labs/pta/guard";
@@ -42,9 +43,14 @@ export default async function PtaVolunteerPaymentsPage({ searchParams }: { searc
       <SectionCard title="Volunteer payments" description="Payment history, refunds, and payments that need an officer's answer.">
         <PtaVolunteerPaymentsManager key={period.id} periodId={period.id} payments={payments} canRefund={can("pta:volunteer-payments:refund")} />
       </SectionCard>
+      {buyoutAvailable ? null : (
+        <SectionCard title="Look up a family" description="Hours, the buyout amount, payments and what you can do for one family.">
+          <PtaVolunteerHouseholdPicker periodId={period.id} />
+        </SectionCard>
+      )}
       {buyoutAvailable ? (
         <SectionCard
-          title="Record an offline buyout payment"
+          title="Record an offline buyout payment or look up a family"
           description="Cash, check, Zelle, Cash App, or other approved offline payment. Purchased hours are credited immediately — this is the verification step."
         >
           <PtaVolunteerOfflinePaymentForm periodId={period.id} />
