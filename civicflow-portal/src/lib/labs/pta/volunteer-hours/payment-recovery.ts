@@ -473,7 +473,7 @@ export async function listVolunteerPayments(organizationId: string, requirementP
   const review = new Set(
     (
       await prisma.ptaVolunteerReviewFlag.findMany({
-        where: { ...where, status: "OPEN", flagType: "PAYMENT_NEEDS_REVIEW", sourceType: "buyoutPurchase", sourceId: { in: purchases.map((p) => p.id) } },
+        where: { ...where, status: "OPEN", flagType: "PAYMENT_NEEDS_REVIEW", sourceType: { in: ["buyoutPurchase", "paymentIdMismatch"] }, sourceId: { in: purchases.map((p) => p.id) } },
         select: { sourceId: true },
       })
     ).map((f) => f.sourceId)

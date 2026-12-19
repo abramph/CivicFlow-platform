@@ -1402,6 +1402,7 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         await deliver(second.page);
         expect(await confirmationOf(second.id)).toBe("OFFICER_UNVERIFIED");
         expect((await flags()).map((f: { sourceType: string }) => f.sourceType)).toEqual(["paymentIdMismatch"]);
+        expect((await listVolunteerPayments(orgId, periodId)).history.find((h) => h.id === second.id)?.needsReview).toBe(true);
       });
 
       it("an officer pressing 'paid' twice never makes the payment look confirmed by Stripe", async () => {
