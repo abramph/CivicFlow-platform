@@ -471,6 +471,15 @@ export async function listVolunteerPayments(organizationId: string, requirementP
       })
     ).map((f) => f.sourceId)
   );
+  // A charge's payment problems: a payment that couldn't be credited (one charge per family and period), or money Stripe shows as refunded.
+  const chargeFlags = await prisma.ptaVolunteerReviewFlag.findMany({
+    where: { ...where, status: "OPEN", flagType: "PAYMENT_NEEDS_REVIEW", sourceType: { in: ["assessmentPaymentSession", "stripeRefund"] } },
+    select: { sourceType: true, sourceId: true, householdId: true },
+  });
+  const chargeNeedsReview = (c: { householdId: string; providerPaymentIntentId: string | null }) =>
+    chargeFlags.some((f) =>
+      f.sourceType === "assessmentPaymentSession" ? f.householdId === c.householdId : Boolean(c.providerPaymentIntentId && f.sourceId?.startsWith(`${c.providerPaymentIntentId}:`))
+    );
   const confirmation = (p: { id: string; paymentMethod: string | null }) =>
     p.paymentMethod && p.paymentMethod !== "STRIPE" ? ("OFFLINE" as const) : unverified.has(p.id) ? ("OFFICER_UNVERIFIED" as const) : ("STRIPE" as const);
 
@@ -519,6 +528,7 @@ export async function listVolunteerPayments(organizationId: string, requirementP
       paidCents: c.amountPaidCents,
       refundedCents: c.refundedCents,
       confirmation: c.status === "PAID" ? confirmation(c) : null,
+      needsReview: chargeNeedsReview(c),
       date: (c.paidAt ?? c.createdAt).toISOString(),
     })),
     truncated: read.length > LIMIT || allCharges.length > LIMIT,

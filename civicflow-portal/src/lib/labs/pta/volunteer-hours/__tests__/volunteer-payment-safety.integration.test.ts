@@ -1352,6 +1352,15 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       });
 
 
+      it("marks a charge whose payment needs checking", async () => {
+        const { id } = await newCharge();
+        const page = stripe.pay((await startCharge(id)).url);
+        page.amount_total = 100;
+        await recordCharge(page);
+        const { listVolunteerPayments } = await recovery();
+        expect((await listVolunteerPayments(orgId, periodId)).charges.find((c) => c.id === id)).toMatchObject({ status: "PENDING", needsReview: true });
+      });
+
       it("lists every payment and refund that needs an answer, however many newer payments there are", async () => {
         const { id: waiting } = await stale(30);
         const [row] = await purchases();

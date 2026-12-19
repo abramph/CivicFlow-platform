@@ -35,6 +35,7 @@ export interface VolunteerPayments {
     paidCents: number;
     refundedCents: number;
     confirmation: Confirmation | null;
+    needsReview: boolean;
     date: string;
   }[];
   truncated: boolean;
@@ -273,6 +274,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
             {c.status === "PARTIAL" ? ` (${money(c.paidCents)} paid)` : ""}
             {c.status === "PAID" ? ` · ${method(c.method)}${c.reference ? ` #${c.reference}` : ""}${c.confirmation ? ` (${CONFIRMED[c.confirmation]})` : ""}` : ""}
             {c.refundedCents > 0 ? ` · ${money(c.refundedCents)} refunded` : ""}
+            {c.needsReview ? " · needs review" : ""}
           </p>
         ))}
       </section>
