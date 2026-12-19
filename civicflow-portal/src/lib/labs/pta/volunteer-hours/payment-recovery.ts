@@ -341,6 +341,12 @@ async function settleFailedRefund(
     if (refund?.status !== "failed" && refund?.status !== "canceled") throw invalid("Stripe doesn't show this refund as failed.");
   } catch (error) {
     if (!isAccountLost(error)) throw error;
+    // Only Stripe raises this item, so an officer's word is never all there is.
+    const told = await prisma.ptaVolunteerReviewFlag.findFirst({
+      where: { organizationId, flagType: "PAYMENT_NEEDS_REVIEW", sourceType: "stripeRefundFailed", sourceId: refundId, status: "OPEN" },
+      select: { id: true },
+    });
+    if (!told) throw invalid("Stripe can't be asked about this refund, and it never reported it as failed. Nothing was changed; ask Stripe support.");
     settledBy = "officer";
   }
 

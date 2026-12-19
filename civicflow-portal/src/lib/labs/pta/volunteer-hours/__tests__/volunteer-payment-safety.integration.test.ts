@@ -1057,6 +1057,23 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(await minutes()).toBe(0);
       });
 
+      it("with the Stripe account gone, a refund can be recorded as failed only if Stripe reported it as failed", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id }] = await purchases();
+        const { refundPurchasedHours } = await import("../corrections");
+        await refundPurchasedHours(orgId, id, { refundMinutes: 1200, refundAmountCents: 25_000, refundedSoFarCents: 0, reason: "moved away" }, actor);
+        const refund = stripe.refunds.at(-1)!;
+        stripe.fail.accountLost = true;
+        const { settleRefund } = await recovery();
+        const failed = { purchaseId: id, outcome: "FAILED" as const, evidence, stripeRefundId: refund.id };
+        await expect(settleRefund(orgId, failed, actor)).rejects.toThrow(/never reported it as failed/);
+        expect(await minutes()).toBe(0);
+        const { flagRefundFailed } = await import("../payment-review");
+        await flagRefundFailed({ organizationId: orgId, refundId: refund.id, cents: 25_000 });
+        expect(await settleRefund(orgId, failed, actor)).toMatchObject({ settledBy: "officer", outcome: "FAILED" });
+        expect(await minutes()).toBe(1200);
+      });
+
       it("a halfway refund settled with two different refund IDs at once is taken back once", async () => {
         await recordPurchase(stripe.pay((await start()).url));
         const [{ id, providerPaymentIntentId: pi }] = await purchases();
