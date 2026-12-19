@@ -9,9 +9,11 @@ const guard = vi.fn();
 vi.mock("@/lib/labs/pta/volunteer-hours/guard", () => ({ requireVolunteerHoursAuditAccess: (...a: unknown[]) => guard(...a) }));
 const settlePayment = vi.fn();
 const settleRefund = vi.fn();
+const decidePaymentResolution = vi.fn();
 vi.mock("@/lib/labs/pta/volunteer-hours/payment-recovery", () => ({
   settlePayment: (...a: unknown[]) => settlePayment(...a),
   settleRefund: (...a: unknown[]) => settleRefund(...a),
+  decidePaymentResolution: (...a: unknown[]) => decidePaymentResolution(...a),
 }));
 const refundPurchasedHours = vi.fn();
 vi.mock("@/lib/labs/pta/volunteer-hours/corrections", () => ({ refundPurchasedHours: (...a: unknown[]) => refundPurchasedHours(...a) }));
@@ -21,15 +23,17 @@ vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: (...a: unknown[]) => rate
 const session = { userId: "officer-1", userEmail: "officer@example.test" };
 const post = (body: unknown) =>
   new Request("https://x.test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-const params = { params: Promise.resolve({ periodId: "period-1", purchaseId: "purchase-1" }) };
+const params = { params: Promise.resolve({ periodId: "period-1", purchaseId: "purchase-1", resolutionId: "resolution-1" }) };
 const settleBody = { kind: "purchase", id: "purchase-1", outcome: "NOT_PAID", evidence: "Checked the Stripe dashboard" };
 const settleRefundBody = { purchaseId: "purchase-1", outcome: "SENT", evidence: "Checked the Stripe dashboard", stripeRefundId: "re_12345678" };
 const refundBody = { refundMinutes: 60, refundAmountCents: 1500, refundedSoFarCents: 0, reason: "Family moved away" };
+const decideBody = { decision: "APPROVE" };
 
 const routes = [
   { name: "payments/settle", load: () => import("../settle/route"), body: settleBody, work: settlePayment },
   { name: "payments/settle-refund", load: () => import("../settle-refund/route"), body: settleRefundBody, work: settleRefund },
   { name: "purchases/[purchaseId]/refund", load: () => import("../../purchases/[purchaseId]/refund/route"), body: refundBody, work: refundPurchasedHours },
+  { name: "payments/resolutions/[resolutionId]", load: () => import("../resolutions/[resolutionId]/route"), body: decideBody, work: decidePaymentResolution },
 ];
 
 beforeEach(() => {
@@ -39,6 +43,7 @@ beforeEach(() => {
   settlePayment.mockResolvedValue({ settledBy: "stripe", result: "PAID" });
   settleRefund.mockResolvedValue({ settledBy: "stripe", outcome: "SENT", minutes: 60, cents: 1500 });
   refundPurchasedHours.mockResolvedValue({ refundedMinutes: 60, refundedAmountCents: 1500, deficitWarning: false });
+  decidePaymentResolution.mockResolvedValue({ status: "REJECTED" });
 });
 
 describe.each(routes)("POST $name", ({ load, body, work }) => {
@@ -111,6 +116,30 @@ describe("what the routes accept", () => {
   it("settle: never passes an amount from the request", async () => {
     await (await routes[0].load()).POST(post({ ...settleBody, outcome: "PAID", stripePaymentId: "pi_12345678", totalCents: 1 }), params);
     expect(Object.keys(settlePayment.mock.calls[0][1]).sort()).toEqual(["evidence", "id", "kind", "outcome", "stripePaymentId"]);
+  });
+
+  it("decide: only the three decisions, on the answer in the address, as the signed-in officer", async () => {
+    const load = routes[3].load;
+    for (const bad of [{ decision: "FORCE" }, { decision: "approve" }, {}, { decision: "APPROVE", notes: "x".repeat(2001) }]) {
+      expect(await status(load, bad), JSON.stringify(bad)).toBe(400);
+    }
+    expect(decidePaymentResolution).not.toHaveBeenCalled();
+    await (await load()).POST(post({ decision: "REJECT", notes: "Wrong amount", approvedBy: "someone-else" }), params);
+    expect(decidePaymentResolution).toHaveBeenCalledWith("org-1", "resolution-1", "REJECT", "Wrong amount", session);
+  });
+
+  it("a settle refused while a bank payment is processing is a 409, not a success", async () => {
+    const { PtaError } = await import("@/lib/labs/pta/errors");
+    settlePayment.mockRejectedValue(new PtaError("PTA_VOLUNTEER_CHECKOUT_IN_PROGRESS", "A bank payment for this is still processing."));
+    const res = await (await routes[0].load()).POST(post({ ...settleBody, outcome: "PAID", stripePaymentId: "pi_12345678" }), params);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ ok: false, error: expect.stringMatching(/still processing/) });
+  });
+
+  it("a self-approval refused by the settling code is a 403", async () => {
+    const { PtaError } = await import("@/lib/labs/pta/errors");
+    decidePaymentResolution.mockRejectedValue(new PtaError("PTA_SELF_APPROVAL_FORBIDDEN", "You gave this answer"));
+    expect((await (await routes[3].load()).POST(post(decideBody), params)).status).toBe(403);
   });
 
   it("settle-refund: whole, positive amounts only", async () => {

@@ -826,6 +826,7 @@ model Organization {
   ptaVolunteerAssessmentLines        PtaVolunteerAssessmentLine[]
   ptaVolunteerAssessmentCharges      PtaVolunteerAssessmentCharge[]
   ptaVolunteerReviewFlags            PtaVolunteerReviewFlag[]
+  ptaVolunteerPaymentResolutions     PtaVolunteerPaymentResolution[]
   ptaVolunteerNotificationLogs       PtaVolunteerNotificationLog[]
   ptaVolunteerAgreementVersions      PtaVolunteerAgreementVersion[]
   ptaVolunteerAgreementAcceptances   PtaVolunteerAgreementAcceptance[]
@@ -4961,6 +4962,7 @@ model PtaHousehold {
   volunteerAssessmentLines        PtaVolunteerAssessmentLine[]
   volunteerAssessmentCharges      PtaVolunteerAssessmentCharge[]
   volunteerReviewFlags            PtaVolunteerReviewFlag[]
+  volunteerPaymentResolutions     PtaVolunteerPaymentResolution[]
   volunteerNotificationLogs       PtaVolunteerNotificationLog[]
   volunteerAgreementAcceptances   PtaVolunteerAgreementAcceptance[]
   familyChangeRequests            PtaFamilyChangeRequest[]
@@ -5848,6 +5850,7 @@ model PtaVolunteerRequirementPeriod {
   assessmentLines          PtaVolunteerAssessmentLine[]
   assessmentCharges        PtaVolunteerAssessmentCharge[]
   reviewFlags              PtaVolunteerReviewFlag[]
+  paymentResolutions       PtaVolunteerPaymentResolution[]
   notificationLogs         PtaVolunteerNotificationLog[]
   assignedAgreementVersion PtaVolunteerAgreementVersion?       @relation("PtaVolunteerPeriodAssignedAgreement", fields: [agreementVersionId], references: [id], onDelete: SetNull)
   agreementVersions        PtaVolunteerAgreementVersion[]      @relation("PtaVolunteerAgreementVersionPeriod")
@@ -6731,6 +6734,51 @@ model PtaVolunteerReviewFlag {
 
   @@index([organizationId, requirementPeriodId, status])
   @@index([organizationId, householdId])
+}
+
+enum PtaVolunteerPaymentResolutionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  /// Stripe answered, or the payment was settled another way, before a decision.
+  SUPERSEDED
+}
+
+/// An officer's answer about a volunteer payment or refund that Stripe can't
+/// confirm (its account is no longer connected). Nothing is changed until a
+/// second authorized officer approves it. At most one PENDING per target and
+/// action (a partial unique index in the migration).
+model PtaVolunteerPaymentResolution {
+  id                  String                              @id @default(cuid())
+  organizationId      String
+  requirementPeriodId String
+  householdId         String
+  /// PAYMENT (settle a payment) or REFUND (settle a refund).
+  action              String
+  /// purchase or charge.
+  targetKind          String
+  targetId            String
+  /// PAID / NOT_PAID for payments; SENT / NOT_SENT / FAILED for refunds.
+  outcome             String
+  /// The rest of the officer's answer: payment or refund ID, amounts.
+  details             Json
+  evidence            String
+  explanation         String
+  status              PtaVolunteerPaymentResolutionStatus @default(PENDING)
+  initiatedByUserId   String
+  decidedByUserId     String?
+  decidedAt           DateTime?
+  decisionNotes       String?
+  createdAt           DateTime                            @default(now())
+  updatedAt           DateTime                            @updatedAt
+
+  organization Organization                  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  period       PtaVolunteerRequirementPeriod @relation(fields: [requirementPeriodId], references: [id], onDelete: Cascade)
+  household    PtaHousehold                  @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, requirementPeriodId, status])
+  @@index([organizationId, targetId])
 }
 
 /// Volunteer Hour Requirements & Buyout program, VH-L (docs/pta-volunteer-hours.md).

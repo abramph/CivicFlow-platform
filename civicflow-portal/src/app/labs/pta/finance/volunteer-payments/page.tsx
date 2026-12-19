@@ -11,7 +11,7 @@ import { listVolunteerRequirementPeriods } from "@/lib/labs/pta/volunteer-hours/
 /** Volunteer-hour payments for the people who handle the money. Stays open
  * when buyouts are switched off: payments already taken still need settling. */
 export default async function PtaVolunteerPaymentsPage({ searchParams }: { searchParams: Promise<{ period?: string }> }) {
-  const { organizationId, can } = await getPtaPageGate("pta:volunteer-payments:record-offline");
+  const { organizationId, session, can } = await getPtaPageGate("pta:volunteer-payments:record-offline");
   if (!(await checkVolunteerPaymentsVisible(organizationId))) return <p className="text-sm text-slate-700">Not available for this organization.</p>;
 
   const periods = await listVolunteerRequirementPeriods(organizationId);
@@ -21,7 +21,7 @@ export default async function PtaVolunteerPaymentsPage({ searchParams }: { searc
   if (!period) notFound();
 
   const [payments, buyoutAvailable] = await Promise.all([
-    listVolunteerPayments(organizationId, period.id),
+    listVolunteerPayments(organizationId, period.id, undefined, session.userId),
     checkVolunteerHoursAvailable(organizationId, "buyout"),
   ]);
 

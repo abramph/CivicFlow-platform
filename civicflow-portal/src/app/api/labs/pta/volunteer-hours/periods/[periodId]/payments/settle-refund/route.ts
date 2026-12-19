@@ -11,6 +11,8 @@ const bodySchema = z.object({
   stripeRefundId: z.string().max(100).nullable().optional(),
   refundMinutes: z.number().int().min(1).max(100_000).optional(),
   refundAmountCents: z.number().int().min(1).max(10_000_000).optional(),
+  /** Why the answer is right, for the second officer. Needed when Stripe can't be asked. */
+  explanation: z.string().max(2000).nullable().optional(),
 });
 
 /** An officer finishes or cancels a refund that stopped halfway, or records

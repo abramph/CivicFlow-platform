@@ -10,6 +10,8 @@ const bodySchema = z.object({
   outcome: z.enum(["PAID", "NOT_PAID"]),
   evidence: z.string().min(10).max(2000),
   stripePaymentId: z.string().max(100).nullable().optional(),
+  /** Why the answer is right, for the second officer. Needed when Stripe can't be asked. */
+  explanation: z.string().max(2000).nullable().optional(),
 });
 
 /** An officer settles an online payment that can't be confirmed. Works even

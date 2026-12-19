@@ -3,10 +3,36 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-type Confirmation = "STRIPE" | "OFFLINE" | "OFFICER_UNVERIFIED";
+type Confirmation = "STRIPE" | "OFFLINE" | "MANUALLY_VERIFIED";
+type Display = "CONFIRMED_BY_STRIPE" | "RECORDED_OFFLINE" | "MANUALLY_VERIFIED" | "AWAITING_APPROVAL" | "UNRESOLVED" | "REFUNDED" | "FAILED";
 
 export interface VolunteerPayments {
-  toSettle: { kind: "purchase" | "charge"; id: string; family: string; cents: number; since: string; state: "ACCOUNT_LOST" | "BANK_PROCESSING" | "UNCONFIRMED" }[];
+  toSettle: {
+    kind: "purchase" | "charge";
+    id: string;
+    family: string;
+    cents: number;
+    since: string;
+    state: "ACCOUNT_LOST" | "BANK_PROCESSING" | "UNCONFIRMED";
+    bankProcessingUntil: string | null;
+    awaitingApproval: boolean;
+  }[];
+  awaitingApproval: {
+    id: string;
+    action: "PAYMENT" | "REFUND";
+    targetKind: "purchase" | "charge";
+    targetId: string;
+    family: string;
+    outcome: string;
+    stripeId: string | null;
+    cents: number | null;
+    evidence: string;
+    explanation: string;
+    since: string;
+    byViewer: boolean;
+    viewerMayDecide: boolean;
+    escalation: string | null;
+  }[];
   unfinishedRefunds: { purchaseId: string; family: string; cents: number; minutes: number }[];
   failedRefunds: { purchaseId: string; refundId: string; family: string; cents: number }[];
   history: {
@@ -23,6 +49,7 @@ export interface VolunteerPayments {
     failedRefundCents: number;
     refundDoneCents: number;
     confirmation: Confirmation;
+    display: Display;
     needsReview: boolean;
     bankProcessing: boolean;
     date: string;
@@ -37,6 +64,7 @@ export interface VolunteerPayments {
     paidCents: number;
     refundedCents: number;
     confirmation: Confirmation | null;
+    display: Display;
     needsReview: boolean;
     date: string;
   }[];
@@ -53,10 +81,20 @@ const STATE = {
   BANK_PROCESSING: "The bank is still processing this payment. It usually settles by itself.",
   UNCONFIRMED: "Not confirmed yet. Choose either answer to check with Stripe; Stripe's answer is the one that counts.",
 };
-const STATUS = { PENDING: "Not finished, not confirmed", COMPLETED: "Paid", FAILED: "Not paid (page closed or replaced)", REFUNDED: "Refunded" };
 const CHARGE_STATUS = { PENDING: "Outstanding", PARTIAL: "Partly paid, rest outstanding", PAID: "Paid", VOID: "Cancelled" };
-/** How a paid payment is known to be paid. */
-const CONFIRMED = { STRIPE: "confirmed by Stripe", OFFLINE: "recorded by an officer", OFFICER_UNVERIFIED: "entered by an officer, NOT confirmed by Stripe" };
+/** Each payment's state. Stripe's confirmation, an offline record and two officers' word are never shown alike. */
+export const DISPLAY: Record<Display, string> = {
+  CONFIRMED_BY_STRIPE: "Confirmed by Stripe",
+  RECORDED_OFFLINE: "Recorded offline",
+  MANUALLY_VERIFIED: "Manually verified by two officers, NOT confirmed by Stripe",
+  AWAITING_APPROVAL: "Awaiting second approval",
+  UNRESOLVED: "Unresolved",
+  REFUNDED: "Refunded",
+  FAILED: "Failed",
+};
+const OUTCOME: Record<string, string> = { PAID: "paid", NOT_PAID: "not paid", SENT: "refund sent", NOT_SENT: "refund not sent", FAILED: "refund failed" };
+const awaitingText = (d: Record<string, unknown>) =>
+  `Saved. A second authorized officer has to approve this before anything changes.${typeof d.escalation === "string" ? ` ${d.escalation}` : ""}`;
 const method = (m: string | null) => (m ?? "").replace("_", " ").toLowerCase();
 
 const field = "w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm";
@@ -75,6 +113,9 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
       <input value={value(key)} placeholder={placeholder} onChange={(e) => setForm({ ...form, [key]: e.target.value })} className={field} />
     </label>
   );
+  /** For an answer Stripe can't confirm: the second officer reads it. */
+  const explain = (key: string) => input(`${key}:explain`, "Why this is right (for the second officer, if Stripe can't be asked)");
+  const explanation = (key: string) => value(`${key}:explain`).trim() || null;
 
   async function send(path: string, body: object, done: (data: Record<string, unknown>) => string) {
     setPending(true);
@@ -100,7 +141,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
     }
   }
 
-  const { toSettle, unfinishedRefunds, failedRefunds, history, charges, truncated, dailyCheck } = payments;
+  const { toSettle, awaitingApproval, unfinishedRefunds, failedRefunds, history, charges, truncated, dailyCheck } = payments;
   return (
     <div className="space-y-5">
       {message ? (
@@ -121,13 +162,18 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
             {p.state === "ACCOUNT_LOST" ? (
               <p>
                 Sign in to the organization&apos;s own Stripe dashboard and look for this amount and date. If you can&apos;t find a clear answer, leave it and ask
-                Stripe support.
+                Stripe support. Your answer then waits for a second authorized officer&apos;s approval.
               </p>
             ) : null}
-            {canRefund ? (
+            {p.bankProcessingUntil ? (
+              <p className="font-medium">A bank payment is still processing. Nobody can settle it by hand before {day(p.bankProcessingUntil)}.</p>
+            ) : null}
+            {p.awaitingApproval ? <p className="font-medium">An answer is waiting for a second officer&apos;s approval, below.</p> : null}
+            {canRefund && !p.bankProcessingUntil && !p.awaitingApproval ? (
               <div className="flex flex-wrap items-end gap-2">
                 {input(`${p.id}:evidence`, "What you checked, and what it showed")}
                 {input(`${p.id}:payment`, "Stripe payment ID (if paid)", "pi_…")}
+                {p.state === "ACCOUNT_LOST" ? explain(p.id) : null}
                 {(["PAID", "NOT_PAID"] as const).map((outcome) => (
                   <button
                     key={outcome}
@@ -137,9 +183,11 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
                     onClick={() =>
                       send(
                         "payments/settle",
-                        { kind: p.kind, id: p.id, outcome, evidence: value(`${p.id}:evidence`), stripePaymentId: value(`${p.id}:payment`) || null },
+                        { kind: p.kind, id: p.id, outcome, evidence: value(`${p.id}:evidence`), stripePaymentId: value(`${p.id}:payment`) || null, explanation: explanation(p.id) },
                         (d) =>
-                          d.result === "NEEDS_REVIEW"
+                          d.result === "AWAITING_APPROVAL"
+                            ? awaitingText(d)
+                            : d.result === "NEEDS_REVIEW"
                             ? "Stripe received this payment, but it couldn't be credited. It is on the review list; nothing was changed."
                             : `${d.settledBy === "stripe" ? "Stripe confirmed" : "Recorded"}: ${d.result === "PAID" ? (d.alreadyRecorded ? "paid. It was already credited" : "paid, and credited to the family") : "not paid. The family can pay again"}.`
                       )
@@ -162,6 +210,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
               <div className="flex flex-wrap items-end gap-2">
                 {input(`${r.purchaseId}:evidence`, "What you checked, and what it showed")}
                 {input(`${r.purchaseId}:refund`, "Stripe refund ID (if sent)", "re_…")}
+                {explain(r.purchaseId)}
                 {(["SENT", "NOT_SENT"] as const).map((outcome) => (
                   <button
                     key={outcome}
@@ -171,8 +220,13 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
                     onClick={() =>
                       send(
                         "payments/settle-refund",
-                        { purchaseId: r.purchaseId, outcome, evidence: value(`${r.purchaseId}:evidence`), stripeRefundId: value(`${r.purchaseId}:refund`) || null },
-                        () => (outcome === "SENT" ? "Refund recorded, and the hours were taken back." : "Refund cancelled here. You can start it again below.")
+                        { purchaseId: r.purchaseId, outcome, evidence: value(`${r.purchaseId}:evidence`), stripeRefundId: value(`${r.purchaseId}:refund`) || null, explanation: explanation(r.purchaseId) },
+                        (d) =>
+                          d.result === "AWAITING_APPROVAL"
+                            ? awaitingText(d)
+                            : outcome === "SENT"
+                              ? "Refund recorded, and the hours were taken back."
+                              : "Refund cancelled here. You can start it again below."
                       )
                     }
                   >
@@ -192,6 +246,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
             {canRefund ? (
               <div className="flex flex-wrap items-end gap-2">
                 {input(`${r.refundId}:evidence`, "What you checked, and what it showed")}
+                {explain(r.refundId)}
                 <button
                   type="button"
                   className={button}
@@ -199,13 +254,58 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
                   onClick={() =>
                     send(
                       "payments/settle-refund",
-                      { purchaseId: r.purchaseId, outcome: "FAILED", evidence: value(`${r.refundId}:evidence`), stripeRefundId: r.refundId },
-                      () => "Failed refund recorded. The hours and the amount are back on the purchase."
+                      { purchaseId: r.purchaseId, outcome: "FAILED", evidence: value(`${r.refundId}:evidence`), stripeRefundId: r.refundId, explanation: explanation(r.refundId) },
+                      (d) => (d.result === "AWAITING_APPROVAL" ? awaitingText(d) : "Failed refund recorded. The hours and the amount are back on the purchase.")
                     )
                   }
                 >
                   Record that this refund failed
                 </button>
+              </div>
+            ) : null}
+          </div>
+        ))}
+      </section>
+
+      <section className="space-y-2">
+        <h3 className="text-sm font-semibold text-slate-900">Waiting for a second officer</h3>
+        {awaitingApproval.length === 0 ? <p className="text-sm text-slate-600">Nothing is waiting.</p> : null}
+        {awaitingApproval.map((r) => (
+          <div key={r.id} className="space-y-2 rounded-lg border border-sky-300 bg-sky-50 p-3 text-sm text-slate-900">
+            <p className="font-semibold">
+              {r.family}: {r.action === "PAYMENT" ? `${r.targetKind === "charge" ? "leftover-hour charge" : "buyout"} ${OUTCOME[r.outcome] ?? r.outcome}` : OUTCOME[r.outcome] ?? r.outcome}
+              {r.stripeId ? ` (${r.stripeId})` : ""}
+              {r.cents ? `, ${money(r.cents)}` : ""} · answered {day(r.since)}
+              {r.byViewer ? " by you" : ""}
+            </p>
+            <p>Checked: {r.evidence}</p>
+            <p>Why: {r.explanation}</p>
+            <p className="text-xs text-slate-600">Stripe can&apos;t confirm this. Nothing changes until a different authorized officer approves it.</p>
+            {r.escalation ? <p className="font-medium text-amber-800">{r.escalation}</p> : null}
+            {canRefund && (r.viewerMayDecide || r.byViewer) ? (
+              <div className="flex flex-wrap items-end gap-2">
+                {r.viewerMayDecide ? input(`${r.id}:notes`, "Notes (optional)") : null}
+                {(r.viewerMayDecide ? (["APPROVE", "REJECT"] as const) : (["CANCEL"] as const)).map((decision) => (
+                  <button
+                    key={decision}
+                    type="button"
+                    className={button}
+                    disabled={pending}
+                    onClick={() =>
+                      send(`payments/resolutions/${r.id}`, { decision, notes: value(`${r.id}:notes`) || null }, (d) =>
+                        decision === "APPROVE"
+                          ? d.settledBy === "stripe"
+                            ? "Stripe could be asked again, and its answer was used instead."
+                            : "Approved, and recorded."
+                          : decision === "REJECT"
+                            ? "Rejected. Nothing was changed."
+                            : "Cancelled. Nothing was changed."
+                      )
+                    }
+                  >
+                    {decision === "APPROVE" ? "Approve" : decision === "REJECT" ? "Reject" : "Cancel my answer"}
+                  </button>
+                ))}
               </div>
             ) : null}
           </div>
@@ -226,8 +326,8 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
             <details key={p.id} className="rounded-lg border border-slate-200 p-3 text-sm text-slate-900">
               <summary className="cursor-pointer">
                 {day(p.date)} · {p.family} · {hours(p.minutes)} · {money(p.cents)} · {method(p.method)}
-                {p.reference ? ` #${p.reference}` : ""} · {p.bankProcessing ? "Bank still processing" : STATUS[p.status]}
-                {p.status === "COMPLETED" || p.status === "REFUNDED" ? ` (${CONFIRMED[p.confirmation]})` : ""}
+                {p.reference ? ` #${p.reference}` : ""} · {p.bankProcessing ? "Bank still processing" : DISPLAY[p.display]}
+                {p.status === "REFUNDED" ? ` (paid: ${DISPLAY[({ STRIPE: "CONFIRMED_BY_STRIPE", OFFLINE: "RECORDED_OFFLINE", MANUALLY_VERIFIED: "MANUALLY_VERIFIED" } as const)[p.confirmation]].toLowerCase()})` : ""}
                 {p.refundDoneCents > 0 ? ` · ${money(p.refundDoneCents)} refunded` : ""}
                 {p.unconfirmedRefundCents > 0 ? ` · refund of ${money(p.unconfirmedRefundCents)} not finished` : ""}
                 {p.failedRefundCents > 0 ? ` · refund of ${money(p.failedRefundCents)} failed, needs action` : ""}
@@ -274,8 +374,9 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
         {charges.map((c) => (
           <p key={c.id} className="rounded-lg border border-slate-200 p-3 text-sm text-slate-900">
             {day(c.date)} · {c.family} · {money(c.cents)} · {CHARGE_STATUS[c.status]}
+            {c.display === "UNRESOLVED" ? "" : ` · ${DISPLAY[c.display]}`}
             {c.status === "PARTIAL" ? ` (${money(c.paidCents)} paid)` : ""}
-            {c.status === "PAID" ? ` · ${method(c.method)}${c.reference ? ` #${c.reference}` : ""}${c.confirmation ? ` (${CONFIRMED[c.confirmation]})` : ""}` : ""}
+            {c.status === "PAID" ? ` · ${method(c.method)}${c.reference ? ` #${c.reference}` : ""}` : ""}
             {c.refundedCents > 0 ? ` · ${money(c.refundedCents)} refunded` : ""}
             {c.needsReview ? " · needs review" : ""}
           </p>
