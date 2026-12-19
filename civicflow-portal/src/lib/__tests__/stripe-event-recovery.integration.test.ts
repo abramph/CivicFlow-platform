@@ -21,7 +21,7 @@ const SECRET = "whsec_recovery_fixture";
 
 const fake = vi.hoisted(() => ({
   events: [] as Array<Record<string, unknown> & { forAccount?: string | null }>,
-  requests: [] as Array<{ call: string; account: string | null }>,
+  requests: [] as Array<{ call: string; account: string | null; id?: string }>,
   session: null as null | Record<string, unknown>,
   subscriptions: new Map<string, Record<string, unknown>>(),
 }));
@@ -34,7 +34,7 @@ vi.mock("stripe", async () => {
     webhooks = actual.default.webhooks;
     events = {
       retrieve: async (id: string, _params?: unknown, options?: { stripeAccount?: string }) => {
-        fake.requests.push({ call: "events.retrieve", account: options?.stripeAccount ?? null });
+        fake.requests.push({ call: "events.retrieve", account: options?.stripeAccount ?? null, id });
         const found = fake.events.find((e) => e.id === id && (e.forAccount ?? null) === (options?.stripeAccount ?? null));
         if (!found) throw Object.assign(new Error("No such event"), { statusCode: 404 });
         const { forAccount: _f, ...event } = structuredClone(found);
@@ -231,7 +231,13 @@ describe.skipIf(!RUN)("Stripe event recovery and review (faults 1 and 3)", () =>
       await prisma.paymentLink.update({ where: { id: linkId }, data: { useCount: 0 } });
       expect((await deliver(payload, "stripe-connect")).status).toBe(200);
       await prisma.$executeRaw`UPDATE "StripeWebhookEvent" SET "updatedAt" = now() - interval '1 day' WHERE "stripeEventId" = ${payload.id}`;
-      expect((await retryFailedStripeEvents()).found).toBe(0);
+      // The job looks at every organization's failed events, so judge it by this
+      // event alone: it must not even be read back from Stripe, let alone changed.
+      const before = await row(payload.id);
+      fake.requests = [];
+      await retryFailedStripeEvents();
+      expect(fake.requests.filter((r) => r.call === "events.retrieve" && r.id === payload.id)).toEqual([]);
+      expect(await row(payload.id)).toMatchObject({ status: "FAILED", attempts: before.attempts, updatedAt: before.updatedAt, resolvedByUserId: admin.id });
       await expect(retryStripeEventNow(id, { userId: admin.id })).rejects.toThrow(/marked resolved/);
       expect(await gifts(org.id)).toBe(0);
       expect(await row(payload.id)).toMatchObject({ status: "FAILED", resolvedByUserId: admin.id });
