@@ -239,6 +239,16 @@ export async function recordVolunteerAssessmentPayment(input: {
         : input.amountTotalCents;
 
   if (charge.status === "PAID") {
+    // The same checkout page, with an officer-entered payment ID that Stripe doesn't confirm.
+    if (input.fromStripe && charge.paymentMethod === "STRIPE" && charge.providerSessionId === input.providerSessionId && !isThisPayment(charge)) {
+      const entered = await noteStripeConfirmation({
+        ...charge,
+        entityType: "pta_volunteer_assessment_charge",
+        enteredPaymentId: charge.providerPaymentIntentId,
+        stripePaymentId: input.providerPaymentIntentId,
+      });
+      if (entered) return { outcome: "ALREADY_RECORDED" };
+    }
     if (!isThisPayment(charge)) return paidAnotherWay();
     // An earlier attempt may have stopped between marking the charge paid and
     // posting it (before both were saved together). Posting again is harmless:

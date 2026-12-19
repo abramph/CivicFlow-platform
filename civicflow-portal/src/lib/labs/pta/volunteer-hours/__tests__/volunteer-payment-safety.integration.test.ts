@@ -1450,6 +1450,20 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         }
       });
 
+      it("a charge whose officer-entered payment ID differs from Stripe's goes on the review list as such", async () => {
+        const { id } = await newCharge();
+        const page = stripe.pay((await startCharge(id)).url);
+        page.payment_intent = `pi_real${householdId}`;
+        await prisma.pendingPayment.updateMany({ where: { stripeSessionId: page.id }, data: { createdAt: new Date(Date.now() - 3 * 60 * 60_000) } });
+        stripe.fail.accountLost = true;
+        const { settlePayment } = await recovery();
+        await settlePayment(orgId, { kind: "charge", id, outcome: "PAID", evidence, stripePaymentId: `pi_typo${householdId}` }, actor);
+        stripe.fail.accountLost = false;
+        await deliver(page);
+        expect((await flags()).map((f: { sourceType: string }) => f.sourceType)).toEqual(["paymentIdMismatch"]);
+        expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(1);
+      });
+
       it("marks a charge whose payment needs checking", async () => {
         const { id } = await newCharge();
         const page = stripe.pay((await startCharge(id)).url);

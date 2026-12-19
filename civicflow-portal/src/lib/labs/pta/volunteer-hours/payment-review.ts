@@ -211,7 +211,7 @@ export const STRIPE_CONFIRMED = "pta.volunteer_hours.payment_confirmed_by_stripe
 /**
  * Stripe has now told us about a payment that an officer entered while Stripe
  * couldn't be asked. Kept as an audit row when it is the same payment; put on
- * the review list when Stripe names a different one.
+ * the review list when Stripe names a different one. Says whether it was such a payment.
  */
 export async function noteStripeConfirmation(input: Household & {
   entityType: "pta_volunteer_buyout_purchase" | "pta_volunteer_assessment_charge";
@@ -220,16 +220,16 @@ export async function noteStripeConfirmation(input: Household & {
   stripePaymentId: string | null;
 }) {
   const { organizationId, requirementPeriodId, householdId, entityType, id, enteredPaymentId, stripePaymentId } = input;
-  if (!stripePaymentId) return;
+  if (!stripePaymentId) return false;
   // Stripe's message and the daily check can arrive together.
-  await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`volunteer-confirm:${organizationId}:${id}`}, 0))`;
     const settled = await tx.auditEvent.findMany({ where: { organizationId, action: "pta.volunteer_hours.payment_settled", resourceId: id }, select: { after: true } });
     const byOfficer = settled.some((e) => {
       const after = e.after as { settledBy?: string; result?: string } | null;
       return after?.settledBy === "officer" && after.result === "PAID";
     });
-    if (!byOfficer) return;
+    if (!byOfficer) return false;
     if (stripePaymentId !== enteredPaymentId) {
       await flagPayment(
         {
@@ -242,9 +242,10 @@ export async function noteStripeConfirmation(input: Household & {
         },
         tx
       );
-      return;
+      return true;
     }
     const done = await tx.auditEvent.findFirst({ where: { organizationId, action: STRIPE_CONFIRMED, resourceId: id }, select: { id: true } });
     if (!done) await createAuditEvent({ organizationId, action: STRIPE_CONFIRMED, entityType, entityId: id, metadata: { stripePaymentId }, tx });
+    return true;
   });
 }
