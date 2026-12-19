@@ -18,7 +18,7 @@ const stripeRef: { current: ReturnType<typeof fakeStripe> | null } = { current: 
 const webhookEvent: { current: unknown } = { current: null };
 vi.mock("@/lib/payments/stripe-connect", async (original) => ({
   ...(await original<object>()),
-  resolveConnectedAccountForCharges: async () => ({ stripeConnectedAccountId: ACCOUNT, accountMode: "test" }),
+  resolveConnectedAccountForCharges: async (organizationId: string) => ({ stripeConnectedAccountId: accountOf.get(organizationId) ?? ACCOUNT, accountMode: "test" }),
   getStripeForMode: async () => stripeRef.current!.api,
 }));
 vi.mock("@/lib/stripe", async (original) => ({
@@ -34,6 +34,8 @@ vi.mock("@/lib/env", async (original) => {
 });
 
 const ACCOUNT = `acct_safety_${Date.now()}`;
+/** Other organizations' own Stripe accounts. */
+const accountOf = new Map<string, string>();
 const FULL = { electionType: "FULL_BUYOUT" as const };
 const BUSY = { code: "PTA_VOLUNTEER_CHECKOUT_IN_PROGRESS" };
 
@@ -54,10 +56,10 @@ function fakeStripe() {
   const byKey = new Map<string, Page>();
   const refunds: { id: string; payment_intent: string; amount: number; metadata: Record<string, string>; status: string }[] = [];
   const disputes: { id: string; payment_intent: string; amount: number }[] = [];
-  const fail = { retrieve: false, create: false, refundAnswer: false, refundList: false, refundRefused: false, accountLost: false };
+  const fail = { retrieve: false, create: false, refundAnswer: false, refundList: false, refundRefused: false, accountLost: false, lostAccounts: new Set<string>() };
   const run = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const lost = () => {
-    if (fail.accountLost) throw Object.assign(new Error("account no longer connected"), { type: "StripePermissionError", code: "account_invalid", statusCode: 403 });
+  const lost = (options?: { stripeAccount?: string }) => {
+    if (fail.accountLost || (options?.stripeAccount && fail.lostAccounts.has(options.stripeAccount))) throw Object.assign(new Error("account no longer connected"), { type: "StripePermissionError", code: "account_invalid", statusCode: 403 });
   };
   const sessions = {
     create: vi.fn(async (params: { line_items: { price_data: { unit_amount: number } }[]; metadata: Record<string, string> }, options: { idempotencyKey?: string }) => {
@@ -80,8 +82,8 @@ function fakeStripe() {
       if (options.idempotencyKey) byKey.set(options.idempotencyKey, page);
       return page;
     }),
-    retrieve: vi.fn(async (id: string) => {
-      lost();
+    retrieve: vi.fn(async (id: string, _params?: object, options?: { stripeAccount?: string }) => {
+      lost(options);
       if (fail.retrieve) throw new Error("connection lost");
       const page = pages.get(id);
       if (!page) throw Object.assign(new Error("No such checkout.session"), { code: "resource_missing" });
@@ -98,8 +100,8 @@ function fakeStripe() {
     checkout: { sessions },
     disputes: { list: vi.fn(async ({ payment_intent }: { payment_intent: string }) => ({ data: disputes.filter((d) => d.payment_intent === payment_intent) })) },
     refunds: {
-      list: vi.fn(async ({ payment_intent }: { payment_intent: string }) => {
-        lost();
+      list: vi.fn(async ({ payment_intent }: { payment_intent: string }, options?: { stripeAccount?: string }) => {
+        lost(options);
         if (fail.refundList && refunds.length) throw new Error("connection lost");
         return { data: refunds.filter((r) => r.payment_intent === payment_intent) };
       }),
@@ -776,6 +778,299 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
     const { checkVolunteerPayments } = await import("../payment-check");
     await checkVolunteerPayments(Date.now() + 2 * 60 * 60_000);
     expect((await purchases()).find((p: { id: string }) => p.id === page.metadata.buyoutPurchaseId).status).toBe("COMPLETED");
+  });
+
+  describe("acceptance: settling, the daily check and the officer list", () => {
+    const recovery = () => import("../payment-recovery");
+    const daily = async (hoursLater = 3) => (await import("../payment-check")).checkVolunteerPayments(Date.now() + hoursLater * 60 * 60_000);
+    const evidence = "Looked in the school's own Stripe dashboard";
+    const pageOf = (url: string) => [...stripe.pages.values()].find((p) => p.url === url)!;
+    const stale = async (hours = 3) => {
+      const { url } = await start();
+      const [{ id }] = await purchases();
+      const createdAt = new Date(Date.now() - hours * 60 * 60_000);
+      await prisma.ptaVolunteerBuyoutPurchase.updateMany({ where: { id }, data: { createdAt } });
+      await prisma.pendingPayment.updateMany({ where: { organizationId: orgId, stripeSessionId: pageOf(url).id }, data: { createdAt } });
+      return { id: id as string, url, page: pageOf(url) };
+    };
+    const ledgerCount = async () => ({
+      purchase: (await ledger("PURCHASE")).length,
+      paid: (await ledger("PAYMENT_ELECTRONIC")).length,
+      refund: (await ledger("REFUND")).length,
+    });
+    const settledEvents = (id: string) => prisma.auditEvent.findMany({ where: { organizationId: orgId, action: "pta.volunteer_hours.payment_settled", resourceId: id } });
+
+    /** A second organization with its own Stripe account, period and family. */
+    const other = { orgId: "", periodId: "", householdId: "", account: "" };
+    beforeAll(async () => {
+      const org = await prisma.organization.create({ data: { slug: `pta-other-${Date.now()}`, name: "Other Test PTA", primaryVertical: "PTA" } });
+      other.orgId = org.id;
+      other.account = `acct_other_${Date.now()}`;
+      accountOf.set(org.id, other.account);
+      await prisma.organizationStripeAccount.create({ data: { organizationId: org.id, stripeAccountId: other.account, accountMode: "test" } });
+      const day = 24 * 60 * 60_000;
+      const period = await prisma.ptaVolunteerRequirementPeriod.create({
+        data: { organizationId: org.id, name: "Other period", periodType: "SCHOOL_YEAR", startsOn: new Date(Date.now() - 30 * day), endsOn: new Date(Date.now() + 30 * day), timezone: "America/New_York", requiredMinutesDefault: 1200, status: "ACTIVE" },
+      });
+      other.periodId = period.id;
+      await prisma.ptaVolunteerPricingWindow.create({
+        data: { organizationId: org.id, periodId: period.id, name: "FULL", startAt: new Date(Date.now() - 30 * day), endAt: new Date(Date.now() + 30 * day), timezone: "America/New_York", rateType: "FULL_BUYOUT", amountCents: 30_000, active: true },
+      });
+      const household = await prisma.ptaHousehold.create({ data: { organizationId: org.id, displayName: "Other family", status: "ACTIVE", schoolYear: "2026-2027" } });
+      other.householdId = household.id;
+    });
+    afterEach(async () => {
+      await prisma.ptaVolunteerBuyoutPurchase.deleteMany({ where: { organizationId: other.orgId } });
+      await prisma.pendingPayment.deleteMany({ where: { organizationId: other.orgId } });
+    });
+    const otherStale = async () => {
+      const { url } = await (await lib()).createVolunteerBuyoutCheckout(other.orgId, other.periodId, other.householdId, FULL, actor);
+      const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirstOrThrow({ where: { organizationId: other.orgId, status: "PENDING" } });
+      const createdAt = new Date(Date.now() - 3 * 60 * 60_000);
+      await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id: purchase.id }, data: { createdAt } });
+      await prisma.pendingPayment.updateMany({ where: { organizationId: other.orgId }, data: { createdAt } });
+      return { id: purchase.id as string, page: pageOf(url) };
+    };
+
+    describe("settlement endpoints", () => {
+      it("an officer can't turn an expired page into a paid one", async () => {
+        const { id, page } = await stale();
+        page.status = "expired";
+        const { settlePayment } = await recovery();
+        expect(await settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId: "pi_madeup12345" }, actor)).toEqual({ settledBy: "stripe", result: "NOT_PAID" });
+        expect((await purchases())[0].status).toBe("FAILED");
+        expect(await minutes()).toBe(0);
+      });
+
+      it("an officer can't turn a failed bank payment into a paid one", async () => {
+        const { id, page } = await stale();
+        Object.assign(page, { status: "complete", payment_status: "unpaid", payment_intent: { id: `pi_${page.id}`, status: "requires_payment_method" } });
+        const { settlePayment } = await recovery();
+        expect(await settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId: `pi_${page.id}` }, actor)).toMatchObject({ result: "NOT_PAID" });
+        expect(await minutes()).toBe(0);
+      });
+
+      it("an officer can't settle a bank payment that is still processing, either way", async () => {
+        const { id, page } = await stale();
+        Object.assign(page, { status: "complete", payment_status: "unpaid", payment_intent: { id: `pi_${page.id}`, status: "processing" } });
+        const { settlePayment } = await recovery();
+        for (const outcome of ["PAID", "NOT_PAID"] as const) {
+          await expect(settlePayment(orgId, { kind: "purchase", id, outcome, evidence, stripePaymentId: `pi_${page.id}` }, actor)).rejects.toMatchObject(BUSY);
+        }
+        expect((await purchases())[0].status).toBe("PENDING");
+        expect(await settledEvents(id)).toHaveLength(0);
+      });
+
+      it("another organization's officer can't settle, refund or list this family's payments", async () => {
+        const { id } = await stale();
+        const { settlePayment, settleRefund, listVolunteerPayments } = await recovery();
+        const { refundPurchasedHours } = await import("../corrections");
+        stripe.fail.accountLost = true;
+        await expect(settlePayment(other.orgId, { kind: "purchase", id, outcome: "NOT_PAID", evidence }, actor)).rejects.toThrow(/no unsettled/);
+        stripe.fail.accountLost = false;
+        await recordPurchase(stripe.pay(stripe.openPages()[0]?.url ?? (await start()).url)).catch(() => null);
+        const paid = (await purchases()).find((p: { status: string }) => p.status === "COMPLETED");
+        expect(paid).toBeTruthy();
+        await expect(settleRefund(other.orgId, { purchaseId: paid.id, outcome: "SENT", evidence, stripeRefundId: "re_abcdefgh123" }, actor)).rejects.toThrow(/not found/);
+        await expect(refundPurchasedHours(other.orgId, paid.id, { refundMinutes: 60, refundAmountCents: 100, refundedSoFarCents: 0, reason: "x" }, actor)).rejects.toThrow(/not found/);
+        const theirs = await listVolunteerPayments(other.orgId, periodId, Date.now() + 3 * 60 * 60_000);
+        expect(theirs.history).toHaveLength(0);
+        expect(theirs.toSettle).toHaveLength(0);
+        expect(stripe.refunds).toHaveLength(0);
+        expect((await purchases()).map((p: { id: string }) => p.id)).toContain(id);
+      });
+
+      it("fifteen officer answers at once for a lost account credit the family once", async () => {
+        const { id } = await stale();
+        stripe.fail.accountLost = true;
+        const { settlePayment } = await recovery();
+        const same = `pi_found${householdId}`;
+        const results = await Promise.allSettled([
+          ...Array.from({ length: 10 }, () => settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId: same }, actor)),
+          ...Array.from({ length: 5 }, (_, i) => settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId: `pi_other${i}${householdId}` }, actor)),
+        ]);
+        expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect(await ledgerCount()).toEqual({ purchase: 1, paid: 1, refund: 0 });
+        expect(await minutes()).toBe(1200);
+        expect(await settledEvents(id)).toHaveLength(1);
+      });
+
+      it("ten settlements and the webhook at once credit a Stripe-paid page once", async () => {
+        const { id, page } = await stale();
+        stripe.pay(page.url);
+        const { settlePayment } = await recovery();
+        await Promise.allSettled([...Array.from({ length: 10 }, () => settlePayment(orgId, { kind: "purchase", id, outcome: "NOT_PAID", evidence }, actor)), deliver(page)]);
+        expect(await ledgerCount()).toEqual({ purchase: 1, paid: 1, refund: 0 });
+        expect(await minutes()).toBe(1200);
+      });
+
+      it("ten settlements of a charge at once credit it once", async () => {
+        const { id } = await newCharge();
+        const page = stripe.pay((await startCharge(id)).url);
+        await prisma.pendingPayment.updateMany({ where: { stripeSessionId: page.id }, data: { createdAt: new Date(Date.now() - 3 * 60 * 60_000) } });
+        const { settlePayment } = await recovery();
+        await Promise.allSettled(Array.from({ length: 10 }, () => settlePayment(orgId, { kind: "charge", id, outcome: "PAID", evidence }, actor)));
+        expect((await charge(id)).status).toBe("PAID");
+        expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(1);
+      });
+
+      it("a refund settled ten times at once is taken back once", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id, providerPaymentIntentId: pi }] = await purchases();
+        const made = { id: `re_dash${householdId}`, payment_intent: pi, amount: 12_500, metadata: {}, status: "succeeded" };
+        stripe.refunds.push(made);
+        const { settleRefund } = await recovery();
+        const input = { purchaseId: id, outcome: "SENT" as const, evidence, stripeRefundId: made.id, refundMinutes: 600, refundAmountCents: 12_500 };
+        const results = await Promise.allSettled(Array.from({ length: 10 }, () => settleRefund(orgId, input, actor)));
+        expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect(await ledgerCount()).toMatchObject({ refund: 1 });
+        expect(await minutes()).toBe(600);
+        expect((await purchases())[0]).toMatchObject({ refundedAmountCents: 12_500, refundedMinutes: 600 });
+        const events = await prisma.auditEvent.findMany({ where: { organizationId: orgId, action: "pta.volunteer_hours.refund_settled", resourceId: id } });
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ actorId: actor.userId, after: expect.objectContaining({ evidence, stripeRefundId: made.id, cents: 12_500 }) });
+      });
+
+      it("refuses a refund whose amount, payment or size doesn't match Stripe", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id, providerPaymentIntentId: pi }] = await purchases();
+        stripe.refunds.push({ id: `re_small${householdId}`, payment_intent: pi, amount: 5_000, metadata: {}, status: "succeeded" });
+        stripe.refunds.push({ id: `re_elsewhere${householdId}`, payment_intent: "pi_someone_else", amount: 12_500, metadata: {}, status: "succeeded" });
+        stripe.refunds.push({ id: `re_failed${householdId}`, payment_intent: pi, amount: 12_500, metadata: {}, status: "failed" });
+        const { settleRefund } = await recovery();
+        const direct = (stripeRefundId: string, refundAmountCents = 12_500, refundMinutes = 600) =>
+          settleRefund(orgId, { purchaseId: id, outcome: "SENT", evidence, stripeRefundId, refundMinutes, refundAmountCents }, actor);
+        await expect(direct(`re_small${householdId}`)).rejects.toThrow(/different amount/);
+        await expect(direct(`re_elsewhere${householdId}`)).rejects.toThrow(/no such refund/);
+        await expect(direct(`re_failed${householdId}`)).rejects.toThrow(/no such refund/);
+        await expect(direct(`re_small${householdId}`, 30_000)).rejects.toThrow(/can't be more/);
+        await expect(direct(`re_small${householdId}`, 5_000, 1_300)).rejects.toThrow(/can't be more/);
+        expect(await minutes()).toBe(1200);
+      });
+
+      it("a refund through Stripe and a refund settled by hand at once never refund more than was paid", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id, providerPaymentIntentId: pi }] = await purchases();
+        stripe.refunds.push({ id: `re_hand${householdId}`, payment_intent: pi, amount: 25_000, metadata: {}, status: "succeeded" });
+        const { settleRefund } = await recovery();
+        const { refundPurchasedHours } = await import("../corrections");
+        await Promise.allSettled([
+          refundPurchasedHours(orgId, id, { refundMinutes: 1200, refundAmountCents: 25_000, refundedSoFarCents: 0, reason: "moved" }, actor),
+          settleRefund(orgId, { purchaseId: id, outcome: "SENT", evidence, stripeRefundId: `re_hand${householdId}`, refundMinutes: 1200, refundAmountCents: 25_000 }, actor),
+        ]);
+        const [row] = await purchases();
+        expect(row.refundedAmountCents).toBeLessThanOrEqual(25_000);
+        const refunds = await ledger("REFUND");
+        expect(refunds.reduce((s: number, e: { amountCents: number }) => s + e.amountCents, 0)).toBe(row.refundedAmountCents);
+      });
+    });
+
+    describe("daily check", () => {
+      it("leaves a bank payment that is still processing alone, every day", async () => {
+        const { page } = await stale();
+        Object.assign(page, { status: "complete", payment_status: "unpaid", payment_intent: { id: `pi_${page.id}`, status: "processing" } });
+        await daily();
+        await daily();
+        expect((await purchases())[0].status).toBe("PENDING");
+        expect(await flags()).toHaveLength(0);
+        expect(await minutes()).toBe(0);
+      });
+
+      it("closes a bank payment that failed without a message, once", async () => {
+        const { page } = await stale();
+        Object.assign(page, { status: "complete", payment_status: "unpaid", payment_intent: { id: `pi_${page.id}`, status: "requires_payment_method" } });
+        expect(await daily()).toMatchObject({ closed: 1, credited: 0 });
+        expect(await daily()).toMatchObject({ closed: 0, credited: 0 });
+        expect((await purchases())[0].status).toBe("FAILED");
+      });
+
+      it("reports each new partial refund made in Stripe once, and never takes hours back by itself", async () => {
+        const page = stripe.pay((await start()).url);
+        await recordPurchase(page);
+        const refund = (n: number, amount: number) => stripe.refunds.push({ id: `re_part${n}${householdId}`, payment_intent: page.payment_intent as string, amount, metadata: {}, status: "succeeded" });
+        refund(1, 5_000);
+        await daily();
+        await daily();
+        expect(await flags()).toHaveLength(1);
+        refund(2, 2_500);
+        await daily();
+        await daily();
+        expect((await flags()).map((f: { sourceId: string }) => f.sourceId).sort()).toEqual([`${page.payment_intent}:5000`, `${page.payment_intent}:7500`]);
+        expect(await minutes()).toBe(1200);
+      });
+
+      it("doesn't report a problem again once an officer resolved it", async () => {
+        const page = stripe.pay((await start()).url);
+        await recordPurchase(page);
+        stripe.disputes.push({ id: `dp_${page.id}`, payment_intent: page.payment_intent as string, amount: 25_000 });
+        await daily();
+        const [flag] = await flags();
+        const { resolveReviewFlag } = await import("../corrections");
+        await resolveReviewFlag(orgId, flag.id, "Won the dispute", actor);
+        await daily();
+        await daily();
+        expect((await flags()).map((f: { status: string }) => f.status)).toEqual(["RESOLVED"]);
+      });
+
+      it("credits a page paid once, however many times the message and the check arrive", async () => {
+        const page = stripe.pay((await start()).url);
+        await deliver(page, `evt_a_${page.id}`);
+        await deliver(page, `evt_a_${page.id}`);
+        await deliver(page, `evt_b_${page.id}`);
+        await daily();
+        await daily();
+        expect(await ledgerCount()).toEqual({ purchase: 1, paid: 1, refund: 0 });
+      });
+
+      it("never credits a refunded purchase again", async () => {
+        const page = stripe.pay((await start()).url);
+        await recordPurchase(page);
+        const { refundPurchasedHours } = await import("../corrections");
+        await refundPurchasedHours(orgId, (await purchases())[0].id, { refundMinutes: 1200, refundAmountCents: 25_000, refundedSoFarCents: 0, reason: "moved" }, actor);
+        await daily();
+        await daily();
+        expect(await minutes()).toBe(0);
+        expect(await ledgerCount()).toEqual({ purchase: 1, paid: 1, refund: 1 });
+      });
+
+      it("keeps organizations apart: one's lost account changes nothing for the other", async () => {
+        const ours = await stale();
+        stripe.pay(ours.page.url);
+        const theirs = await otherStale();
+        stripe.fail.lostAccounts.add(other.account);
+        await daily();
+        await daily();
+        expect((await purchases())[0].status).toBe("COMPLETED");
+        expect(await flags()).toHaveLength(0);
+        expect(await prisma.ptaVolunteerBuyoutPurchase.findUnique({ where: { id: theirs.id } })).toMatchObject({ status: "PENDING" });
+        const theirFlags = await prisma.ptaVolunteerReviewFlag.findMany({ where: { organizationId: other.orgId } });
+        expect(theirFlags).toHaveLength(1);
+        expect(theirFlags[0]).toMatchObject({ householdId: other.householdId, sourceType: "paymentUnchecked" });
+        await prisma.ptaVolunteerReviewFlag.deleteMany({ where: { organizationId: other.orgId } });
+      });
+    });
+
+    describe("officer list", () => {
+      it("shows each payment's state, and only what needs an answer under 'to settle'", async () => {
+        const { recordOfflineVolunteerBuyoutPurchase } = await lib();
+        const cash = await recordOfflineVolunteerBuyoutPurchase(orgId, periodId, householdId, { electionType: "PARTIAL_BUYOUT", hoursElectedMinutes: 120, paymentMethod: "CASH" }, actor);
+        const cheque = await recordOfflineVolunteerBuyoutPurchase(orgId, periodId, householdId, { electionType: "PARTIAL_BUYOUT", hoursElectedMinutes: 60, paymentMethod: "CHECK", reference: "1042" }, actor);
+        const { refundPurchasedHours } = await import("../corrections");
+        await refundPurchasedHours(orgId, cash.id, { refundMinutes: 60, refundAmountCents: 1_500, refundedSoFarCents: 0, reason: "partly entered by mistake" }, actor);
+        const fresh = await start({ electionType: "PARTIAL_BUYOUT", hoursElectedMinutes: 60 });
+        const { listVolunteerPayments } = await recovery();
+        const now = await listVolunteerPayments(orgId, periodId);
+        const mine = (id: string) => now.history.find((h) => h.id === id);
+        expect(mine(cash.id)).toMatchObject({ status: "COMPLETED", method: "CASH", minutes: 120, cents: 3_000, refundedCents: 1_500, refundedMinutes: 60 });
+        expect(mine(cheque.id)).toMatchObject({ status: "COMPLETED", method: "CHECK", reference: "1042" });
+        expect(now.history.find((h) => h.id === pageOf(fresh.url).metadata.buyoutPurchaseId)).toMatchObject({ status: "PENDING" });
+        expect(now.toSettle.filter((p) => p.family === now.history[0].family)).toHaveLength(0);
+        const later = await listVolunteerPayments(orgId, periodId, Date.now() + 3 * 60 * 60_000);
+        expect(later.toSettle.filter((p) => p.family === now.history[0].family)).toMatchObject([{ state: "UNCONFIRMED", cents: 1_500 }]);
+        const totals = await (await import("../ledger")).getHouseholdLedgerTotals(orgId, periodId, householdId);
+        expect(totals).toMatchObject({ purchasedMinutes: 120, paidOfflineCents: 4_500, refundedCents: 1_500 });
+      });
+    });
   });
 
   /** Makes every new ledger line for this family fail, as a crash or a full disk would. */
