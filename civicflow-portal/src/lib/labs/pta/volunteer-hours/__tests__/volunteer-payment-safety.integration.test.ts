@@ -1487,6 +1487,37 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect((await listVolunteerPayments(orgId, periodId)).charges.find((c) => c.id === id)).toMatchObject({ status: "PENDING", needsReview: true });
       });
 
+      it("reads refunds for the whole list at once, not once per purchase", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [row] = await purchases();
+        await prisma.ptaVolunteerBuyoutPurchase.createMany({
+          data: Array.from({ length: 25 }, (_, i) => ({ ...row, id: `r_${row.id}_${i}`, providerSessionId: null, providerPaymentIntentId: null, pendingPaymentId: null, refundedAmountCents: 1_000, refundedMinutes: 60 })),
+        });
+        const { listVolunteerPayments } = await recovery();
+        // Counts every query the list makes, at the database client.
+        let queries = 0;
+        const counted = prisma.$extends({ query: { $allOperations: ({ args, query }: { args: unknown; query: (a: unknown) => Promise<unknown> }) => ((queries += 1), query(args)) } });
+        const real = await import("@/lib/prisma");
+        const original = real.prisma;
+        Object.defineProperty(real, "prisma", { value: counted, configurable: true, writable: true });
+        try {
+          const list = await listVolunteerPayments(orgId, periodId, Date.now() + 60 * 60_000);
+          expect(list.unfinishedRefunds.filter((r) => r.purchaseId.startsWith(`r_${row.id}`))).toHaveLength(25);
+        } finally {
+          Object.defineProperty(real, "prisma", { value: original, configurable: true, writable: true });
+        }
+        expect(queries).toBeLessThan(20);
+      });
+
+      it("marks a charge with a payment ID that differs from Stripe's as needing review", async () => {
+        const { id } = await newCharge();
+        await prisma.ptaVolunteerReviewFlag.create({ data: { organizationId: orgId, requirementPeriodId: periodId, householdId, flagType: "PAYMENT_NEEDS_REVIEW", description: "x", sourceType: "paymentIdMismatch", sourceId: id } });
+        const neighbour = await prisma.ptaHousehold.create({ data: { organizationId: orgId, displayName: `N ${Math.random()}`, status: "ACTIVE", schoolYear: "2026-2027" } });
+        await prisma.ptaVolunteerReviewFlag.create({ data: { organizationId: orgId, requirementPeriodId: periodId, householdId: neighbour.id, flagType: "PAYMENT_NEEDS_REVIEW", description: "x", sourceType: "paymentIdMismatch", sourceId: "some-other-charge" } });
+        const { listVolunteerPayments } = await recovery();
+        expect((await listVolunteerPayments(orgId, periodId)).charges.find((c) => c.id === id)?.needsReview).toBe(true);
+      });
+
       it("lists every payment and refund that needs an answer, however many newer payments there are", async () => {
         const { id: waiting } = await stale(30);
         const [row] = await purchases();

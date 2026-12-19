@@ -454,9 +454,26 @@ export async function listVolunteerPayments(organizationId: string, requirementP
 
   const unfinishedRefunds = [];
   const unconfirmedRefund = new Map<string, number>();
-  for (const purchase of await prisma.ptaVolunteerBuyoutPurchase.findMany({ where: { ...where, refundedAmountCents: { gt: 0 } }, include: { household } })) {
-    const missing = await unfinishedRefund(purchase);
-    if (!missing) continue;
+  // What unfinishedRefund works out, for all refunded purchases at once.
+  const refunded = await prisma.ptaVolunteerBuyoutPurchase.findMany({ where: { ...where, refundedAmountCents: { gt: 0 } }, include: { household } });
+  const refundLines = refunded.length
+    ? await prisma.ptaVolunteerLedgerEntry.findMany({
+        where: { organizationId, entryType: { in: ["PURCHASE_REFUND", "REFUND"] }, reversalOf: { sourceType: "buyoutPurchase", sourceId: { in: refunded.map((p) => p.id) } } },
+        select: { entryType: true, minutes: true, amountCents: true, reversalOf: { select: { sourceId: true } } },
+      })
+    : [];
+  const posted = new Map<string, { cents: number; minutes: number }>();
+  for (const line of refundLines) {
+    const key = line.reversalOf?.sourceId ?? "";
+    const sum = posted.get(key) ?? { cents: 0, minutes: 0 };
+    if (line.entryType === "REFUND") sum.cents += line.amountCents ?? 0;
+    else sum.minutes += line.minutes;
+    posted.set(key, sum);
+  }
+  for (const purchase of refunded) {
+    const sum = posted.get(purchase.id) ?? { cents: 0, minutes: 0 };
+    const missing = { cents: purchase.refundedAmountCents - sum.cents, minutes: purchase.refundedMinutes - sum.minutes };
+    if (missing.cents <= 0 && missing.minutes <= 0) continue;
     unconfirmedRefund.set(purchase.id, missing.cents);
     if (now - purchase.updatedAt.getTime() >= REFUND_WAIT) unfinishedRefunds.push({ purchaseId: purchase.id, family: purchase.household.displayName, ...missing });
   }
@@ -483,13 +500,14 @@ export async function listVolunteerPayments(organizationId: string, requirementP
   );
   // A charge's payment problems: a payment that couldn't be credited (one charge per family and period), or money Stripe shows as refunded.
   const chargeFlags = await prisma.ptaVolunteerReviewFlag.findMany({
-    where: { ...where, status: "OPEN", flagType: "PAYMENT_NEEDS_REVIEW", sourceType: { in: ["assessmentPaymentSession", "stripeRefund"] } },
+    where: { ...where, status: "OPEN", flagType: "PAYMENT_NEEDS_REVIEW", sourceType: { in: ["assessmentPaymentSession", "stripeRefund", "paymentIdMismatch"] } },
     select: { sourceType: true, sourceId: true, householdId: true },
   });
-  const chargeNeedsReview = (c: { householdId: string; providerPaymentIntentId: string | null }) =>
-    chargeFlags.some((f) =>
-      f.sourceType === "assessmentPaymentSession" ? f.householdId === c.householdId : Boolean(c.providerPaymentIntentId && f.sourceId?.startsWith(`${c.providerPaymentIntentId}:`))
-    );
+  const flaggedFamilies = new Set(chargeFlags.filter((f) => f.sourceType === "assessmentPaymentSession").map((f) => f.householdId));
+  const refundedPayments = new Set(chargeFlags.filter((f) => f.sourceType === "stripeRefund").map((f) => f.sourceId?.split(":")[0]));
+  const mismatched = new Set(chargeFlags.filter((f) => f.sourceType === "paymentIdMismatch").map((f) => f.sourceId));
+  const chargeNeedsReview = (c: { id: string; householdId: string; providerPaymentIntentId: string | null }) =>
+    flaggedFamilies.has(c.householdId) || mismatched.has(c.id) || Boolean(c.providerPaymentIntentId && refundedPayments.has(c.providerPaymentIntentId));
   const confirmation = (p: { id: string; paymentMethod: string | null }) =>
     p.paymentMethod && p.paymentMethod !== "STRIPE" ? ("OFFLINE" as const) : unverified.has(p.id) ? ("OFFICER_UNVERIFIED" as const) : ("STRIPE" as const);
 
