@@ -234,8 +234,15 @@ describe.skipIf(!RUN)("Stripe event recovery and review (faults 1 and 3)", () =>
       // The job looks at every organization's failed events, so judge it by this
       // event alone: it must not even be read back from Stripe, let alone changed.
       const before = await row(payload.id);
+      // A control: an unresolved failed event whose cause has gone, which the same run must take up.
+      const control = await failedEvent();
+      await prisma.paymentLink.update({ where: { id: control.linkId }, data: { useCount: 0 } });
+      await prisma.$executeRaw`UPDATE "StripeWebhookEvent" SET "updatedAt" = now() - interval '1 day' WHERE "stripeEventId" = ${control.payload.id}`;
       fake.requests = [];
-      await retryFailedStripeEvents();
+      await retryFailedStripeEvents(1000);
+      expect(fake.requests.filter((r) => r.call === "events.retrieve" && r.id === control.payload.id)).toHaveLength(1);
+      expect(await row(control.payload.id)).toMatchObject({ status: "PROCESSED" });
+      expect(await gifts(control.org.id)).toBe(1);
       expect(fake.requests.filter((r) => r.call === "events.retrieve" && r.id === payload.id)).toEqual([]);
       expect(await row(payload.id)).toMatchObject({ status: "FAILED", attempts: before.attempts, updatedAt: before.updatedAt, resolvedByUserId: admin.id });
       await expect(retryStripeEventNow(id, { userId: admin.id })).rejects.toThrow(/marked resolved/);
