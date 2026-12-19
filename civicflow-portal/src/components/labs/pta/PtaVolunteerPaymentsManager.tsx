@@ -3,8 +3,16 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-type Confirmation = "STRIPE" | "OFFLINE" | "MANUALLY_VERIFIED";
-type Display = "CONFIRMED_BY_STRIPE" | "RECORDED_OFFLINE" | "MANUALLY_VERIFIED" | "AWAITING_APPROVAL" | "UNRESOLVED" | "REFUNDED" | "FAILED";
+type Confirmation = "STRIPE" | "OFFLINE" | "MANUALLY_VERIFIED" | "MANUALLY_VERIFIED_ONE_OFFICER";
+type Display =
+  | "CONFIRMED_BY_STRIPE"
+  | "RECORDED_OFFLINE"
+  | "MANUALLY_VERIFIED"
+  | "MANUALLY_VERIFIED_ONE_OFFICER"
+  | "AWAITING_APPROVAL"
+  | "UNRESOLVED"
+  | "REFUNDED"
+  | "FAILED";
 
 export interface VolunteerPayments {
   toSettle: {
@@ -87,6 +95,7 @@ export const DISPLAY: Record<Display, string> = {
   CONFIRMED_BY_STRIPE: "Confirmed by Stripe",
   RECORDED_OFFLINE: "Recorded offline",
   MANUALLY_VERIFIED: "Manually verified by two officers, NOT confirmed by Stripe",
+  MANUALLY_VERIFIED_ONE_OFFICER: "Manually verified by one officer (before two-officer approval), NOT confirmed by Stripe",
   AWAITING_APPROVAL: "Awaiting second approval",
   UNRESOLVED: "Unresolved",
   REFUNDED: "Refunded",
@@ -327,7 +336,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
               <summary className="cursor-pointer">
                 {day(p.date)} · {p.family} · {hours(p.minutes)} · {money(p.cents)} · {method(p.method)}
                 {p.reference ? ` #${p.reference}` : ""} · {p.bankProcessing ? "Bank still processing" : DISPLAY[p.display]}
-                {p.status === "REFUNDED" ? ` (paid: ${DISPLAY[({ STRIPE: "CONFIRMED_BY_STRIPE", OFFLINE: "RECORDED_OFFLINE", MANUALLY_VERIFIED: "MANUALLY_VERIFIED" } as const)[p.confirmation]].toLowerCase()})` : ""}
+                {p.status === "REFUNDED" ? ` (paid: ${DISPLAY[({ STRIPE: "CONFIRMED_BY_STRIPE", OFFLINE: "RECORDED_OFFLINE", MANUALLY_VERIFIED: "MANUALLY_VERIFIED", MANUALLY_VERIFIED_ONE_OFFICER: "MANUALLY_VERIFIED_ONE_OFFICER" } as const)[p.confirmation]].toLowerCase()})` : ""}
                 {p.refundDoneCents > 0 ? ` · ${money(p.refundDoneCents)} refunded` : ""}
                 {p.unconfirmedRefundCents > 0 ? ` · refund of ${money(p.unconfirmedRefundCents)} not finished` : ""}
                 {p.failedRefundCents > 0 ? ` · refund of ${money(p.failedRefundCents)} failed, needs action` : ""}

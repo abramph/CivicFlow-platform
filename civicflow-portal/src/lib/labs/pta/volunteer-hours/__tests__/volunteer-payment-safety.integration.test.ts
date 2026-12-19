@@ -878,6 +878,37 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(1);
     });
 
+    it("a payment settled by one officer before two-officer approval never shows as two officers", async () => {
+      const { id } = await stranded();
+      // As settled before this change: the payment credited, with one officer's audit row and no approval.
+      await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { status: "COMPLETED", providerPaymentIntentId: `pi_old${householdId}`, completedAt: new Date() } });
+      await prisma.auditEvent.create({
+        data: { organizationId: orgId, actorId: actor.userId, action: "pta.volunteer_hours.payment_settled", resource: "pta_volunteer_buyout_purchase", resourceId: id, after: { settledBy: "officer", result: "PAID", stripePaymentId: `pi_old${householdId}` } },
+      });
+      const row = async () => (await (await raw()).listVolunteerPayments(orgId, periodId)).history.find((h) => h.id === id);
+      expect(await row()).toMatchObject({ display: "MANUALLY_VERIFIED_ONE_OFFICER", confirmation: "MANUALLY_VERIFIED_ONE_OFFICER" });
+      // Naming an approval that never happened doesn't make it two officers either.
+      await prisma.auditEvent.updateMany({ where: { organizationId: orgId, resourceId: id }, data: { after: { settledBy: "officer", result: "PAID", resolutionId: "made-up" } } });
+      expect((await row())?.display).toBe("MANUALLY_VERIFIED_ONE_OFFICER");
+    });
+
+    it("a family member stays refused as approver, even as the only other officer, and the answer waits", async () => {
+      const { id } = await stranded();
+      const parent = await officer();
+      await prisma.ptaHouseholdAdult.create({ data: { organizationId: orgId, householdId, userId: parent.userId, name: "Officer Parent" } });
+      await prisma.organizationMembership.updateMany({ where: { organizationId: orgId, userId: { notIn: [actor.userId, parent.userId] } }, data: { status: "suspended" } });
+      try {
+        const result = await (await raw()).settlePayment(orgId, paid(id), actor);
+        expect(result).toMatchObject({ result: "AWAITING_APPROVAL", escalation: expect.stringMatching(/isn't in this family/) });
+        const resolutionId = (result as { resolutionId: string }).resolutionId;
+        await expect(decide(resolutionId, "APPROVE", parent)).rejects.toMatchObject(FORBIDDEN);
+        expect(await resolution(resolutionId)).toMatchObject({ status: "PENDING" });
+        expect(await minutes()).toBe(0);
+      } finally {
+        await prisma.organizationMembership.updateMany({ where: { organizationId: orgId }, data: { status: "active" } });
+      }
+    });
+
     it("refuses an approval by the officer who answered, whatever role they hold", async () => {
       const { id } = await stranded();
       const resolutionId = await propose(id);

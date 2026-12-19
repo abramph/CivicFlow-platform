@@ -757,12 +757,18 @@ export async function listVolunteerPayments(organizationId: string, requirementP
     select: { resourceId: true, action: true, after: true },
   });
   const confirmedLater = new Set(settled.filter((e) => e.action === STRIPE_CONFIRMED).map((e) => e.resourceId));
-  const unverified = new Set(
-    settled
-      .filter((e) => (e.after as { settledBy?: string; result?: string } | null)?.settledBy === "officer" && (e.after as { result?: string }).result === "PAID")
-      .map((e) => e.resourceId)
-      .filter((id) => !confirmedLater.has(id))
+  const byOfficers = settled.filter(
+    (e) => (e.after as { settledBy?: string; result?: string } | null)?.settledBy === "officer" && (e.after as { result?: string }).result === "PAID" && !confirmedLater.has(e.resourceId)
   );
+  // Two officers only when a second officer's approval is on record; before that, one officer's word was enough.
+  const claimed = byOfficers.map((e) => (e.after as { resolutionId?: string }).resolutionId).filter((id): id is string => Boolean(id));
+  const approvedResolutions = new Set(
+    claimed.length
+      ? (await prisma.ptaVolunteerPaymentResolution.findMany({ where: { organizationId, id: { in: claimed }, status: "APPROVED" }, select: { id: true } })).map((r) => r.id)
+      : []
+  );
+  const twoOfficers = new Set(byOfficers.filter((e) => approvedResolutions.has((e.after as { resolutionId?: string }).resolutionId ?? "")).map((e) => e.resourceId));
+  const unverified = new Set(byOfficers.map((e) => e.resourceId));
   const review = new Set(
     (
       await prisma.ptaVolunteerReviewFlag.findMany({
@@ -782,7 +788,13 @@ export async function listVolunteerPayments(organizationId: string, requirementP
   const chargeNeedsReview = (c: { id: string; householdId: string; providerPaymentIntentId: string | null }) =>
     flaggedFamilies.has(c.householdId) || mismatched.has(c.id) || Boolean(c.providerPaymentIntentId && refundedPayments.has(c.providerPaymentIntentId));
   const confirmation = (p: { id: string; paymentMethod: string | null }) =>
-    p.paymentMethod && p.paymentMethod !== "STRIPE" ? ("OFFLINE" as const) : unverified.has(p.id) ? ("MANUALLY_VERIFIED" as const) : ("STRIPE" as const);
+    p.paymentMethod && p.paymentMethod !== "STRIPE"
+      ? ("OFFLINE" as const)
+      : unverified.has(p.id)
+        ? twoOfficers.has(p.id)
+          ? ("MANUALLY_VERIFIED" as const)
+          : ("MANUALLY_VERIFIED_ONE_OFFICER" as const)
+        : ("STRIPE" as const);
   /** One state for each payment, never confusing one kind of proof with another. */
   const display = (p: { id: string; status: string; paymentMethod: string | null }) =>
     p.status === "REFUNDED"
@@ -790,7 +802,7 @@ export async function listVolunteerPayments(organizationId: string, requirementP
       : p.status === "FAILED"
         ? ("FAILED" as const)
         : p.status === "COMPLETED" || p.status === "PAID"
-          ? ({ STRIPE: "CONFIRMED_BY_STRIPE", OFFLINE: "RECORDED_OFFLINE", MANUALLY_VERIFIED: "MANUALLY_VERIFIED" } as const)[confirmation(p)]
+          ? ({ STRIPE: "CONFIRMED_BY_STRIPE", OFFLINE: "RECORDED_OFFLINE", MANUALLY_VERIFIED: "MANUALLY_VERIFIED", MANUALLY_VERIFIED_ONE_OFFICER: "MANUALLY_VERIFIED_ONE_OFFICER" } as const)[confirmation(p)]
           : awaiting.has(`PAYMENT:${p.id}`)
             ? ("AWAITING_APPROVAL" as const)
             : ("UNRESOLVED" as const);
