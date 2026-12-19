@@ -702,7 +702,7 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       const { settleRefund } = await recovery();
       await recordPurchase(stripe.pay((await start()).url));
       const [{ id }] = await purchases();
-      const halfway = () => prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { refundedAmountCents: 12_500, refundedMinutes: 600 } });
+      const halfway = () => stoppedHalfway(id);
       await halfway();
       expect((await list()).refunds).toMatchObject([{ purchaseId: id, cents: 12_500, minutes: 600 }]);
       await settleRefund(orgId, { purchaseId: id, outcome: "NOT_SENT", evidence }, actor);
@@ -951,10 +951,21 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(events[0]).toMatchObject({ actorId: actor.userId, after: expect.objectContaining({ evidence, stripeRefundId: made.id, cents: 12_500 }) });
       });
 
+      it("leaves a refund that was started moments ago alone: it may still be on its way to Stripe", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id }] = await purchases();
+        await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { refundedAmountCents: 12_500, refundedMinutes: 600 } });
+        const { settleRefund, listVolunteerPayments } = await recovery();
+        expect((await listVolunteerPayments(orgId, periodId)).unfinishedRefunds.filter((r) => r.purchaseId === id)).toHaveLength(0);
+        await expect(settleRefund(orgId, { purchaseId: id, outcome: "NOT_SENT", evidence }, actor)).rejects.toMatchObject(BUSY);
+        expect((await purchases())[0]).toMatchObject({ refundedAmountCents: 12_500, refundedMinutes: 600 });
+        expect((await listVolunteerPayments(orgId, periodId, Date.now() + 15 * 60_000)).unfinishedRefunds.filter((r) => r.purchaseId === id)).toHaveLength(1);
+      });
+
       it("a halfway refund settled with two different refund IDs at once is taken back once", async () => {
         await recordPurchase(stripe.pay((await start()).url));
         const [{ id, providerPaymentIntentId: pi }] = await purchases();
-        await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { refundedAmountCents: 12_500, refundedMinutes: 600 } });
+        await stoppedHalfway(id);
         const made = (n: number) => ({ id: `re_two${n}${householdId}`, payment_intent: pi, amount: 12_500, metadata: {}, status: "succeeded" });
         stripe.refunds.push(made(1), made(2));
         const { settleRefund } = await recovery();
@@ -970,7 +981,7 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         const [{ id, providerPaymentIntentId: pi }] = await purchases();
         const { flagMoneyReturned } = await import("../payment-review");
         await flagMoneyReturned({ organizationId: orgId, stripeConnectedAccountId: ACCOUNT, providerPaymentIntentId: pi, returnedCents: 5_000 });
-        await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { refundedAmountCents: 12_500, refundedMinutes: 600 } });
+        await stoppedHalfway(id);
         stripe.fail.accountLost = true;
         const { settleRefund } = await recovery();
         await settleRefund(orgId, { purchaseId: id, outcome: "NOT_SENT", evidence }, actor);
@@ -1188,6 +1199,12 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       });
     });
   });
+
+  /** A refund counted on the purchase whose hours were never taken back, a while ago. */
+  async function stoppedHalfway(id: string) {
+    await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { refundedAmountCents: 12_500, refundedMinutes: 600 } });
+    await prisma.$executeRaw`UPDATE "PtaVolunteerBuyoutPurchase" SET "updatedAt" = now() - interval '1 hour' WHERE id = ${id}`;
+  }
 
   /** Makes every new ledger line for this family fail, as a crash or a full disk would. */
   async function withBrokenLedger(work: () => Promise<void>) {

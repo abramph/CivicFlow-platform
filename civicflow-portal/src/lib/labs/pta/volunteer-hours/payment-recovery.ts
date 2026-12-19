@@ -28,6 +28,8 @@ const DAY = 24 * HOUR;
 const CARD_WAIT = 2 * HOUR;
 /** A bank debit can take several working days to succeed or fail. */
 const BANK_WAIT = 14 * DAY;
+/** A refund that was just started may still be on its way to Stripe. */
+const REFUND_WAIT = 10 * 60_000;
 
 const invalid = (message: string) => new PtaError("PTA_VALIDATION_ERROR", message);
 const date = (time: number) => new Date(time).toISOString().slice(0, 10);
@@ -199,6 +201,9 @@ export async function settleRefund(organizationId: string, input: SettleRefundIn
   const minutes = unfinished?.minutes ?? input.refundMinutes ?? 0;
   const cents = unfinished?.cents ?? input.refundAmountCents ?? 0;
   if (!unfinished && input.outcome === "NOT_SENT") throw invalid("This purchase has no unfinished refund.");
+  if (unfinished && Date.now() - purchase.updatedAt.getTime() < REFUND_WAIT) {
+    throw tryAgain("This refund was started a few minutes ago and may still be on its way to Stripe. Please wait 10 minutes, then check again.");
+  }
   if (
     !unfinished &&
     (minutes <= 0 || cents <= 0 || minutes > purchase.hoursElectedMinutes - purchase.refundedMinutes || cents > purchase.totalCents - purchase.refundedAmountCents)
@@ -319,7 +324,7 @@ export async function listVolunteerPayments(organizationId: string, requirementP
 
   const unfinishedRefunds = [];
   for (const purchase of purchases) {
-    if (purchase.refundedAmountCents === 0) continue;
+    if (purchase.refundedAmountCents === 0 || now - purchase.updatedAt.getTime() < REFUND_WAIT) continue;
     const missing = await unfinishedRefund(purchase);
     if (missing) unfinishedRefunds.push({ purchaseId: purchase.id, family: purchase.household.displayName, ...missing });
   }
