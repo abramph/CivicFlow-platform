@@ -20,6 +20,7 @@ export interface VolunteerPayments {
     refundedMinutes: number;
     refundedCents: number;
     unconfirmedRefundCents: number;
+    failedRefundCents: number;
     confirmation: Confirmation;
     needsReview: boolean;
     bankProcessing: boolean;
@@ -226,8 +227,9 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
                 {day(p.date)} · {p.family} · {hours(p.minutes)} · {money(p.cents)} · {method(p.method)}
                 {p.reference ? ` #${p.reference}` : ""} · {p.bankProcessing ? "Bank still processing" : STATUS[p.status]}
                 {p.status === "COMPLETED" || p.status === "REFUNDED" ? ` (${CONFIRMED[p.confirmation]})` : ""}
-                {p.refundedCents - p.unconfirmedRefundCents > 0 ? ` · ${money(p.refundedCents - p.unconfirmedRefundCents)} refunded` : ""}
+                {p.refundedCents - p.unconfirmedRefundCents - p.failedRefundCents > 0 ? ` · ${money(p.refundedCents - p.unconfirmedRefundCents - p.failedRefundCents)} refunded` : ""}
                 {p.unconfirmedRefundCents > 0 ? ` · refund of ${money(p.unconfirmedRefundCents)} not finished` : ""}
+                {p.failedRefundCents > 0 ? ` · refund of ${money(p.failedRefundCents)} failed, needs action` : ""}
                 {p.needsReview ? " · needs review" : ""}
               </summary>
               <p className="mt-2 text-xs text-slate-600">Payment {p.id}</p>

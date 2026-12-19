@@ -1068,12 +1068,15 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         await daily();
         const failedHere = async () => (await listVolunteerPayments(orgId, periodId)).failedRefunds.filter((r) => r.purchaseId === id);
         expect(await failedHere()).toMatchObject([{ refundId: refund.id, cents: 25_000 }]);
+        const row = async () => (await listVolunteerPayments(orgId, periodId)).history.find((h) => h.id === id);
+        expect(await row()).toMatchObject({ refundedCents: 25_000, failedRefundCents: 25_000 });
         const results = await Promise.allSettled(Array.from({ length: 5 }, () => settleRefund(orgId, failed, actor)));
         expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
         expect(await minutes()).toBe(1200);
         expect((await purchases())[0]).toMatchObject({ status: "COMPLETED", refundedAmountCents: 0, refundedMinutes: 0 });
         expect((await flags()).filter((f: { status: string; flagType: string }) => f.status === "OPEN" && f.flagType === "PAYMENT_NEEDS_REVIEW")).toEqual([]);
         expect(await failedHere()).toHaveLength(0);
+        expect(await row()).toMatchObject({ refundedCents: 0, failedRefundCents: 0 });
         const totals = await (await import("../ledger")).getHouseholdLedgerTotals(orgId, periodId, householdId);
         expect(totals.refundedCents).toBe(0);
         await daily();

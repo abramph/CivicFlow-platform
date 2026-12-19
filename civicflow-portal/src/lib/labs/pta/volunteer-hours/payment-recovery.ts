@@ -513,6 +513,8 @@ export async function listVolunteerPayments(organizationId: string, requirementP
       refundedCents: p.refundedAmountCents,
       /** Part of refundedCents that is counted but not finished. */
       unconfirmedRefundCents: unconfirmedRefund.get(p.id) ?? 0,
+      /** Part of refundedCents that Stripe reported as failed; an officer still has to record it. */
+      failedRefundCents: failedRefunds.filter((r) => r.purchaseId === p.id).reduce((sum, r) => sum + r.cents, 0),
       confirmation: confirmation(p),
       needsReview: review.has(p.id),
       bankProcessing: Boolean(p.pendingPaymentId && records.get(p.pendingPaymentId)?.status === "PROCESSING" && p.status === "PENDING"),
