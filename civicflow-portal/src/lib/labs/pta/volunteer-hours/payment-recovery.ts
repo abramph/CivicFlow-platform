@@ -474,7 +474,7 @@ export async function listVolunteerPayments(organizationId: string, requirementP
     const sum = posted.get(purchase.id) ?? { cents: 0, minutes: 0 };
     const missing = { cents: purchase.refundedAmountCents - sum.cents, minutes: purchase.refundedMinutes - sum.minutes };
     if (missing.cents <= 0 && missing.minutes <= 0) continue;
-    unconfirmedRefund.set(purchase.id, missing.cents);
+    unconfirmedRefund.set(purchase.id, Math.max(0, missing.cents));
     if (now - purchase.updatedAt.getTime() >= REFUND_WAIT) unfinishedRefunds.push({ purchaseId: purchase.id, family: purchase.household.displayName, ...missing });
   }
 
@@ -529,7 +529,14 @@ export async function listVolunteerPayments(organizationId: string, requirementP
     toSettle,
     unfinishedRefunds,
     failedRefunds,
-    history: purchases.map((p) => ({
+    history: purchases.map((p) => {
+      // The refunded total in three parts that never overlap: done, not finished, and failed in Stripe.
+      const unconfirmedRefundCents = Math.min(p.refundedAmountCents, unconfirmedRefund.get(p.id) ?? 0);
+      const failedRefundCents = Math.min(
+        p.refundedAmountCents - unconfirmedRefundCents,
+        failedRefunds.filter((r) => r.purchaseId === p.id).reduce((sum, r) => sum + r.cents, 0)
+      );
+      return {
       id: p.id,
       family: p.household.displayName,
       status: p.status,
@@ -540,14 +547,17 @@ export async function listVolunteerPayments(organizationId: string, requirementP
       refundedMinutes: p.refundedMinutes,
       refundedCents: p.refundedAmountCents,
       /** Part of refundedCents that is counted but not finished. */
-      unconfirmedRefundCents: unconfirmedRefund.get(p.id) ?? 0,
+      unconfirmedRefundCents,
       /** Part of refundedCents that Stripe reported as failed; an officer still has to record it. */
-      failedRefundCents: failedRefunds.filter((r) => r.purchaseId === p.id).reduce((sum, r) => sum + r.cents, 0),
+      failedRefundCents,
+      /** Part of refundedCents that went through. */
+      refundDoneCents: p.refundedAmountCents - unconfirmedRefundCents - failedRefundCents,
       confirmation: confirmation(p),
       needsReview: review.has(p.id),
       bankProcessing: Boolean(p.pendingPaymentId && records.get(p.pendingPaymentId)?.status === "PROCESSING" && p.status === "PENDING"),
       date: (p.completedAt ?? p.createdAt).toISOString(),
-    })),
+      };
+    }),
     charges: allCharges.slice(0, LIMIT).map((c) => ({
       id: c.id,
       family: c.household.displayName,
