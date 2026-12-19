@@ -198,6 +198,8 @@ export async function recordVolunteerAssessmentPayment(input: {
   currency?: string | null;
   /** Only while the charge still points at this attempt: an officer's answer must not undo another officer's "not paid". */
   attempt?: { pendingPaymentId: string | null; providerSessionId: string | null };
+  /** The answer came from Stripe itself (its message, or the daily check), not from an officer. */
+  fromStripe?: boolean;
 }): Promise<RecordAssessmentPaymentOutcome> {
   const charge = await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id: input.chargeId, organizationId: input.organizationId } });
   if (!charge) return { outcome: "REJECTED", reason: "assessment charge not found in this organization" };
@@ -240,7 +242,7 @@ export async function recordVolunteerAssessmentPayment(input: {
     // posting it (before both were saved together). Posting again is harmless:
     // entries are unique per charge.
     if (charge.providerSessionId) await postStripeAssessmentEntry(charge, creditedCents);
-    await noteStripeConfirmation({
+    if (input.fromStripe) await noteStripeConfirmation({
       ...charge,
       entityType: "pta_volunteer_assessment_charge",
       enteredPaymentId: charge.providerPaymentIntentId,

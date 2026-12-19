@@ -438,6 +438,8 @@ export async function recordVolunteerBuyoutPurchase(input: {
   currency?: string | null;
   /** Only a purchase still waiting: an officer's answer must not undo another officer's "not paid". */
   onlyPending?: boolean;
+  /** The answer came from Stripe itself (its message, or the daily check), not from an officer. */
+  fromStripe?: boolean;
 }): Promise<RecordPurchaseOutcome> {
   const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id: input.purchaseId, organizationId: input.organizationId } });
   if (!purchase) return { outcome: "REJECTED", reason: "purchase not found in this organization" };
@@ -445,7 +447,7 @@ export async function recordVolunteerBuyoutPurchase(input: {
     // An earlier attempt may have stopped between completing the purchase and
     // posting it (before both were saved together). Posting again is harmless.
     if (purchase.status === "COMPLETED" && purchase.providerSessionId === input.providerSessionId) await postStripePurchaseEntries(purchase);
-    if (purchase.providerSessionId === input.providerSessionId) {
+    if (input.fromStripe && purchase.providerSessionId === input.providerSessionId) {
       await noteStripeConfirmation({
         ...purchase,
         entityType: "pta_volunteer_buyout_purchase",

@@ -34,6 +34,7 @@ export async function checkPurchase(purchase: PtaVolunteerBuyoutPurchase): Promi
       purchaseId: purchase.id,
       stripeConnectedAccountId: account,
       ...paidAmounts(page.session),
+      fromStripe: true,
     });
     return outcome === "RECORDED" ? "credited" : "none";
   }
@@ -119,6 +120,7 @@ export async function checkVolunteerPayments(now = Date.now()) {
             chargeId,
             stripeConnectedAccountId: account,
             ...paidAmounts(page.session),
+            fromStripe: true,
           });
           await prisma.pendingPayment.updateMany({
             where: { id: attempt.id, status: { in: ["PENDING", "PROCESSING"] } },

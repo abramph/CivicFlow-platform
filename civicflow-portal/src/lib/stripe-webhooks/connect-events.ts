@@ -350,6 +350,7 @@ export async function processConnectEvent(
           providerPaymentIntentId:
             typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? null),
           providerSessionId: session.id,
+          fromStripe: true,
           currency: session.currency,
         });
         if (result.outcome === "REJECTED") {
@@ -390,6 +391,7 @@ export async function processConnectEvent(
           providerPaymentIntentId:
             typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? null),
           providerSessionId: session.id,
+          fromStripe: true,
           currency: session.currency,
         });
         if (result.outcome === "REJECTED") {

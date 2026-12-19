@@ -1382,6 +1382,31 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect((await flags()).map((f: { sourceType: string }) => f.sourceType)).toEqual(["paymentIdMismatch"]);
       });
 
+      it("an officer pressing 'paid' twice never makes the payment look confirmed by Stripe", async () => {
+        const { listVolunteerPayments, settlePayment } = await recovery();
+        for (let n = 0; n < 6; n++) {
+          householdId = (await prisma.ptaHousehold.create({ data: { organizationId: orgId, displayName: `Twice ${n} ${Math.random()}`, status: "ACTIVE", schoolYear: "2026-2027" } })).id;
+          stripe.fail.accountLost = false;
+          const { id } = await stale();
+          stripe.fail.accountLost = true;
+          const press = () => settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId: `pi_twice${n}${householdId}` }, actor);
+          await Promise.allSettled([press(), press(), press()]);
+          // A second press that passed its checks just before the first one finished, as the settle code calls it.
+          const [row] = await purchases();
+          await (await lib()).recordVolunteerBuyoutPurchase({
+            organizationId: orgId,
+            purchaseId: id,
+            stripeConnectedAccountId: ACCOUNT,
+            amountTotalCents: row.totalCents,
+            providerPaymentIntentId: `pi_twice${n}${householdId}`,
+            providerSessionId: row.providerSessionId,
+            onlyPending: true,
+          });
+          expect(await prisma.auditEvent.count({ where: { organizationId: orgId, action: "pta.volunteer_hours.payment_confirmed_by_stripe", resourceId: id } })).toBe(0);
+          expect((await listVolunteerPayments(orgId, periodId)).history.find((h) => h.id === id)?.confirmation).toBe("OFFICER_UNVERIFIED");
+        }
+      });
+
       it("marks a charge whose payment needs checking", async () => {
         const { id } = await newCharge();
         const page = stripe.pay((await startCharge(id)).url);
