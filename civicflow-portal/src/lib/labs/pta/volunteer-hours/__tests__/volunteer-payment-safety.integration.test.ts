@@ -1103,6 +1103,28 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(await minutes()).toBe(1200);
       });
 
+      it("a failed refund's review item can't be closed by hand, and a closed or another organization's item doesn't count", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id }] = await purchases();
+        const { refundPurchasedHours, resolveReviewFlag } = await import("../corrections");
+        await refundPurchasedHours(orgId, id, { refundMinutes: 1200, refundAmountCents: 25_000, refundedSoFarCents: 0, reason: "moved away" }, actor);
+        const refund = stripe.refunds.at(-1)!;
+        const { flagRefundFailed } = await import("../payment-review");
+        await flagRefundFailed({ organizationId: orgId, refundId: refund.id, cents: 25_000 });
+        const [flag] = (await flags()).filter((f: { sourceType: string }) => f.sourceType === "stripeRefundFailed");
+        await expect(resolveReviewFlag(orgId, flag.id, "done", actor)).rejects.toThrow(/Payments to settle/);
+        expect((await flags()).find((f: { id: string }) => f.id === flag.id).status).toBe("OPEN");
+
+        await prisma.ptaVolunteerReviewFlag.update({ where: { id: flag.id }, data: { status: "RESOLVED" } });
+        await prisma.ptaVolunteerReviewFlag.create({
+          data: { organizationId: other.orgId, requirementPeriodId: other.periodId, householdId: other.householdId, flagType: "PAYMENT_NEEDS_REVIEW", description: "x", sourceType: "stripeRefundFailed", sourceId: refund.id },
+        });
+        stripe.fail.accountLost = true;
+        const { settleRefund } = await recovery();
+        await expect(settleRefund(orgId, { purchaseId: id, outcome: "FAILED", evidence, stripeRefundId: refund.id }, actor)).rejects.toThrow(/never reported it as failed/);
+        expect(await minutes()).toBe(0);
+      });
+
       it("a halfway refund settled with two different refund IDs at once is taken back once", async () => {
         await recordPurchase(stripe.pay((await start()).url));
         const [{ id, providerPaymentIntentId: pi }] = await purchases();

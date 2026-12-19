@@ -383,6 +383,10 @@ export async function listReviewFlags(organizationId: string, periodId: string) 
 export async function resolveReviewFlag(organizationId: string, flagId: string, resolutionNotes: string | null, actor: { userId: string }) {
   const existing = await prisma.ptaVolunteerReviewFlag.findFirst({ where: { id: flagId, organizationId } });
   if (!existing) throw new PtaError("PTA_VALIDATION_ERROR", "Review flag not found in this organization.");
+  // These close only when the payment or refund itself is settled, under "Payments to settle".
+  if (existing.flagType === "PAYMENT_NEEDS_REVIEW" && (existing.sourceType === "stripeRefundFailed" || existing.sourceType === "paymentUnchecked")) {
+    throw new PtaError("PTA_VALIDATION_ERROR", 'This item closes when you settle it under "Payments to settle" on the Volunteer payments page.');
+  }
 
   const flag = await prisma.ptaVolunteerReviewFlag.update({
     where: { id: flagId },
