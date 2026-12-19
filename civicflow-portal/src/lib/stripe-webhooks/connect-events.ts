@@ -17,6 +17,8 @@ export const CONNECT_EVENT_TYPES = [
   "charge.refunded",
   "charge.dispute.created",
   "charge.dispute.closed",
+  // A volunteer buyout refund that the bank refused later (Stripe also sends refund.failed then).
+  "refund.updated",
 ] as const;
 
 /** An organization's own Stripe account can hold subscriptions that have

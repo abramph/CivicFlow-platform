@@ -159,3 +159,10 @@ describe("what the routes accept", () => {
     expect((await res.json()).ok).toBe(false);
   });
 });
+
+describe("missed Stripe messages", () => {
+  it("the catch-up of missed messages also fetches refunds that failed later", async () => {
+    const { CONNECT_EVENT_TYPES } = await import("@/lib/stripe-webhooks/connect-events");
+    expect(CONNECT_EVENT_TYPES).toContain("refund.updated");
+  });
+});
