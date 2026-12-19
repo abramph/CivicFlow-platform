@@ -50,6 +50,7 @@ const flagPayment = vi.fn().mockResolvedValue(undefined);
 vi.mock("../payment-review", () => ({
   dollars: (cents: number) => `$${(cents / 100).toFixed(2)}`,
   flagPayment: (...a: unknown[]) => flagPayment(...a),
+  noteStripeConfirmation: async () => undefined,
 }));
 
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);

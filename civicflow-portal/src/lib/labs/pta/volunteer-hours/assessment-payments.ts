@@ -8,7 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { PtaError } from "../errors";
 import { postLedgerEntry } from "./ledger";
 import { closePaymentPage, isStarting, paidAmounts, paymentPageExpiry, readPaymentPage, stripeForAccount, tryAgain } from "./payment-pages";
-import { checkingPayment, dollars, flagPayment } from "./payment-review";
+import { checkingPayment, dollars, flagPayment, noteStripeConfirmation } from "./payment-review";
 
 const UNPAID = ["PENDING", "PARTIAL"] as const;
 
@@ -240,6 +240,12 @@ export async function recordVolunteerAssessmentPayment(input: {
     // posting it (before both were saved together). Posting again is harmless:
     // entries are unique per charge.
     if (charge.providerSessionId) await postStripeAssessmentEntry(charge, creditedCents);
+    await noteStripeConfirmation({
+      ...charge,
+      entityType: "pta_volunteer_assessment_charge",
+      enteredPaymentId: charge.providerPaymentIntentId,
+      stripePaymentId: input.providerPaymentIntentId,
+    });
     return { outcome: "ALREADY_RECORDED" };
   }
 

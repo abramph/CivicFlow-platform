@@ -205,3 +205,39 @@ export async function flagVolunteerPaymentNotCredited(input: {
     sourceId: purchase ? purchase.id : input.providerSessionId,
   });
 }
+
+export const STRIPE_CONFIRMED = "pta.volunteer_hours.payment_confirmed_by_stripe";
+
+/**
+ * Stripe has now told us about a payment that an officer entered while Stripe
+ * couldn't be asked. Kept as an audit row when it is the same payment; put on
+ * the review list when Stripe names a different one.
+ */
+export async function noteStripeConfirmation(input: Household & {
+  entityType: "pta_volunteer_buyout_purchase" | "pta_volunteer_assessment_charge";
+  id: string;
+  enteredPaymentId: string | null;
+  stripePaymentId: string | null;
+}) {
+  const { organizationId, requirementPeriodId, householdId, entityType, id, enteredPaymentId, stripePaymentId } = input;
+  if (!stripePaymentId) return;
+  const settled = await prisma.auditEvent.findMany({ where: { organizationId, action: "pta.volunteer_hours.payment_settled", resourceId: id }, select: { after: true } });
+  const byOfficer = settled.some((e) => {
+    const after = e.after as { settledBy?: string; result?: string } | null;
+    return after?.settledBy === "officer" && after.result === "PAID";
+  });
+  if (!byOfficer) return;
+  if (stripePaymentId !== enteredPaymentId) {
+    await flagPayment({
+      organizationId,
+      requirementPeriodId,
+      householdId,
+      description: `Stripe confirms payment ${stripePaymentId} for ${entityType === "pta_volunteer_buyout_purchase" ? "purchase" : "charge"} ${id}, but an officer entered ${enteredPaymentId}. Check which payment it is, and whether one needs a refund.`,
+      sourceType: "paymentIdMismatch",
+      sourceId: id,
+    });
+    return;
+  }
+  const done = await prisma.auditEvent.findFirst({ where: { organizationId, action: STRIPE_CONFIRMED, resourceId: id }, select: { id: true } });
+  if (!done) await createAuditEvent({ organizationId, action: STRIPE_CONFIRMED, entityType, entityId: id, metadata: { stripePaymentId } });
+}

@@ -6,7 +6,7 @@ import { recordVolunteerAssessmentPayment } from "./assessment-payments";
 import { postRefund, unfinishedRefund } from "./corrections";
 import { postLedgerEntry } from "./ledger";
 import { closePaymentPage, isAccountLost, paidAmounts, StripeAccountLost, stripeForAccount, tryAgain } from "./payment-pages";
-import { dollars, UNCHECKED } from "./payment-review";
+import { dollars, STRIPE_CONFIRMED, UNCHECKED } from "./payment-review";
 import { recordVolunteerBuyoutPurchase } from "./purchases";
 
 /**
@@ -457,11 +457,15 @@ export async function listVolunteerPayments(organizationId: string, requirementP
 
   // Online payments an officer entered because Stripe couldn't be asked: Stripe never confirmed them.
   const settled = await prisma.auditEvent.findMany({
-    where: { organizationId, action: "pta.volunteer_hours.payment_settled", resourceId: { in: [...purchases, ...allCharges].map((p) => p.id) } },
-    select: { resourceId: true, after: true },
+    where: { organizationId, action: { in: ["pta.volunteer_hours.payment_settled", STRIPE_CONFIRMED] }, resourceId: { in: [...purchases, ...allCharges].map((p) => p.id) } },
+    select: { resourceId: true, action: true, after: true },
   });
+  const confirmedLater = new Set(settled.filter((e) => e.action === STRIPE_CONFIRMED).map((e) => e.resourceId));
   const unverified = new Set(
-    settled.filter((e) => (e.after as { settledBy?: string; result?: string } | null)?.settledBy === "officer" && (e.after as { result?: string }).result === "PAID").map((e) => e.resourceId)
+    settled
+      .filter((e) => (e.after as { settledBy?: string; result?: string } | null)?.settledBy === "officer" && (e.after as { result?: string }).result === "PAID")
+      .map((e) => e.resourceId)
+      .filter((id) => !confirmedLater.has(id))
   );
   const review = new Set(
     (

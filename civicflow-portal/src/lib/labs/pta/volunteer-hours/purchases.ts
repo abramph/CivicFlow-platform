@@ -10,7 +10,7 @@ import { PtaError } from "../errors";
 import { resolveLockedOrFreshQuote } from "./elections";
 import { postLedgerEntry } from "./ledger";
 import { closePaymentPage, isStarting, paidAmounts, paymentPageExpiry, readPaymentPage, stripeForAccount, tryAgain } from "./payment-pages";
-import { checkingPayment, dollars, flagIfPaidTooMuch, flagPayment, minutesRequired } from "./payment-review";
+import { checkingPayment, dollars, flagIfPaidTooMuch, flagPayment, minutesRequired, noteStripeConfirmation } from "./payment-review";
 
 /**
  * Replaces a family's unfinished purchases.
@@ -445,6 +445,14 @@ export async function recordVolunteerBuyoutPurchase(input: {
     // An earlier attempt may have stopped between completing the purchase and
     // posting it (before both were saved together). Posting again is harmless.
     if (purchase.status === "COMPLETED" && purchase.providerSessionId === input.providerSessionId) await postStripePurchaseEntries(purchase);
+    if (purchase.providerSessionId === input.providerSessionId) {
+      await noteStripeConfirmation({
+        ...purchase,
+        entityType: "pta_volunteer_buyout_purchase",
+        enteredPaymentId: purchase.providerPaymentIntentId,
+        stripePaymentId: input.providerPaymentIntentId,
+      });
+    }
     return { outcome: "ALREADY_RECORDED" };
   }
 

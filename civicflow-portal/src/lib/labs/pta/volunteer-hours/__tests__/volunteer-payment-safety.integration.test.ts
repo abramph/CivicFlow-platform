@@ -1355,6 +1355,33 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       });
 
 
+      it("shows an officer-entered payment as confirmed once Stripe confirms the same payment, and flags a different one", async () => {
+        const { listVolunteerPayments, settlePayment } = await recovery();
+        const confirmationOf = async (id: string) => (await listVolunteerPayments(orgId, periodId)).history.find((h) => h.id === id)?.confirmation;
+        const { id, page } = await stale();
+        stripe.fail.accountLost = true;
+        const real = `pi_real${householdId}`;
+        await settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId: real }, actor);
+        expect(await confirmationOf(id)).toBe("OFFICER_UNVERIFIED");
+        stripe.fail.accountLost = false;
+        stripe.pay(page.url);
+        page.payment_intent = real;
+        await deliver(page);
+        await deliver(page, `evt_again_${page.id}`);
+        expect(await confirmationOf(id)).toBe("STRIPE");
+        expect(await prisma.auditEvent.count({ where: { organizationId: orgId, action: "pta.volunteer_hours.payment_confirmed_by_stripe", resourceId: id } })).toBe(1);
+
+        householdId = (await prisma.ptaHousehold.create({ data: { organizationId: orgId, displayName: `Other ${Math.random()}`, status: "ACTIVE", schoolYear: "2026-2027" } })).id;
+        const second = await stale();
+        stripe.fail.accountLost = true;
+        await settlePayment(orgId, { kind: "purchase", id: second.id, outcome: "PAID", evidence, stripePaymentId: `pi_typo${householdId}` }, actor);
+        stripe.fail.accountLost = false;
+        stripe.pay(second.page.url);
+        await deliver(second.page);
+        expect(await confirmationOf(second.id)).toBe("OFFICER_UNVERIFIED");
+        expect((await flags()).map((f: { sourceType: string }) => f.sourceType)).toEqual(["paymentIdMismatch"]);
+      });
+
       it("marks a charge whose payment needs checking", async () => {
         const { id } = await newCharge();
         const page = stripe.pay((await startCharge(id)).url);
