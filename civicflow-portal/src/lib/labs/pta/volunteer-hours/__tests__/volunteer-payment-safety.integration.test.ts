@@ -951,6 +951,20 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect(events[0]).toMatchObject({ actorId: actor.userId, after: expect.objectContaining({ evidence, stripeRefundId: made.id, cents: 12_500 }) });
       });
 
+      it("a halfway refund settled with two different refund IDs at once is taken back once", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id, providerPaymentIntentId: pi }] = await purchases();
+        await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id }, data: { refundedAmountCents: 12_500, refundedMinutes: 600 } });
+        const made = (n: number) => ({ id: `re_two${n}${householdId}`, payment_intent: pi, amount: 12_500, metadata: {}, status: "succeeded" });
+        stripe.refunds.push(made(1), made(2));
+        const { settleRefund } = await recovery();
+        for (let round = 0; round < 5; round++) {
+          await Promise.allSettled([1, 2, 1, 2].map((n) => settleRefund(orgId, { purchaseId: id, outcome: "SENT", evidence, stripeRefundId: made(n).id }, actor)));
+        }
+        expect(await ledger("REFUND")).toHaveLength(1);
+        expect(await minutes()).toBe(600);
+      });
+
       it("cancelling a halfway refund leaves Stripe's own refunds on the review list", async () => {
         await recordPurchase(stripe.pay((await start()).url));
         const [{ id, providerPaymentIntentId: pi }] = await purchases();

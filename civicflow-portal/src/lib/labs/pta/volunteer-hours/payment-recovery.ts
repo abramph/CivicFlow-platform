@@ -225,6 +225,13 @@ export async function settleRefund(organizationId: string, input: SettleRefundIn
   }
 
   await prisma.$transaction(async (tx) => {
+    // Finishing a refund leaves the purchase as it is, so its row alone can't
+    // stop two refund IDs at once: hold it, and look at the ledger again.
+    await tx.$queryRaw`SELECT id FROM "PtaVolunteerBuyoutPurchase" WHERE id = ${purchase.id} FOR UPDATE`;
+    if (unfinished) {
+      const still = await unfinishedRefund(purchase, tx);
+      if (still?.cents !== unfinished.cents || still?.minutes !== unfinished.minutes) throw tryAgain("This refund was just settled. Reload the page.");
+    }
     if (input.outcome === "SENT") {
       const posted = await tx.ptaVolunteerLedgerEntry.findFirst({
         where: { organizationId, sourceType: "buyoutPurchaseRefundPayment", sourceId: refundId },
