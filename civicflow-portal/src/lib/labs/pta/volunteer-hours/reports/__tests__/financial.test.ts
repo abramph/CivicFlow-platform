@@ -20,6 +20,10 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+vi.mock("../../payment-recovery", () => ({
+  paymentStates: async () => ({ confirmation: () => "STRIPE" }),
+}));
+
 const HOUSEHOLD = { id: "hh-1", displayName: "The Smiths" };
 const RECORDER = { id: "user-1", displayName: "Officer Jones", email: "officer@example.com" };
 

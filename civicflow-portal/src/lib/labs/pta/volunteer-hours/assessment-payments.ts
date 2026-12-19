@@ -170,7 +170,8 @@ export async function createVolunteerAssessmentCheckout(
 
 export type RecordAssessmentPaymentOutcome = { outcome: "RECORDED" } | { outcome: "ALREADY_RECORDED" } | { outcome: "REJECTED"; reason: string };
 
-async function postStripeAssessmentEntry(charge: PtaVolunteerAssessmentCharge, amountCents: number, tx?: Prisma.TransactionClient) {
+/** officerAnswer: settled by officers because Stripe couldn't be asked; the ledger says so. */
+async function postStripeAssessmentEntry(charge: PtaVolunteerAssessmentCharge, amountCents: number, tx?: Prisma.TransactionClient, officerAnswer = false) {
   await postLedgerEntry({
     tx,
     organizationId: charge.organizationId,
@@ -181,7 +182,7 @@ async function postStripeAssessmentEntry(charge: PtaVolunteerAssessmentCharge, a
     approvalStatus: "APPROVED",
     sourceType: "assessmentChargePayment",
     sourceId: charge.id,
-    description: "Volunteer hour assessment payment (Stripe)",
+    description: officerAnswer ? "Volunteer hour assessment payment (Stripe, manually verified by two officers, not confirmed by Stripe)" : "Volunteer hour assessment payment (Stripe)",
   });
 }
 
@@ -289,7 +290,7 @@ export async function recordVolunteerAssessmentPayment(input: {
       },
     });
     if (updated.count === 0) return false;
-    await postStripeAssessmentEntry(charge, creditedCents, tx);
+    await postStripeAssessmentEntry(charge, creditedCents, tx, input.officerAnswer);
     await createAuditEvent({
       organizationId: charge.organizationId,
       action: "pta.volunteer_hours.assessment_paid",

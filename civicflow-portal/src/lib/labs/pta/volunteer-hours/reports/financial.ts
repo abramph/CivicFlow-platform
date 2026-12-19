@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { paymentStates } from "../payment-recovery";
 import { buildReportInfo, emptySummaryTotals, STANDARD_CALCULATION_NOTES } from "./shared";
 import type { ReportColumn } from "./xlsx-builder";
 import type { ReportData, VolunteerReportFilters } from "./types";
@@ -69,6 +70,11 @@ export async function buildFinancialReportData(
   const householdById = new Map(households.map((h) => [h.id, h.displayName]));
   const recorderById = new Map(recorders.map((u) => [u.id, u.displayName || u.email]));
 
+  // A payment officers settled because Stripe couldn't be asked is never shown as plain Stripe.
+  const { confirmation } = await paymentStates(organizationId, [...purchases, ...charges].map((p) => p.id));
+  const method = (p: { id: string; paymentMethod: string | null }, fallback: string) =>
+    p.paymentMethod === "STRIPE" ? (METHOD_LABEL[confirmation(p)] ?? "STRIPE") : (p.paymentMethod ?? fallback);
+
   const rows: FinancialTransactionRow[] = [];
 
   for (const p of purchases) {
@@ -91,7 +97,7 @@ export async function buildFinancialReportData(
       amountPaidCents: paidCents,
       refundedCents: p.refundedAmountCents,
       outstandingCents: 0,
-      paymentMethod: p.paymentMethod,
+      paymentMethod: method(p, p.paymentMethod),
       status: p.status,
       recordedByName: p.recordedByUserId ? (recorderById.get(p.recordedByUserId) ?? p.recordedByUserId) : null,
     });
@@ -117,7 +123,7 @@ export async function buildFinancialReportData(
       amountPaidCents: c.amountPaidCents,
       refundedCents: c.refundedCents,
       outstandingCents: outstanding,
-      paymentMethod: c.paymentMethod ?? "UNPAID",
+      paymentMethod: method(c, "UNPAID"),
       status: c.status,
       recordedByName: c.recordedByUserId ? (recorderById.get(c.recordedByUserId) ?? c.recordedByUserId) : null,
     });
@@ -153,6 +159,11 @@ export async function buildFinancialReportData(
   return { info, summary, rows };
 }
 
+const METHOD_LABEL: Partial<Record<string, string>> = {
+  MANUALLY_VERIFIED: "STRIPE (manually verified by two officers, not confirmed by Stripe)",
+  MANUALLY_VERIFIED_ONE_OFFICER: "STRIPE (manually verified by one officer, before two-officer approval, not confirmed by Stripe)",
+};
+
 export const FINANCIAL_COLUMNS: ReportColumn<FinancialTransactionRow>[] = [
   { header: "Family", format: "text", width: 24, getValue: (r) => r.householdDisplayName },
   { header: "Transaction type", format: "text", width: 18, getValue: (r) => r.transactionType },
@@ -166,7 +177,7 @@ export const FINANCIAL_COLUMNS: ReportColumn<FinancialTransactionRow>[] = [
   { header: "Amount paid", format: "currency", width: 12, getValue: (r) => r.amountPaidCents },
   { header: "Refunded", format: "currency", width: 12, getValue: (r) => r.refundedCents },
   { header: "Outstanding", format: "currency", width: 12, getValue: (r) => r.outstandingCents },
-  { header: "Payment method", format: "text", width: 14, getValue: (r) => r.paymentMethod },
+  { header: "Payment method", format: "text", width: 40, getValue: (r) => r.paymentMethod },
   { header: "Status", format: "text", width: 12, getValue: (r) => r.status },
   { header: "Recorded by", format: "text", width: 18, getValue: (r) => r.recordedByName },
 ];

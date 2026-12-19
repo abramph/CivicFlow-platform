@@ -394,7 +394,8 @@ export async function createVolunteerBuyoutCheckout(
 export type RecordPurchaseOutcome = { outcome: "RECORDED" } | { outcome: "ALREADY_RECORDED" } | { outcome: "REJECTED"; reason: string };
 
 /** The two ledger lines of a paid purchase. Posting them again changes nothing: entries are unique per purchase. */
-async function postStripePurchaseEntries(purchase: PtaVolunteerBuyoutPurchase, tx?: Prisma.TransactionClient) {
+/** officerAnswer: settled by officers because Stripe couldn't be asked; the ledger says so. */
+async function postStripePurchaseEntries(purchase: PtaVolunteerBuyoutPurchase, tx?: Prisma.TransactionClient, officerAnswer = false) {
   const entry = {
     organizationId: purchase.organizationId,
     requirementPeriodId: purchase.requirementPeriodId,
@@ -416,7 +417,7 @@ async function postStripePurchaseEntries(purchase: PtaVolunteerBuyoutPurchase, t
     entryType: "PAYMENT_ELECTRONIC",
     amountCents: purchase.totalCents,
     sourceType: "buyoutPurchasePayment",
-    description: "Volunteer hour buyout payment (Stripe)",
+    description: officerAnswer ? "Volunteer hour buyout payment (Stripe, manually verified by two officers, not confirmed by Stripe)" : "Volunteer hour buyout payment (Stripe)",
   });
 }
 
@@ -496,7 +497,7 @@ export async function recordVolunteerBuyoutPurchase(input: {
     });
     if (updated.count === 0) return false;
 
-    await postStripePurchaseEntries(purchase, tx);
+    await postStripePurchaseEntries(purchase, tx, input.officerAnswer);
     await createAuditEvent({
       organizationId: purchase.organizationId,
       action: "pta.volunteer_hours.purchase_completed",

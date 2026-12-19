@@ -1032,6 +1032,11 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       expect((await charge(id)).status).toBe("PAID");
       const listed = (await (await raw()).listVolunteerPayments(orgId, periodId)).charges.find((c) => c.id === id);
       expect(listed).toMatchObject({ display: "MANUALLY_VERIFIED" });
+      const line = await prisma.ptaVolunteerLedgerEntry.findFirstOrThrow({ where: { sourceType: "assessmentChargePayment", sourceId: id } });
+      expect(line.description).toBe("Volunteer hour assessment payment (Stripe, manually verified by two officers, not confirmed by Stripe)");
+      const { buildFinancialReportData } = await import("../reports/financial");
+      const report = await buildFinancialReportData(orgId, { requirementPeriodId: periodId, householdId }, "Test");
+      expect(report.rows.find((r) => r.transactionId === id)?.paymentMethod).toBe("STRIPE (manually verified by two officers, not confirmed by Stripe)");
     });
 
     it("so do refunds Stripe can't confirm", async () => {
@@ -1063,6 +1068,32 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       await prisma.auditEvent.update({ where: { id: settled.id }, data: { after: rest as object } });
       expect((await (await raw()).listVolunteerPayments(orgId, periodId)).history.find((h) => h.id === id)?.display).toBe("MANUALLY_VERIFIED_ONE_OFFICER");
       expect(await panel()).toMatchObject({ display: "MANUALLY_VERIFIED_ONE_OFFICER" });
+    });
+
+    it("the financial report and the ledger never show an officer-verified payment as plain Stripe", async () => {
+      const report = async () => {
+        const { buildFinancialReportData, FINANCIAL_COLUMNS } = await import("../reports/financial");
+        const data = await buildFinancialReportData(orgId, { requirementPeriodId: periodId, householdId }, "Test");
+        const column = FINANCIAL_COLUMNS.find((c) => c.header === "Payment method")!;
+        return (id: string) => column.getValue(data.rows.find((r) => r.transactionId === id)!);
+      };
+      // Stripe's own confirmation stays plain.
+      await recordPurchase(stripe.pay((await start()).url));
+      const [byStripe] = await purchases();
+      expect((await report())(byStripe.id)).toBe("STRIPE");
+      expect((await ledger("PAYMENT_ELECTRONIC"))[0].description).toBe("Volunteer hour buyout payment (Stripe)");
+      await prisma.ptaVolunteerLedgerEntry.deleteMany({ where: { householdId } });
+      await prisma.ptaVolunteerBuyoutPurchase.deleteMany({ where: { householdId } });
+
+      // Settled by two officers.
+      const { id } = await stranded();
+      await decide(await propose(id), "APPROVE", checker);
+      expect((await report())(id)).toBe("STRIPE (manually verified by two officers, not confirmed by Stripe)");
+      expect((await ledger("PAYMENT_ELECTRONIC"))[0].description).toMatch(/\(Stripe, manually verified by two officers, not confirmed by Stripe\)$/);
+
+      // Settled by one officer before two-officer approval.
+      await prisma.auditEvent.updateMany({ where: { organizationId: orgId, resourceId: id, action: "pta.volunteer_hours.payment_settled" }, data: { after: { settledBy: "officer", result: "PAID" } } });
+      expect((await report())(id)).toBe("STRIPE (manually verified by one officer, before two-officer approval, not confirmed by Stripe)");
     });
 
     it("keeps the approver's notes with the approval", async () => {
