@@ -117,7 +117,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
   const [form, setForm] = useState<Record<string, string>>({});
   const value = (key: string) => form[key] ?? "";
   const input = (key: string, label: string, placeholder = "") => (
-    <label className="block flex-1 space-y-1 text-xs font-medium text-slate-900">
+    <label className="block min-w-[10rem] flex-1 space-y-1 text-xs font-medium text-slate-900">
       <span>{label}</span>
       <input value={value(key)} placeholder={placeholder} onChange={(e) => setForm({ ...form, [key]: e.target.value })} className={field} />
     </label>
