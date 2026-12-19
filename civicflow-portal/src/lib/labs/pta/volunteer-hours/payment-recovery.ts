@@ -87,6 +87,15 @@ async function loadAttempt(organizationId: string, kind: PaymentKind, id: string
       throw tryAgain(`This payment was already settled as ${settled === "FAILED" ? "not paid" : "paid"}. Reload the page.`);
     }
   }
+  if (row && kind === "charge" && !sessionId) {
+    // The charge is still owed, but its last online payment was just settled as not paid.
+    const last = await prisma.auditEvent.findFirst({
+      where: { organizationId, action: "pta.volunteer_hours.payment_settled", resource: "pta_volunteer_assessment_charge", resourceId: id },
+      orderBy: { createdAt: "desc" },
+      select: { after: true },
+    });
+    if ((last?.after as { result?: string } | null)?.result === "NOT_PAID") throw tryAgain("This payment was already settled as not paid. Reload the page.");
+  }
   if (!row || !row.stripeConnectedAccountId || !sessionId) throw invalid("There is no unsettled online payment here. Reload the page.");
   const totalCents = record?.totalCents ?? ("totalCents" in row ? row.totalCents : row.amountCents - row.amountPaidCents);
   return { row, account: row.stripeConnectedAccountId, record, sessionId, totalCents, startedAt: (record ?? row).createdAt };
