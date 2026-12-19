@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 export interface VolunteerPayments {
   toSettle: { kind: "purchase" | "charge"; id: string; family: string; cents: number; since: string; state: "ACCOUNT_LOST" | "BANK_PROCESSING" | "UNCONFIRMED" }[];
   unfinishedRefunds: { purchaseId: string; family: string; cents: number; minutes: number }[];
+  failedRefunds: { purchaseId: string; refundId: string; family: string; cents: number }[];
   history: {
     id: string;
     family: string;
@@ -73,7 +74,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
     }
   }
 
-  const { toSettle, unfinishedRefunds, history, dailyCheck } = payments;
+  const { toSettle, unfinishedRefunds, failedRefunds, history, dailyCheck } = payments;
   return (
     <div className="space-y-5">
       {message ? (
@@ -84,7 +85,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
 
       <section className="space-y-2">
         <h3 className="text-sm font-semibold text-slate-900">Payments to settle</h3>
-        {toSettle.length + unfinishedRefunds.length === 0 ? <p className="text-sm text-slate-600">Nothing to settle.</p> : null}
+        {toSettle.length + unfinishedRefunds.length + failedRefunds.length === 0 ? <p className="text-sm text-slate-600">Nothing to settle.</p> : null}
         {toSettle.map((p) => (
           <div key={p.id} className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-slate-900">
             <p className="font-semibold">
@@ -152,6 +153,33 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
                     {outcome === "SENT" ? "It was sent" : "It was not sent"}
                   </button>
                 ))}
+              </div>
+            ) : null}
+          </div>
+        ))}
+        {failedRefunds.map((r) => (
+          <div key={r.refundId} className="space-y-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-slate-900">
+            <p className="font-semibold">
+              {r.family}: refund of {money(r.cents)} failed in Stripe
+            </p>
+            <p>The family didn&apos;t get this money, but its hours were taken back. Recording the failure gives the hours back; then refund it again, or pay it another way.</p>
+            {canRefund ? (
+              <div className="flex flex-wrap items-end gap-2">
+                {input(`${r.refundId}:evidence`, "What you checked, and what it showed")}
+                <button
+                  type="button"
+                  className={button}
+                  disabled={pending || value(`${r.refundId}:evidence`).trim().length < 10}
+                  onClick={() =>
+                    send(
+                      "payments/settle-refund",
+                      { purchaseId: r.purchaseId, outcome: "FAILED", evidence: value(`${r.refundId}:evidence`), stripeRefundId: r.refundId },
+                      () => "Failed refund recorded. The hours and the amount are back on the purchase."
+                    )
+                  }
+                >
+                  Record that this refund failed
+                </button>
               </div>
             ) : null}
           </div>

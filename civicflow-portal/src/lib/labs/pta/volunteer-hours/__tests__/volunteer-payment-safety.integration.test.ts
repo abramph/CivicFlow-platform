@@ -962,6 +962,34 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect((await listVolunteerPayments(orgId, periodId, Date.now() + 15 * 60_000)).unfinishedRefunds.filter((r) => r.purchaseId === id)).toHaveLength(1);
       });
 
+      it("a refund that failed in Stripe later can be recorded as failed, once, and refunded again", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id }] = await purchases();
+        const { refundPurchasedHours } = await import("../corrections");
+        await refundPurchasedHours(orgId, id, { refundMinutes: 1200, refundAmountCents: 25_000, refundedSoFarCents: 0, reason: "moved away" }, actor);
+        const refund = stripe.refunds.at(-1)!;
+        const { settleRefund, listVolunteerPayments } = await recovery();
+        const failed = { purchaseId: id, outcome: "FAILED" as const, evidence, stripeRefundId: refund.id };
+        await expect(settleRefund(orgId, failed, actor)).rejects.toThrow(/doesn't show this refund as failed/);
+        refund.status = "failed";
+        await daily();
+        const failedHere = async () => (await listVolunteerPayments(orgId, periodId)).failedRefunds.filter((r) => r.purchaseId === id);
+        expect(await failedHere()).toMatchObject([{ refundId: refund.id, cents: 25_000 }]);
+        const results = await Promise.allSettled(Array.from({ length: 5 }, () => settleRefund(orgId, failed, actor)));
+        expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect(await minutes()).toBe(1200);
+        expect((await purchases())[0]).toMatchObject({ status: "COMPLETED", refundedAmountCents: 0, refundedMinutes: 0 });
+        expect((await flags()).filter((f: { status: string; flagType: string }) => f.status === "OPEN" && f.flagType === "PAYMENT_NEEDS_REVIEW")).toEqual([]);
+        expect(await failedHere()).toHaveLength(0);
+        const totals = await (await import("../ledger")).getHouseholdLedgerTotals(orgId, periodId, householdId);
+        expect(totals.refundedCents).toBe(0);
+        await daily();
+        expect(await minutes()).toBe(1200);
+        await refundPurchasedHours(orgId, id, { refundMinutes: 1200, refundAmountCents: 25_000, refundedSoFarCents: 0, reason: "moved away" }, actor);
+        expect(stripe.refunds.filter((r) => r.status === "succeeded")).toHaveLength(1);
+        expect(await minutes()).toBe(0);
+      });
+
       it("a halfway refund settled with two different refund IDs at once is taken back once", async () => {
         await recordPurchase(stripe.pay((await start()).url));
         const [{ id, providerPaymentIntentId: pi }] = await purchases();

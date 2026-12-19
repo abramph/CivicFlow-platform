@@ -12,7 +12,7 @@ type Household = { organizationId: string; requirementPeriodId: string; househol
 export async function flagPayment(
   input: Household & { description: string; sourceType: string; sourceId: string },
   tx?: Prisma.TransactionClient
-) {
+): Promise<void> {
   if (!tx) return prisma.$transaction((t) => flagPayment(input, t));
   const db = tx;
   const { organizationId, requirementPeriodId, householdId, description, sourceType, sourceId } = input;
@@ -153,7 +153,7 @@ export async function flagRefundFailed(input: { organizationId: string; refundId
   if (!entry) return;
   await flagPayment({
     ...entry,
-    description: `A refund of ${dollars(input.cents)} (${input.refundId}) failed after it was recorded: the family didn't get the money, but its hours were taken back. Pay the refund another way. Don't send it again here.`,
+    description: `A refund of ${dollars(input.cents)} (${input.refundId}) failed after it was recorded: the family didn't get the money, but its hours were taken back. Record it as failed under "Payments to settle", which gives the hours back; then refund it again or pay it another way.`,
     sourceType: "stripeRefundFailed",
     sourceId: input.refundId,
   });

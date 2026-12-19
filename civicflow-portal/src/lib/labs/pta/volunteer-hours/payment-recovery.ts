@@ -4,8 +4,9 @@ import { prisma } from "@/lib/prisma";
 import { PtaError } from "../errors";
 import { recordVolunteerAssessmentPayment } from "./assessment-payments";
 import { postRefund, unfinishedRefund } from "./corrections";
+import { postLedgerEntry } from "./ledger";
 import { closePaymentPage, isAccountLost, paidAmounts, StripeAccountLost, stripeForAccount, tryAgain } from "./payment-pages";
-import { UNCHECKED } from "./payment-review";
+import { dollars, UNCHECKED } from "./payment-review";
 import { recordVolunteerBuyoutPurchase } from "./purchases";
 
 /**
@@ -175,8 +176,8 @@ export async function settlePayment(organizationId: string, input: SettlePayment
 
 export interface SettleRefundInput {
   purchaseId: string;
-  /** SENT: the refund exists in Stripe. NOT_SENT: it was never made. */
-  outcome: "SENT" | "NOT_SENT";
+  /** SENT: the refund exists in Stripe. NOT_SENT: it was never made. FAILED: it was recorded here, then failed in Stripe. */
+  outcome: "SENT" | "NOT_SENT" | "FAILED";
   evidence: string;
   /** The refund's ID in Stripe. Needed for SENT. */
   stripeRefundId?: string | null;
@@ -194,6 +195,10 @@ export async function settleRefund(organizationId: string, input: SettleRefundIn
   });
   if (!purchase?.providerPaymentIntentId || !purchase.stripeConnectedAccountId) throw invalid("Online purchase not found in this organization.");
   await assertNotOwnFamily(organizationId, purchase.householdId, actor);
+  if (input.outcome === "FAILED") {
+    const online = { ...purchase, providerPaymentIntentId: purchase.providerPaymentIntentId, stripeConnectedAccountId: purchase.stripeConnectedAccountId };
+    return settleFailedRefund(online, input.stripeRefundId?.trim() ?? "", evidence, actor);
+  }
 
   const refundId = input.stripeRefundId?.trim() ?? "";
   if (input.outcome === "SENT" && !/^(re|pyr)_[A-Za-z0-9]{8,}$/.test(refundId)) throw invalid("Enter the refund ID from Stripe. It starts with re_ or pyr_.");
@@ -284,6 +289,77 @@ export async function settleRefund(organizationId: string, input: SettleRefundIn
   return { settledBy, outcome: input.outcome, minutes, cents };
 }
 
+/**
+ * A refund that was recorded here, with its hours taken back, and that failed
+ * in Stripe later: the family has neither the money nor the hours. Puts both
+ * back on the purchase, with ledger lines that undo the refund's own, so that
+ * it can be refunded again. Never sends money.
+ */
+async function settleFailedRefund(
+  purchase: PtaVolunteerBuyoutPurchase & { providerPaymentIntentId: string; stripeConnectedAccountId: string },
+  refundId: string,
+  evidence: string,
+  actor: Actor
+) {
+  const { organizationId } = purchase;
+  const lines = await prisma.ptaVolunteerLedgerEntry.findMany({
+    where: { organizationId, sourceId: refundId, sourceType: { in: ["buyoutPurchaseRefund", "buyoutPurchaseRefundPayment"] }, reversalOf: { sourceType: "buyoutPurchase", sourceId: purchase.id } },
+  });
+  const cents = lines.find((l) => l.entryType === "REFUND")?.amountCents ?? 0;
+  const minutes = lines.find((l) => l.entryType === "PURCHASE_REFUND")?.minutes ?? 0;
+  if (!refundId || cents <= 0) throw invalid("That refund isn't recorded for this purchase.");
+
+  let settledBy: "stripe" | "officer" = "stripe";
+  try {
+    const stripe = await stripeForAccount(purchase.stripeConnectedAccountId);
+    const refunds = (await stripe.refunds.list({ payment_intent: purchase.providerPaymentIntentId, limit: 100 }, { stripeAccount: purchase.stripeConnectedAccountId })).data;
+    const refund = refunds.find((r) => r.id === refundId);
+    if (refund?.status !== "failed" && refund?.status !== "canceled") throw invalid("Stripe doesn't show this refund as failed.");
+  } catch (error) {
+    if (!isAccountLost(error)) throw error;
+    settledBy = "officer";
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "PtaVolunteerBuyoutPurchase" WHERE id = ${purchase.id} FOR UPDATE`;
+    const undone = await tx.ptaVolunteerLedgerEntry.findFirst({ where: { organizationId, sourceType: "buyoutPurchaseRefundFailed", sourceId: refundId }, select: { id: true } });
+    if (undone) throw invalid("That failed refund is already recorded.");
+    const now = await tx.ptaVolunteerBuyoutPurchase.findUniqueOrThrow({ where: { id: purchase.id } });
+    if (now.refundedAmountCents < cents || now.refundedMinutes < minutes) throw tryAgain("This purchase just changed. Reload the page.");
+    await tx.ptaVolunteerBuyoutPurchase.update({
+      where: { id: purchase.id },
+      data: { refundedAmountCents: now.refundedAmountCents - cents, refundedMinutes: now.refundedMinutes - minutes, status: "COMPLETED" },
+    });
+    const reversed = lines[0].reversalOfId;
+    const entry = {
+      organizationId,
+      requirementPeriodId: purchase.requirementPeriodId,
+      householdId: purchase.householdId,
+      approvalStatus: "APPROVED" as const,
+      sourceType: "buyoutPurchaseRefundFailed",
+      sourceId: refundId,
+      reason: evidence,
+      createdByUserId: actor.userId,
+      reversalOfId: reversed,
+      tx,
+    };
+    await postLedgerEntry({ ...entry, entryType: "PURCHASE_REFUND", minutes: -minutes, amountCents: -cents, description: `Refund ${refundId} failed: ${(minutes / 60).toString()}h given back` });
+    await postLedgerEntry({ ...entry, entryType: "REFUND", amountCents: -cents, description: `Refund ${refundId} failed: ${dollars(cents)} not returned` });
+    await resolveFlags(tx, organizationId, { sourceType: "stripeRefundFailed", sourceId: refundId }, `Refund failed; recorded. ${evidence}`, actor);
+    await createAuditEvent({
+      organizationId,
+      actorUserId: actor.userId,
+      actorEmail: actor.userEmail ?? null,
+      action: "pta.volunteer_hours.refund_settled",
+      entityType: "pta_volunteer_buyout_purchase",
+      entityId: purchase.id,
+      metadata: { settledBy, outcome: "FAILED", evidence, stripeRefundId: refundId, minutes, cents },
+      tx,
+    });
+  });
+  return { settledBy, outcome: "FAILED" as const, minutes, cents };
+}
+
 /** Everything an officer needs to see about this period's payments. Changes nothing and doesn't ask Stripe. */
 export async function listVolunteerPayments(organizationId: string, requirementPeriodId: string, now = Date.now()) {
   const where = { organizationId, requirementPeriodId };
@@ -329,6 +405,16 @@ export async function listVolunteerPayments(organizationId: string, requirementP
     if (missing) unfinishedRefunds.push({ purchaseId: purchase.id, family: purchase.household.displayName, ...missing });
   }
 
+  // Refunds recorded here that failed in Stripe later.
+  const failedFlags = await prisma.ptaVolunteerReviewFlag.findMany({ where: { ...where, sourceType: "stripeRefundFailed", status: "OPEN" }, select: { sourceId: true } });
+  const failedLines = await prisma.ptaVolunteerLedgerEntry.findMany({
+    where: { organizationId, entryType: "REFUND", sourceType: "buyoutPurchaseRefundPayment", sourceId: { in: failedFlags.map((f) => f.sourceId!).filter(Boolean) } },
+    include: { reversalOf: { select: { sourceId: true } }, household },
+  });
+  const failedRefunds = failedLines.flatMap((l) =>
+    l.reversalOf?.sourceId ? [{ purchaseId: l.reversalOf.sourceId, refundId: l.sourceId!, family: l.household.displayName, cents: l.amountCents ?? 0 }] : []
+  );
+
   const job = await prisma.scheduledJob.findUnique({
     where: { key: "volunteer-payment-check" },
     select: { enabled: true, paused: true, lastSuccessAt: true, lastStatus: true },
@@ -336,6 +422,7 @@ export async function listVolunteerPayments(organizationId: string, requirementP
   return {
     toSettle,
     unfinishedRefunds,
+    failedRefunds,
     history: purchases.map((p) => ({
       id: p.id,
       family: p.household.displayName,

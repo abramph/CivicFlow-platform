@@ -6,7 +6,7 @@ import { parseJsonBody, z } from "@/lib/validation";
 
 const bodySchema = z.object({
   purchaseId: z.string().min(1).max(100),
-  outcome: z.enum(["SENT", "NOT_SENT"]),
+  outcome: z.enum(["SENT", "NOT_SENT", "FAILED"]),
   evidence: z.string().min(10).max(2000),
   stripeRefundId: z.string().max(100).nullable().optional(),
   refundMinutes: z.number().int().min(1).max(100_000).optional(),
