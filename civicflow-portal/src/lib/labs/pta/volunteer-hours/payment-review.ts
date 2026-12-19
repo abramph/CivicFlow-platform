@@ -13,9 +13,12 @@ export async function flagPayment(
   input: Household & { description: string; sourceType: string; sourceId: string },
   tx?: Prisma.TransactionClient
 ) {
-  const db = tx ?? prisma;
+  if (!tx) return prisma.$transaction((t) => flagPayment(input, t));
+  const db = tx;
   const { organizationId, requirementPeriodId, householdId, description, sourceType, sourceId } = input;
   const flagType = "PAYMENT_NEEDS_REVIEW" as const;
+  // The webhook and the daily check can find the same problem at the same moment.
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`volunteer-flag:${organizationId}:${sourceType}:${sourceId}`}, 0))`;
   const existing = await db.ptaVolunteerReviewFlag.findFirst({
     where: { organizationId, flagType, sourceType, sourceId },
     select: { id: true },

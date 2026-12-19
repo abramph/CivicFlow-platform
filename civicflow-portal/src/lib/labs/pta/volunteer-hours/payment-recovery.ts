@@ -44,10 +44,27 @@ async function resolveFlags(
   notes: string,
   actor: Actor
 ) {
-  await db.ptaVolunteerReviewFlag.updateMany({
+  const open = await db.ptaVolunteerReviewFlag.findMany({
     where: { organizationId, status: "OPEN", flagType: "PAYMENT_NEEDS_REVIEW", ...where },
-    data: { status: "RESOLVED", resolvedByUserId: actor.userId, resolvedAt: new Date(), resolutionNotes: notes },
+    select: { id: true },
   });
+  for (const { id } of open) {
+    const { count } = await db.ptaVolunteerReviewFlag.updateMany({
+      where: { id, status: "OPEN" },
+      data: { status: "RESOLVED", resolvedByUserId: actor.userId, resolvedAt: new Date(), resolutionNotes: notes },
+    });
+    if (count === 0) continue;
+    await createAuditEvent({
+      organizationId,
+      actorUserId: actor.userId,
+      actorEmail: actor.userEmail ?? null,
+      action: "pta.volunteer_hours.review_flag_resolved",
+      entityType: "pta_volunteer_review_flag",
+      entityId: id,
+      metadata: { resolutionNotes: notes },
+      tx: db,
+    });
+  }
 }
 
 async function loadAttempt(organizationId: string, kind: PaymentKind, id: string) {

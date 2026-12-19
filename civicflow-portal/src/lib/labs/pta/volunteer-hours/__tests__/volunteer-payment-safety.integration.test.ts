@@ -1107,6 +1107,28 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       });
     });
 
+    describe("review list", () => {
+      it("puts a problem found twice at the same moment on the list once", async () => {
+        const { flagPayment } = await import("../payment-review");
+        const input = { organizationId: orgId, requirementPeriodId: periodId, householdId, description: "Check this payment", sourceType: "stripeRefund", sourceId: `pi_same${householdId}:500` };
+        await Promise.all(Array.from({ length: 10 }, () => flagPayment(input)));
+        expect(await flags()).toHaveLength(1);
+      });
+
+      it("keeps an audit row for each item a settlement resolves", async () => {
+        const { id } = await stale();
+        stripe.fail.accountLost = true;
+        await daily();
+        const [flag] = await flags();
+        const { settlePayment } = await recovery();
+        await settlePayment(orgId, { kind: "purchase", id, outcome: "NOT_PAID", evidence }, actor);
+        expect((await flags())[0].status).toBe("RESOLVED");
+        const rows = await prisma.auditEvent.findMany({ where: { organizationId: orgId, action: "pta.volunteer_hours.review_flag_resolved", resourceId: flag.id } });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ actorId: actor.userId });
+      });
+    });
+
     describe("officer list", () => {
       it("shows each payment's state, and only what needs an answer under 'to settle'", async () => {
         const { recordOfflineVolunteerBuyoutPurchase } = await lib();
