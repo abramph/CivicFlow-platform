@@ -1206,6 +1206,42 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
     });
 
     describe("officer list", () => {
+      it("tells payments Stripe confirmed from ones an officer entered, and shows unfinished refunds, charges and a cut-off list", async () => {
+        const { listVolunteerPayments, settlePayment } = await recovery();
+        const mine = async (now = Date.now()) => {
+          const all = await listVolunteerPayments(orgId, periodId, now);
+          return { ...all, history: all.history.filter((h) => h.family === all.history.find((x) => x.id === lostId)?.family) };
+        };
+        const { id: lostId } = await stale();
+        stripe.fail.accountLost = true;
+        await settlePayment(orgId, { kind: "purchase", id: lostId, outcome: "PAID", evidence, stripePaymentId: `pi_seen${householdId}` }, actor);
+        stripe.fail.accountLost = false;
+        expect((await mine()).history.find((h) => h.id === lostId)).toMatchObject({ status: "COMPLETED", confirmation: "OFFICER_UNVERIFIED" });
+
+        await prisma.ptaVolunteerBuyoutPurchase.update({ where: { id: lostId }, data: { refundedAmountCents: 5_000, refundedMinutes: 60 } });
+        expect((await mine()).history.find((h) => h.id === lostId)).toMatchObject({ refundedCents: 5_000, unconfirmedRefundCents: 5_000 });
+
+        const { id: chargeId } = await newCharge();
+        await (await assess()).recordOfflineVolunteerAssessmentPayment(orgId, chargeId, { paymentMethod: "CHECK", reference: "2201" }, actor);
+        const neighbour = await prisma.ptaHousehold.create({ data: { organizationId: orgId, displayName: `Neighbour ${householdId}`, status: "ACTIVE", schoolYear: "2026-2027" } });
+        const { batchId } = await charge(chargeId);
+        const line = await prisma.ptaVolunteerAssessmentLine.create({
+          data: { organizationId: orgId, batchId, householdId: neighbour.id, adjustedRequiredMinutes: 1200, verifiedMinutes: 1080, purchasedMinutes: 0, creditMinutes: 0, waivedMinutes: 0, remainingMinutes: 120, assessmentCents: 3_000 },
+        });
+        const { id: owed } = await prisma.ptaVolunteerAssessmentCharge.create({ data: { organizationId: orgId, requirementPeriodId: periodId, householdId: neighbour.id, batchId, lineId: line.id, amountCents: 3_000 } });
+        const charges = (await mine()).charges;
+        expect(charges.find((c) => c.id === chargeId)).toMatchObject({ status: "PAID", method: "CHECK", reference: "2201", confirmation: "OFFLINE" });
+        expect(charges.find((c) => c.id === owed)).toMatchObject({ status: "PENDING", cents: 3_000, confirmation: null });
+
+        expect((await mine()).truncated).toBe(false);
+        const [row] = await purchases();
+        await prisma.ptaVolunteerBuyoutPurchase.createMany({
+          data: Array.from({ length: 201 }, (_, i) => ({ ...row, id: `t_${row.id}_${i}`, status: "FAILED", providerSessionId: null, providerPaymentIntentId: null, pendingPaymentId: null })),
+        });
+        expect((await listVolunteerPayments(orgId, periodId)).truncated).toBe(true);
+      });
+
+
       it("shows each payment's state, and only what needs an answer under 'to settle'", async () => {
         const { recordOfflineVolunteerBuyoutPurchase } = await lib();
         const cash = await recordOfflineVolunteerBuyoutPurchase(orgId, periodId, householdId, { electionType: "PARTIAL_BUYOUT", hoursElectedMinutes: 120, paymentMethod: "CASH" }, actor);

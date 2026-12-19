@@ -364,12 +364,16 @@ async function settleFailedRefund(
 export async function listVolunteerPayments(organizationId: string, requirementPeriodId: string, now = Date.now()) {
   const where = { organizationId, requirementPeriodId };
   const household = { select: { displayName: true } };
-  const purchases = await prisma.ptaVolunteerBuyoutPurchase.findMany({ where, include: { household }, orderBy: { createdAt: "desc" }, take: 200 });
-  const charges = await prisma.ptaVolunteerAssessmentCharge.findMany({
-    where: { ...where, status: { in: ["PENDING", "PARTIAL"] }, providerSessionId: { not: null } },
+  const LIMIT = 200;
+  const read = await prisma.ptaVolunteerBuyoutPurchase.findMany({ where, include: { household }, orderBy: { createdAt: "desc" }, take: LIMIT + 1 });
+  const purchases = read.slice(0, LIMIT);
+  const allCharges = await prisma.ptaVolunteerAssessmentCharge.findMany({
+    where: { ...where, status: { not: "VOID" } },
     include: { household },
-    take: 200,
+    orderBy: { createdAt: "desc" },
+    take: LIMIT + 1,
   });
+  const charges = allCharges.slice(0, LIMIT).filter((c) => (c.status === "PENDING" || c.status === "PARTIAL") && c.providerSessionId);
   const ids = [...purchases, ...charges].map((p) => p.pendingPaymentId).filter((id): id is string => Boolean(id));
   const records = new Map((await prisma.pendingPayment.findMany({ where: { id: { in: ids } } })).map((r) => [r.id, r]));
   const lost = new Set(
@@ -399,11 +403,33 @@ export async function listVolunteerPayments(organizationId: string, requirementP
   });
 
   const unfinishedRefunds = [];
+  const unconfirmedRefund = new Map<string, number>();
   for (const purchase of purchases) {
-    if (purchase.refundedAmountCents === 0 || now - purchase.updatedAt.getTime() < REFUND_WAIT) continue;
+    if (purchase.refundedAmountCents === 0) continue;
     const missing = await unfinishedRefund(purchase);
-    if (missing) unfinishedRefunds.push({ purchaseId: purchase.id, family: purchase.household.displayName, ...missing });
+    if (!missing) continue;
+    unconfirmedRefund.set(purchase.id, missing.cents);
+    if (now - purchase.updatedAt.getTime() >= REFUND_WAIT) unfinishedRefunds.push({ purchaseId: purchase.id, family: purchase.household.displayName, ...missing });
   }
+
+  // Online payments an officer entered because Stripe couldn't be asked: Stripe never confirmed them.
+  const settled = await prisma.auditEvent.findMany({
+    where: { organizationId, action: "pta.volunteer_hours.payment_settled", resourceId: { in: [...purchases, ...allCharges].map((p) => p.id) } },
+    select: { resourceId: true, after: true },
+  });
+  const unverified = new Set(
+    settled.filter((e) => (e.after as { settledBy?: string; result?: string } | null)?.settledBy === "officer" && (e.after as { result?: string }).result === "PAID").map((e) => e.resourceId)
+  );
+  const review = new Set(
+    (
+      await prisma.ptaVolunteerReviewFlag.findMany({
+        where: { ...where, status: "OPEN", flagType: "PAYMENT_NEEDS_REVIEW", sourceType: "buyoutPurchase", sourceId: { in: purchases.map((p) => p.id) } },
+        select: { sourceId: true },
+      })
+    ).map((f) => f.sourceId)
+  );
+  const confirmation = (p: { id: string; paymentMethod: string | null }) =>
+    p.paymentMethod && p.paymentMethod !== "STRIPE" ? ("OFFLINE" as const) : unverified.has(p.id) ? ("OFFICER_UNVERIFIED" as const) : ("STRIPE" as const);
 
   // Refunds recorded here that failed in Stripe later.
   const failedFlags = await prisma.ptaVolunteerReviewFlag.findMany({ where: { ...where, sourceType: "stripeRefundFailed", status: "OPEN" }, select: { sourceId: true } });
@@ -433,8 +459,26 @@ export async function listVolunteerPayments(organizationId: string, requirementP
       cents: p.totalCents,
       refundedMinutes: p.refundedMinutes,
       refundedCents: p.refundedAmountCents,
+      /** Part of refundedCents that is counted but not finished. */
+      unconfirmedRefundCents: unconfirmedRefund.get(p.id) ?? 0,
+      confirmation: confirmation(p),
+      needsReview: review.has(p.id),
+      bankProcessing: Boolean(p.pendingPaymentId && records.get(p.pendingPaymentId)?.status === "PROCESSING" && p.status === "PENDING"),
       date: (p.completedAt ?? p.createdAt).toISOString(),
     })),
+    charges: allCharges.slice(0, LIMIT).map((c) => ({
+      id: c.id,
+      family: c.household.displayName,
+      status: c.status,
+      method: c.paymentMethod,
+      reference: c.offlineReference,
+      cents: c.amountCents,
+      paidCents: c.amountPaidCents,
+      refundedCents: c.refundedCents,
+      confirmation: c.status === "PAID" ? confirmation(c) : null,
+      date: (c.paidAt ?? c.createdAt).toISOString(),
+    })),
+    truncated: read.length > LIMIT || allCharges.length > LIMIT,
     dailyCheck: { on: Boolean(job?.enabled && !job.paused), lastSuccessAt: job?.lastSuccessAt?.toISOString() ?? null, lastStatus: job?.lastStatus ?? null },
   };
 }

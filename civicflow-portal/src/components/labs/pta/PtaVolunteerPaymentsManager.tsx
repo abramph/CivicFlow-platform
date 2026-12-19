@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
+type Confirmation = "STRIPE" | "OFFLINE" | "OFFICER_UNVERIFIED";
+
 export interface VolunteerPayments {
   toSettle: { kind: "purchase" | "charge"; id: string; family: string; cents: number; since: string; state: "ACCOUNT_LOST" | "BANK_PROCESSING" | "UNCONFIRMED" }[];
   unfinishedRefunds: { purchaseId: string; family: string; cents: number; minutes: number }[];
@@ -17,8 +19,25 @@ export interface VolunteerPayments {
     cents: number;
     refundedMinutes: number;
     refundedCents: number;
+    unconfirmedRefundCents: number;
+    confirmation: Confirmation;
+    needsReview: boolean;
+    bankProcessing: boolean;
     date: string;
   }[];
+  charges: {
+    id: string;
+    family: string;
+    status: "PENDING" | "PARTIAL" | "PAID" | "VOID";
+    method: string | null;
+    reference: string | null;
+    cents: number;
+    paidCents: number;
+    refundedCents: number;
+    confirmation: Confirmation | null;
+    date: string;
+  }[];
+  truncated: boolean;
   dailyCheck: { on: boolean; lastSuccessAt: string | null; lastStatus: string | null };
 }
 
@@ -31,7 +50,11 @@ const STATE = {
   BANK_PROCESSING: "The bank is still processing this payment. It usually settles by itself.",
   UNCONFIRMED: "Not confirmed yet. Choose either answer to check with Stripe; Stripe's answer is the one that counts.",
 };
-const STATUS = { PENDING: "Not finished", COMPLETED: "Paid", FAILED: "Not paid", REFUNDED: "Refunded" };
+const STATUS = { PENDING: "Not finished, not confirmed", COMPLETED: "Paid", FAILED: "Not paid (page closed or replaced)", REFUNDED: "Refunded" };
+const CHARGE_STATUS = { PENDING: "Outstanding", PARTIAL: "Partly paid, rest outstanding", PAID: "Paid", VOID: "Cancelled" };
+/** How a paid payment is known to be paid. */
+const CONFIRMED = { STRIPE: "confirmed by Stripe", OFFLINE: "recorded by an officer", OFFICER_UNVERIFIED: "entered by an officer, NOT confirmed by Stripe" };
+const method = (m: string | null) => (m ?? "").replace("_", " ").toLowerCase();
 
 const field = "w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm";
 const button = "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-50 disabled:opacity-50";
@@ -74,7 +97,7 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
     }
   }
 
-  const { toSettle, unfinishedRefunds, failedRefunds, history, dailyCheck } = payments;
+  const { toSettle, unfinishedRefunds, failedRefunds, history, charges, truncated, dailyCheck } = payments;
   return (
     <div className="space-y-5">
       {message ? (
@@ -199,9 +222,12 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
           return (
             <details key={p.id} className="rounded-lg border border-slate-200 p-3 text-sm text-slate-900">
               <summary className="cursor-pointer">
-                {day(p.date)} · {p.family} · {hours(p.minutes)} · {money(p.cents)} · {p.method.replace("_", " ").toLowerCase()}
-                {p.reference ? ` #${p.reference}` : ""} · {STATUS[p.status]}
-                {p.refundedCents > 0 ? ` (${money(p.refundedCents)} refunded)` : ""}
+                {day(p.date)} · {p.family} · {hours(p.minutes)} · {money(p.cents)} · {method(p.method)}
+                {p.reference ? ` #${p.reference}` : ""} · {p.bankProcessing ? "Bank still processing" : STATUS[p.status]}
+                {p.status === "COMPLETED" || p.status === "REFUNDED" ? ` (${CONFIRMED[p.confirmation]})` : ""}
+                {p.refundedCents - p.unconfirmedRefundCents > 0 ? ` · ${money(p.refundedCents - p.unconfirmedRefundCents)} refunded` : ""}
+                {p.unconfirmedRefundCents > 0 ? ` · refund of ${money(p.unconfirmedRefundCents)} not finished` : ""}
+                {p.needsReview ? " · needs review" : ""}
               </summary>
               <p className="mt-2 text-xs text-slate-600">Payment {p.id}</p>
               {refundable ? (
@@ -237,6 +263,21 @@ export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: {
           );
         })}
       </section>
+
+      <section className="space-y-2">
+        <h3 className="text-sm font-semibold text-slate-900">Leftover-hour charges</h3>
+        {charges.length === 0 ? <p className="text-sm text-slate-600">No charges.</p> : null}
+        {charges.map((c) => (
+          <p key={c.id} className="rounded-lg border border-slate-200 p-3 text-sm text-slate-900">
+            {day(c.date)} · {c.family} · {money(c.cents)} · {CHARGE_STATUS[c.status]}
+            {c.status === "PARTIAL" ? ` (${money(c.paidCents)} paid)` : ""}
+            {c.status === "PAID" ? ` · ${method(c.method)}${c.reference ? ` #${c.reference}` : ""}${c.confirmation ? ` (${CONFIRMED[c.confirmation]})` : ""}` : ""}
+            {c.refundedCents > 0 ? ` · ${money(c.refundedCents)} refunded` : ""}
+          </p>
+        ))}
+      </section>
+
+      {truncated ? <p className="text-xs font-medium text-amber-800">Only the latest 200 payments and 200 charges are shown.</p> : null}
 
       <p className="text-xs text-slate-600">
         Daily check with Stripe: {dailyCheck.on ? "on" : "off"}.{" "}
