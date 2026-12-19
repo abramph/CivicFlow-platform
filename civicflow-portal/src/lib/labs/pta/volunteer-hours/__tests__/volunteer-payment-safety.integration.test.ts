@@ -1407,6 +1407,26 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         }
       });
 
+      it("Stripe's confirmation of an officer-entered payment is kept once, and never lost to timing", async () => {
+        const { listVolunteerPayments, settlePayment } = await recovery();
+        for (let n = 0; n < 8; n++) {
+          householdId = (await prisma.ptaHousehold.create({ data: { organizationId: orgId, displayName: `Confirm ${n} ${Math.random()}`, status: "ACTIVE", schoolYear: "2026-2027" } })).id;
+          stripe.fail.accountLost = false;
+          const { id, page } = await stale();
+          const real = `pi_conf${n}${householdId}`;
+          stripe.pay(page.url);
+          page.payment_intent = real;
+          stripe.fail.accountLost = true;
+          const officer = settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId: real }, actor);
+          await Promise.allSettled([officer, ...Array.from({ length: 4 }, (_, i) => deliver(page, `evt_conf_${i}_${page.id}`))]);
+          const officerAnswered = (await officer.then(() => true).catch(() => false));
+          const confirmations = await prisma.auditEvent.count({ where: { organizationId: orgId, action: "pta.volunteer_hours.payment_confirmed_by_stripe", resourceId: id } });
+          expect(confirmations, `round ${n}`).toBe(officerAnswered ? 1 : 0);
+          expect((await listVolunteerPayments(orgId, periodId)).history.find((h) => h.id === id)?.confirmation, `round ${n}`).toBe("STRIPE");
+          expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(1);
+        }
+      });
+
       it("marks a charge whose payment needs checking", async () => {
         const { id } = await newCharge();
         const page = stripe.pay((await startCharge(id)).url);

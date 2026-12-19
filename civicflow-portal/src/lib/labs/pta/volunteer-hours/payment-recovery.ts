@@ -191,7 +191,10 @@ export async function settlePayment(organizationId: string, input: SettlePayment
     (await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { providerPaymentIntentId: paymentId }, select: { id: true } })) ??
     (await prisma.contribution.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } }));
   if (used) throw badId();
-  const amounts = { amountTotalCents: totalCents, providerPaymentIntentId: paymentId, providerSessionId: sessionId };
+  // The officer's answer is kept with the payment it records, so that Stripe's later message always finds it.
+  let settled: SettlePaymentResult | undefined;
+  const alsoSave = async (tx: Prisma.TransactionClient) => (settled = await finish("officer", "PAID", tx));
+  const amounts = { amountTotalCents: totalCents, providerPaymentIntentId: paymentId, providerSessionId: sessionId, alsoSave };
   let outcome: string;
   try {
     ({ outcome } =
@@ -203,8 +206,8 @@ export async function settlePayment(organizationId: string, input: SettlePayment
     if ((error as { code?: string } | null)?.code === "P2002") throw badId();
     throw error;
   }
-  if (outcome !== "RECORDED") throw tryAgain("This payment was already settled by another answer. Reload the page.");
-  return finish("officer", "PAID");
+  if (outcome !== "RECORDED" || !settled) throw tryAgain("This payment was already settled by another answer. Reload the page.");
+  return settled;
 }
 
 export interface SettleRefundInput {

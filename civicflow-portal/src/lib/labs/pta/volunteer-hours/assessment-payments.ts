@@ -200,6 +200,8 @@ export async function recordVolunteerAssessmentPayment(input: {
   attempt?: { pendingPaymentId: string | null; providerSessionId: string | null };
   /** The answer came from Stripe itself (its message, or the daily check), not from an officer. */
   fromStripe?: boolean;
+  /** Saved together with the payment, or not at all. */
+  alsoSave?: (tx: Prisma.TransactionClient) => Promise<unknown>;
 }): Promise<RecordAssessmentPaymentOutcome> {
   const charge = await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id: input.chargeId, organizationId: input.organizationId } });
   if (!charge) return { outcome: "REJECTED", reason: "assessment charge not found in this organization" };
@@ -284,6 +286,7 @@ export async function recordVolunteerAssessmentPayment(input: {
       metadata: { amountCents: creditedCents },
       tx,
     });
+    await input.alsoSave?.(tx);
     return true;
   });
   if (recorded) return { outcome: "RECORDED" };
@@ -292,7 +295,12 @@ export async function recordVolunteerAssessmentPayment(input: {
   // The attempt was settled another way meanwhile; Stripe's money isn't involved.
   if (input.attempt && current?.status !== "PAID") return { outcome: "ALREADY_RECORDED" };
   if (current?.status !== "PAID") return reject("lost settle race");
-  return isThisPayment(current) ? { outcome: "ALREADY_RECORDED" } : paidAnotherWay();
+  if (!isThisPayment(current)) return paidAnotherWay();
+  // Recorded a moment ago, perhaps by an officer while Stripe's message waited.
+  if (input.fromStripe) {
+    await noteStripeConfirmation({ ...current, entityType: "pta_volunteer_assessment_charge", enteredPaymentId: current.providerPaymentIntentId, stripePaymentId: input.providerPaymentIntentId });
+  }
+  return { outcome: "ALREADY_RECORDED" };
 }
 
 export async function recordOfflineVolunteerAssessmentPayment(

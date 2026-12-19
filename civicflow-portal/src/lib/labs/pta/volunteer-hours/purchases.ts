@@ -440,6 +440,8 @@ export async function recordVolunteerBuyoutPurchase(input: {
   onlyPending?: boolean;
   /** The answer came from Stripe itself (its message, or the daily check), not from an officer. */
   fromStripe?: boolean;
+  /** Saved together with the payment, or not at all. */
+  alsoSave?: (tx: Prisma.TransactionClient) => Promise<unknown>;
 }): Promise<RecordPurchaseOutcome> {
   const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id: input.purchaseId, organizationId: input.organizationId } });
   if (!purchase) return { outcome: "REJECTED", reason: "purchase not found in this organization" };
@@ -501,9 +503,17 @@ export async function recordVolunteerBuyoutPurchase(input: {
       tx,
     });
     await flagIfPaidTooMuch(purchase, requiredMinutes, tx);
+    await input.alsoSave?.(tx);
     return true;
   });
-  if (!recorded) return { outcome: "ALREADY_RECORDED" };
+  if (!recorded) {
+    // Recorded a moment ago, perhaps by an officer while Stripe's message waited.
+    const now = input.fromStripe ? await prisma.ptaVolunteerBuyoutPurchase.findUnique({ where: { id: purchase.id } }) : null;
+    if (now && (now.status === "COMPLETED" || now.status === "REFUNDED") && now.providerSessionId === input.providerSessionId) {
+      await noteStripeConfirmation({ ...now, entityType: "pta_volunteer_buyout_purchase", enteredPaymentId: now.providerPaymentIntentId, stripePaymentId: input.providerPaymentIntentId });
+    }
+    return { outcome: "ALREADY_RECORDED" };
+  }
 
   await closeOtherPages(purchase);
   return { outcome: "RECORDED" };

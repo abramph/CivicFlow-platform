@@ -221,23 +221,30 @@ export async function noteStripeConfirmation(input: Household & {
 }) {
   const { organizationId, requirementPeriodId, householdId, entityType, id, enteredPaymentId, stripePaymentId } = input;
   if (!stripePaymentId) return;
-  const settled = await prisma.auditEvent.findMany({ where: { organizationId, action: "pta.volunteer_hours.payment_settled", resourceId: id }, select: { after: true } });
-  const byOfficer = settled.some((e) => {
-    const after = e.after as { settledBy?: string; result?: string } | null;
-    return after?.settledBy === "officer" && after.result === "PAID";
-  });
-  if (!byOfficer) return;
-  if (stripePaymentId !== enteredPaymentId) {
-    await flagPayment({
-      organizationId,
-      requirementPeriodId,
-      householdId,
-      description: `Stripe confirms payment ${stripePaymentId} for ${entityType === "pta_volunteer_buyout_purchase" ? "purchase" : "charge"} ${id}, but an officer entered ${enteredPaymentId}. Check which payment it is, and whether one needs a refund.`,
-      sourceType: "paymentIdMismatch",
-      sourceId: id,
+  // Stripe's message and the daily check can arrive together.
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`volunteer-confirm:${organizationId}:${id}`}, 0))`;
+    const settled = await tx.auditEvent.findMany({ where: { organizationId, action: "pta.volunteer_hours.payment_settled", resourceId: id }, select: { after: true } });
+    const byOfficer = settled.some((e) => {
+      const after = e.after as { settledBy?: string; result?: string } | null;
+      return after?.settledBy === "officer" && after.result === "PAID";
     });
-    return;
-  }
-  const done = await prisma.auditEvent.findFirst({ where: { organizationId, action: STRIPE_CONFIRMED, resourceId: id }, select: { id: true } });
-  if (!done) await createAuditEvent({ organizationId, action: STRIPE_CONFIRMED, entityType, entityId: id, metadata: { stripePaymentId } });
+    if (!byOfficer) return;
+    if (stripePaymentId !== enteredPaymentId) {
+      await flagPayment(
+        {
+          organizationId,
+          requirementPeriodId,
+          householdId,
+          description: `Stripe confirms payment ${stripePaymentId} for ${entityType === "pta_volunteer_buyout_purchase" ? "purchase" : "charge"} ${id}, but an officer entered ${enteredPaymentId}. Check which payment it is, and whether one needs a refund.`,
+          sourceType: "paymentIdMismatch",
+          sourceId: id,
+        },
+        tx
+      );
+      return;
+    }
+    const done = await tx.auditEvent.findFirst({ where: { organizationId, action: STRIPE_CONFIRMED, resourceId: id }, select: { id: true } });
+    if (!done) await createAuditEvent({ organizationId, action: STRIPE_CONFIRMED, entityType, entityId: id, metadata: { stripePaymentId }, tx });
+  });
 }
