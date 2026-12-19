@@ -14,6 +14,7 @@ vi.mock("../payment-review", () => ({
   minutesRequired: async () => 1200,
   checkingPayment: (_payment: unknown, work: () => unknown) => work(),
   flagIfPaidTooMuch: (...a: unknown[]) => flagIfPaidTooMuch(...a),
+  supersedePendingResolutions: async () => undefined,
 }));
 
 const resolveConnectedAccountForCharges = vi.fn();
