@@ -77,6 +77,16 @@ async function loadAttempt(organizationId: string, kind: PaymentKind, id: string
       : await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id, organizationId, status: { in: ["PENDING", "PARTIAL"] } } });
   const record = row?.pendingPaymentId ? await prisma.pendingPayment.findUnique({ where: { id: row.pendingPaymentId } }) : null;
   const sessionId = record?.stripeSessionId ?? row?.providerSessionId ?? null;
+  if (!row) {
+    // Another officer's answer came first: say so, without saying anything about other organizations.
+    const settled =
+      kind === "purchase"
+        ? (await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id, organizationId, providerSessionId: { not: null } }, select: { status: true } }))?.status
+        : (await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { id, organizationId, status: "PAID", paymentMethod: "STRIPE" }, select: { status: true } }))?.status;
+    if (settled && settled !== "PENDING") {
+      throw tryAgain(`This payment was already settled as ${settled === "FAILED" ? "not paid" : "paid"}. Reload the page.`);
+    }
+  }
   if (!row || !row.stripeConnectedAccountId || !sessionId) throw invalid("There is no unsettled online payment here. Reload the page.");
   const totalCents = record?.totalCents ?? ("totalCents" in row ? row.totalCents : row.amountCents - row.amountPaidCents);
   return { row, account: row.stripeConnectedAccountId, record, sessionId, totalCents, startedAt: (record ?? row).createdAt };
@@ -124,14 +134,14 @@ export async function settlePayment(organizationId: string, input: SettlePayment
     prisma.$transaction(async (tx) => {
       if (input.kind === "purchase") {
         const { count } = await tx.ptaVolunteerBuyoutPurchase.updateMany({ where: { id: row.id, status: "PENDING" }, data: { status: "FAILED" } });
-        if (count === 0) throw tryAgain("This payment was just settled another way. Reload the page.");
+        if (count === 0) throw tryAgain("This payment was already settled by another answer. Reload the page.");
       } else {
         // The charge stays owed, but no longer points at this attempt.
         const { count } = await tx.ptaVolunteerAssessmentCharge.updateMany({
           where: { id: row.id, status: { in: ["PENDING", "PARTIAL"] }, pendingPaymentId: row.pendingPaymentId },
           data: { pendingPaymentId: null, providerSessionId: null },
         });
-        if (count === 0) throw tryAgain("This payment was just settled another way. Reload the page.");
+        if (count === 0) throw tryAgain("This payment was already settled by another answer. Reload the page.");
       }
       return finish(settledBy, "NOT_PAID", tx);
     });
@@ -169,8 +179,12 @@ export async function settlePayment(organizationId: string, input: SettlePayment
     (await prisma.ptaVolunteerAssessmentCharge.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } })) ??
     (await prisma.contribution.findFirst({ where: { organizationId, providerPaymentIntentId: paymentId }, select: { id: true } }));
   if (used) throw invalid("That payment ID is already recorded for another payment.");
-  const { outcome } = await credit({ amountTotalCents: totalCents, providerPaymentIntentId: paymentId, providerSessionId: sessionId });
-  if (outcome !== "RECORDED") throw tryAgain("This payment was just settled another way. Reload the page.");
+  const amounts = { amountTotalCents: totalCents, providerPaymentIntentId: paymentId, providerSessionId: sessionId };
+  const { outcome } =
+    input.kind === "purchase"
+      ? await recordVolunteerBuyoutPurchase({ organizationId, purchaseId: row.id, stripeConnectedAccountId: account, ...amounts, onlyPending: true })
+      : await recordVolunteerAssessmentPayment({ organizationId, chargeId: row.id, stripeConnectedAccountId: account, ...amounts, attemptId: row.pendingPaymentId });
+  if (outcome !== "RECORDED") throw tryAgain("This payment was already settled by another answer. Reload the page.");
   return finish("officer", "PAID");
 }
 

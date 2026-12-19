@@ -436,6 +436,8 @@ export async function recordVolunteerBuyoutPurchase(input: {
   providerPaymentIntentId: string | null;
   providerSessionId: string;
   currency?: string | null;
+  /** Only a purchase still waiting: an officer's answer must not undo another officer's "not paid". */
+  onlyPending?: boolean;
 }): Promise<RecordPurchaseOutcome> {
   const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id: input.purchaseId, organizationId: input.organizationId } });
   if (!purchase) return { outcome: "REJECTED", reason: "purchase not found in this organization" };
@@ -469,7 +471,7 @@ export async function recordVolunteerBuyoutPurchase(input: {
   const requiredMinutes = await minutesRequired(purchase);
   const recorded = await withFamilyLock(purchase.requirementPeriodId, purchase.householdId, async (tx) => {
     const updated = await tx.ptaVolunteerBuyoutPurchase.updateMany({
-      where: { id: purchase.id, status: { in: ["PENDING", "FAILED"] } },
+      where: { id: purchase.id, status: { in: input.onlyPending ? ["PENDING"] : ["PENDING", "FAILED"] } },
       data: {
         status: "COMPLETED",
         completedAt: new Date(),

@@ -915,6 +915,58 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect((await settledEvents(id))[0].after).toMatchObject({ result: "NEEDS_REVIEW" });
       });
 
+      it("'paid' and 'not paid' for the same payment, in either order or at once, settle it one way only", async () => {
+        const { settlePayment } = await recovery();
+        const answers = (id: string, n: number) => ({
+          PAID: () => settlePayment(orgId, { kind: "purchase", id, outcome: "PAID", evidence, stripePaymentId: `pi_both${n}${householdId}` }, actor),
+          NOT_PAID: () => settlePayment(orgId, { kind: "purchase", id, outcome: "NOT_PAID", evidence }, actor),
+        });
+        stripe.fail.accountLost = true;
+        for (let n = 0; n < 12; n++) {
+          await prisma.ptaVolunteerBuyoutPurchase.deleteMany({ where: { householdId } });
+          await prisma.ptaVolunteerLedgerEntry.deleteMany({ where: { householdId } });
+          stripe.fail.accountLost = false;
+          const { id } = await stale();
+          stripe.fail.accountLost = true;
+          const answer = answers(id, n);
+          const order = n % 3 === 0 ? "together" : n % 3 === 1 ? "paid first" : "not paid first";
+          const results =
+            order === "together"
+              ? await Promise.allSettled([answer.PAID(), answer.NOT_PAID()])
+              : order === "paid first"
+                ? [await Promise.allSettled([answer.PAID()]), await Promise.allSettled([answer.NOT_PAID()])].flat()
+                : [await Promise.allSettled([answer.NOT_PAID()]), await Promise.allSettled([answer.PAID()])].flat();
+          const won = results.filter((r) => r.status === "fulfilled");
+          expect(won, order).toHaveLength(1);
+          expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason, order).toMatchObject(BUSY);
+          expect(await settledEvents(id), order).toHaveLength(1);
+          const paid = (won[0] as PromiseFulfilledResult<{ result: string }>).value.result === "PAID";
+          expect((await purchases())[0].status, order).toBe(paid ? "COMPLETED" : "FAILED");
+          expect(await minutes(), order).toBe(paid ? 1200 : 0);
+        }
+      });
+
+      it("'paid' and 'not paid' for the same leftover-hour charge at once settle it one way only", async () => {
+        const { settlePayment } = await recovery();
+        const { id } = await newCharge();
+        for (let n = 0; n < 6; n++) {
+          stripe.fail.accountLost = false;
+          await startCharge(id);
+          await prisma.pendingPayment.updateMany({ where: { organizationId: orgId, stripeSessionId: { in: [...stripe.pages.keys()] } }, data: { createdAt: new Date(Date.now() - 3 * 60 * 60_000) } });
+          stripe.fail.accountLost = true;
+          const results = await Promise.allSettled([
+            settlePayment(orgId, { kind: "charge", id, outcome: "PAID", evidence, stripePaymentId: `pi_charge${n}${householdId}` }, actor),
+            settlePayment(orgId, { kind: "charge", id, outcome: "NOT_PAID", evidence }, actor),
+          ]);
+          expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+          if ((await charge(id)).status === "PAID") break;
+        }
+        const events = await prisma.auditEvent.findMany({ where: { organizationId: orgId, action: "pta.volunteer_hours.payment_settled", resourceId: id } });
+        const paidAnswers = events.filter((e: { after: { result: string } }) => e.after.result === "PAID");
+        expect(paidAnswers.length).toBeLessThanOrEqual(1);
+        expect(await ledger("PAYMENT_ELECTRONIC")).toHaveLength(paidAnswers.length);
+      });
+
       it("ten settlements and the webhook at once credit a Stripe-paid page once", async () => {
         const { id, page } = await stale();
         stripe.pay(page.url);
