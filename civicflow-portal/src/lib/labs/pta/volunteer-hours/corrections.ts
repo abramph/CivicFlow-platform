@@ -176,6 +176,8 @@ export async function refundPurchasedHours(
 
   const purchase = await prisma.ptaVolunteerBuyoutPurchase.findFirst({ where: { id: purchaseId, organizationId } });
   if (!purchase) throw new PtaError("PTA_VALIDATION_ERROR", "Purchase not found in this organization.");
+  const own = await prisma.ptaHouseholdAdult.findFirst({ where: { organizationId, householdId: purchase.householdId, userId: actor.userId }, select: { id: true } });
+  if (own) throw new PtaError("PTA_SELF_APPROVAL_FORBIDDEN", "You can't refund a payment of your own family. Ask another authorized officer.");
   if (purchase.status !== "COMPLETED" && purchase.status !== "REFUNDED") {
     throw new PtaError("PTA_VALIDATION_ERROR", "Only a completed purchase can be refunded.");
   }

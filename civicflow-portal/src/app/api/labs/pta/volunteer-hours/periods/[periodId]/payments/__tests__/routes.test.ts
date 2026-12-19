@@ -78,7 +78,7 @@ describe.each(routes)("POST $name", ({ load, body, work }) => {
   });
 });
 
-describe.each(routes.slice(0, 2))("POST $name rate limit", ({ load, body, work }) => {
+describe.each(routes)("POST $name rate limit", ({ load, body, work }) => {
   it("stops before checking anything when the limit is reached", async () => {
     rateLimit.mockResolvedValue(Response.json({ ok: false }, { status: 429 }));
     const res = await (await load()).POST(post(body), params);

@@ -1,6 +1,7 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { refundPurchasedHours } from "@/lib/labs/pta/volunteer-hours/corrections";
 import { requireVolunteerHoursAuditAccess } from "@/lib/labs/pta/volunteer-hours/guard";
+import { requireRateLimit } from "@/lib/rate-limit";
 import { parseJsonBody, z } from "@/lib/validation";
 
 const bodySchema = z.object({
@@ -13,6 +14,8 @@ const bodySchema = z.object({
 /** Works even when buyouts are switched off: money already taken must stay refundable. */
 export async function POST(request: Request, { params }: { params: Promise<{ purchaseId: string }> }) {
   return withApiErrorHandling(async () => {
+    const limited = await requireRateLimit({ scope: "api:pta:volunteer-payments:refund", request, limit: 20, windowMs: 60_000 });
+    if (limited) return limited;
     const { organizationId, session } = await requireVolunteerHoursAuditAccess("pta:volunteer-payments:refund");
     const { purchaseId } = await params;
     const input = await parseJsonBody(request, bodySchema);

@@ -39,6 +39,7 @@ vi.mock("@/lib/prisma", () => ({
       update: (...a: unknown[]) => updateReviewFlag(...a),
     },
     organizationStripeAccount: { findUnique: (...a: unknown[]) => findUniqueStripeAccount(...a) },
+    ptaHouseholdAdult: { findFirst: async () => null },
   },
 }));
 

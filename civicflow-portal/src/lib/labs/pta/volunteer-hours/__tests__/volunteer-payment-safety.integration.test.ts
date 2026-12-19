@@ -963,6 +963,17 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
         expect((await flags()).map((f: { sourceType: string; status: string }) => [f.sourceType, f.status])).toEqual([["stripeRefund", "OPEN"]]);
       });
 
+      it("an officer can't refund their own family's payment", async () => {
+        await recordPurchase(stripe.pay((await start()).url));
+        const [{ id }] = await purchases();
+        const parent = await prisma.user.create({ data: { email: `own-${householdId}@example.test`, passwordHash: "not-real" } });
+        await prisma.ptaHouseholdAdult.create({ data: { organizationId: orgId, householdId, userId: parent.id, name: "Officer Parent" } });
+        const { refundPurchasedHours } = await import("../corrections");
+        await expect(refundPurchasedHours(orgId, id, { refundMinutes: 600, refundAmountCents: 12_500, refundedSoFarCents: 0, reason: "test" }, { userId: parent.id })).rejects.toMatchObject({ code: "PTA_SELF_APPROVAL_FORBIDDEN" });
+        expect(stripe.refunds).toHaveLength(0);
+        expect(await minutes()).toBe(1200);
+      });
+
       it("refuses a refund whose amount, payment or size doesn't match Stripe", async () => {
         await recordPurchase(stripe.pay((await start()).url));
         const [{ id, providerPaymentIntentId: pi }] = await purchases();
