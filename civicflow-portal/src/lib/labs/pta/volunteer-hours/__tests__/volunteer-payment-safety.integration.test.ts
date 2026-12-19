@@ -1352,6 +1352,22 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
       });
 
 
+      it("lists every payment and refund that needs an answer, however many newer payments there are", async () => {
+        const { id: waiting } = await stale(30);
+        const [row] = await purchases();
+        await prisma.ptaVolunteerBuyoutPurchase.create({
+          data: { ...row, id: `half_${row.id}`, status: "COMPLETED", providerSessionId: null, providerPaymentIntentId: `pi_half${row.id}`, pendingPaymentId: null, refundedAmountCents: 12_500, refundedMinutes: 600, createdAt: new Date(Date.now() - 30 * 60 * 60_000), updatedAt: new Date(Date.now() - 60 * 60_000) },
+        });
+        await prisma.ptaVolunteerBuyoutPurchase.createMany({
+          data: Array.from({ length: 201 }, (_, i) => ({ ...row, id: `n_${row.id}_${i}`, status: "FAILED", providerSessionId: null, providerPaymentIntentId: null, pendingPaymentId: null, createdAt: new Date() })),
+        });
+        const { listVolunteerPayments } = await recovery();
+        const list = await listVolunteerPayments(orgId, periodId);
+        expect(list.truncated).toBe(true);
+        expect(list.toSettle.map((p) => p.id)).toContain(waiting);
+        expect(list.unfinishedRefunds.map((r) => r.purchaseId)).toContain(`half_${row.id}`);
+      });
+
       it("shows each payment's state, and only what needs an answer under 'to settle'", async () => {
         const { recordOfflineVolunteerBuyoutPurchase } = await lib();
         const cash = await recordOfflineVolunteerBuyoutPurchase(orgId, periodId, householdId, { electionType: "PARTIAL_BUYOUT", hoursElectedMinutes: 120, paymentMethod: "CASH" }, actor);

@@ -412,15 +412,20 @@ export async function listVolunteerPayments(organizationId: string, requirementP
     orderBy: { createdAt: "desc" },
     take: LIMIT + 1,
   });
-  const charges = allCharges.slice(0, LIMIT).filter((c) => (c.status === "PENDING" || c.status === "PARTIAL") && c.providerSessionId);
-  const ids = [...purchases, ...charges].map((p) => p.pendingPaymentId).filter((id): id is string => Boolean(id));
+  // Everything that needs an answer, however old: the history's limit doesn't apply.
+  const pendingPurchases = await prisma.ptaVolunteerBuyoutPurchase.findMany({ where: { ...where, status: "PENDING", providerSessionId: { not: null } }, include: { household } });
+  const charges = await prisma.ptaVolunteerAssessmentCharge.findMany({
+    where: { ...where, status: { in: ["PENDING", "PARTIAL"] }, providerSessionId: { not: null } },
+    include: { household },
+  });
+  const ids = [...purchases, ...pendingPurchases, ...charges].map((p) => p.pendingPaymentId).filter((id): id is string => Boolean(id));
   const records = new Map((await prisma.pendingPayment.findMany({ where: { id: { in: ids } } })).map((r) => [r.id, r]));
   const lost = new Set(
     (await prisma.ptaVolunteerReviewFlag.findMany({ where: { ...where, sourceType: UNCHECKED, status: "OPEN" }, select: { sourceId: true } })).map((f) => f.sourceId)
   );
 
   const toSettle = [
-    ...purchases.filter((p) => p.status === "PENDING" && p.providerSessionId).map((p) => ({ ...p, kind: "purchase" as const, cents: p.totalCents })),
+    ...pendingPurchases.map((p) => ({ ...p, kind: "purchase" as const, cents: p.totalCents })),
     ...charges.map((c) => ({ ...c, kind: "charge" as const, cents: c.amountCents - c.amountPaidCents })),
   ].flatMap((p) => {
     const record = p.pendingPaymentId ? records.get(p.pendingPaymentId) : undefined;
@@ -443,8 +448,7 @@ export async function listVolunteerPayments(organizationId: string, requirementP
 
   const unfinishedRefunds = [];
   const unconfirmedRefund = new Map<string, number>();
-  for (const purchase of purchases) {
-    if (purchase.refundedAmountCents === 0) continue;
+  for (const purchase of await prisma.ptaVolunteerBuyoutPurchase.findMany({ where: { ...where, refundedAmountCents: { gt: 0 } }, include: { household } })) {
     const missing = await unfinishedRefund(purchase);
     if (!missing) continue;
     unconfirmedRefund.set(purchase.id, missing.cents);
