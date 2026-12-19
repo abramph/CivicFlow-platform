@@ -1018,6 +1018,125 @@ describe.skipIf(!RUN)("volunteer payment safety (real database, simulated Stripe
     });
   });
 
+  describe("after the organization turns buyouts off", () => {
+    const evidence = "Looked in the school's own Stripe dashboard";
+    const family = async () => {
+      householdId = (await prisma.ptaHousehold.create({ data: { organizationId: orgId, displayName: `Off ${Math.random()}`, status: "ACTIVE", schoolYear: "2026-2027" } })).id;
+      return householdId;
+    };
+    const stale = async (sessionId: string, purchaseId: string) => {
+      const createdAt = new Date(Date.now() - 3 * 60 * 60_000);
+      await prisma.ptaVolunteerBuyoutPurchase.updateMany({ where: { id: purchaseId }, data: { createdAt } });
+      await prisma.pendingPayment.updateMany({ where: { stripeSessionId: sessionId }, data: { createdAt } });
+    };
+    const statusOf = async (id: string) => (await prisma.ptaVolunteerBuyoutPurchase.findUniqueOrThrow({ where: { id } })).status;
+    const minutesOf = async (h: string) => (await (await import("../ledger")).getHouseholdLedgerTotals(orgId, periodId, h)).purchasedMinutes;
+    beforeAll(async () => {
+      await prisma.ptaProfile.upsert({
+        where: { organizationId: orgId },
+        create: { organizationId: orgId, schoolOrPtaName: "Safety PTA", currentSchoolYear: "2026-2027", ptaVolunteerRequirementsEnabled: true, ptaVolunteerBuyoutEnabled: true },
+        update: { ptaVolunteerRequirementsEnabled: true, ptaVolunteerBuyoutEnabled: true },
+      });
+    });
+    afterAll(async () => {
+      await prisma.ptaProfile.deleteMany({ where: { organizationId: orgId } });
+      await prisma.organizationStripeAccount.updateMany({ where: { stripeAccountId: ACCOUNT }, data: { detailsSubmitted: false } });
+    });
+
+    it("takes no new buyout, but finishes, reconciles, refunds and settles what was already started", async () => {
+      const { requireVolunteerHoursFlag, checkVolunteerHoursAvailable, checkVolunteerPaymentsVisible } = await import("../guard");
+      // Started while buyouts were on.
+      const started: Record<string, { household: string; page: Page; id: string }> = {};
+      for (const name of ["webhook", "dailyPaid", "dailyUnpaid", "bankReturned", "refund", "missed", "lost"]) {
+        const household = await family();
+        const { url } = await start();
+        const page = [...stripe.pages.values()].find((p) => p.url === url)!;
+        started[name] = { household, page, id: page.metadata.buyoutPurchaseId };
+      }
+      await recordPurchase(stripe.pay(started.refund.page.url));
+
+      await prisma.ptaProfile.update({ where: { organizationId: orgId }, data: { ptaVolunteerBuyoutEnabled: false } });
+
+      // No new checkout, purchase, election or quote: every such route asks this first.
+      await expect(requireVolunteerHoursFlag(orgId, "buyout")).rejects.toMatchObject({ code: "PTA_VOLUNTEER_BUYOUT_DISABLED" });
+      expect(await checkVolunteerHoursAvailable(orgId, "buyout")).toBe(false);
+      // The officers' payments page and its settling routes stay open.
+      expect(await checkVolunteerPaymentsVisible(orgId)).toBe(true);
+
+      // A payment made before the switch is still recorded when Stripe's message comes.
+      expect((await deliver(stripe.pay(started.webhook.page.url))).status).toBe(200);
+      expect(await statusOf(started.webhook.id)).toBe("COMPLETED");
+
+      // A returned bank payment is still processed.
+      const bank = started.bankReturned.page;
+      bank.status = "complete";
+      await deliver(bank, `evt_bank_${bank.id}`, "checkout.session.async_payment_failed");
+      expect((await prisma.pendingPayment.findFirstOrThrow({ where: { stripeSessionId: bank.id } })).status).toBe("FAILED");
+      expect(await minutesOf(started.bankReturned.household)).toBe(0);
+
+      // The daily check still credits a paid page and closes an expired one.
+      stripe.pay(started.dailyPaid.page.url);
+      await stale(started.dailyPaid.page.id, started.dailyPaid.id);
+      await stale(started.dailyUnpaid.page.id, started.dailyUnpaid.id);
+      started.dailyUnpaid.page.status = "expired";
+      await (await import("../payment-check")).checkVolunteerPayments(Date.now() + 3 * 60 * 60_000);
+      expect(await statusOf(started.dailyPaid.id)).toBe("COMPLETED");
+      expect(await minutesOf(started.dailyPaid.household)).toBe(1200);
+      expect(await statusOf(started.dailyUnpaid.id)).toBe("FAILED");
+
+      // A refund of a payment already taken still goes through.
+      const { refundPurchasedHours } = await import("../corrections");
+      await refundPurchasedHours(orgId, started.refund.id, { refundMinutes: 600, refundAmountCents: 12_500, refundedSoFarCents: 0, reason: "Moved away mid-year" }, checker);
+      expect(await minutesOf(started.refund.household)).toBe(600);
+
+      // A Stripe message that never arrived is still found and recorded.
+      const missed = stripe.pay(started.missed.page.url);
+      await prisma.organizationStripeAccount.updateMany({ where: { stripeAccountId: ACCOUNT }, data: { detailsSubmitted: true } });
+      const event = { id: `evt_missed_${missed.id}`, type: "checkout.session.completed", account: ACCOUNT, created: Math.floor(Date.now() / 1000) - 3600, data: { object: missed } };
+      const client = { events: { list: (_: unknown, options: { stripeAccount: string }) => (async function* () { if (options.stripeAccount === ACCOUNT) yield event; })() } };
+      const { recoverMissedConnectEvents } = await import("@/lib/stripe-webhooks/recovery");
+      await recoverMissedConnectEvents(3, async () => client as never);
+      expect(await statusOf(started.missed.id)).toBe("COMPLETED");
+
+      // A payment Stripe can't confirm is still settled, by two officers.
+      await stale(started.lost.page.id, started.lost.id);
+      stripe.fail.accountLost = true;
+      const recovery = withTwoOfficers(await import("../payment-recovery"));
+      await recovery.settlePayment(orgId, { kind: "purchase", id: started.lost.id, outcome: "NOT_PAID", evidence }, actor);
+      expect(await statusOf(started.lost.id)).toBe("FAILED");
+      stripe.fail.accountLost = false;
+
+      // And still nothing new: no family has a second purchase.
+      for (const { household } of Object.values(started)) {
+        expect(await prisma.ptaVolunteerBuyoutPurchase.count({ where: { householdId: household } })).toBe(1);
+      }
+    });
+
+    it("the daily check still obeys the platform switch and the pilot list", async () => {
+      const household = await family();
+      const { url } = await start();
+      const page = stripe.pay(url);
+      await stale(page.id, page.metadata.buyoutPurchaseId);
+      await prisma.ptaProfile.update({ where: { organizationId: orgId }, data: { ptaVolunteerBuyoutEnabled: false } });
+      const { checkVolunteerPayments } = await import("../payment-check");
+      switches.platform = false;
+      try {
+        expect(await checkVolunteerPayments(Date.now() + 3 * 60 * 60_000)).toMatchObject({ skipped: expect.any(String) });
+      } finally {
+        switches.platform = true;
+      }
+      switches.blocked.add(orgId);
+      try {
+        await checkVolunteerPayments(Date.now() + 3 * 60 * 60_000);
+      } finally {
+        switches.blocked.delete(orgId);
+      }
+      expect(await minutesOf(household)).toBe(0);
+      const job = await prisma.scheduledJob.findUnique({ where: { key: "volunteer-payment-check" } });
+      expect(job?.enabled ?? false).toBe(false);
+    });
+  });
+
   describe("acceptance: settling, the daily check and the officer list", () => {
     const recovery = () => import("../payment-recovery").then(withTwoOfficers);
     const daily = async (hoursLater = 3) => (await import("../payment-check")).checkVolunteerPayments(Date.now() + hoursLater * 60 * 60_000);
