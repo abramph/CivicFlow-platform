@@ -1,16 +1,16 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePtaAccess, requirePtaVertical } from "@/lib/labs/pta/guard";
 import { requireOrganization } from "@/lib/auth-guards";
-import { createPtaVolunteerOpportunity, listPtaVolunteerOpportunities } from "@/lib/labs/pta/volunteers";
+import { createPtaVolunteerOpportunity, listPtaVolunteerOpportunities, withoutOtherVolunteers } from "@/lib/labs/pta/volunteers";
 import { parseJsonBody, z } from "@/lib/validation";
 
 /** Any organization member (including a plain parent, MEMBER role) can browse open opportunities — read access here is intentionally NOT gated by pta:volunteers:manage, only by the PTA vertical check + an active session. */
 export async function GET() {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requireOrganization("throw");
+    const { organizationId, session, can } = await requireOrganization("throw");
     await requirePtaVertical(organizationId);
     const opportunities = await listPtaVolunteerOpportunities(organizationId);
-    return Response.json({ ok: true, data: opportunities });
+    return Response.json({ ok: true, data: can("pta:volunteers:manage") ? opportunities : opportunities.map((row) => withoutOtherVolunteers(row, session.userId)) });
   });
 }
 
