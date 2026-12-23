@@ -3,6 +3,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { buildMemberWhere, parseMemberFilters } from "@/lib/member-filters";
 import { sendMemberAppInviteEmail } from "@/lib/member-invites";
+import { inviteRefusals } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { parseJsonBody, z } from "@/lib/validation";
@@ -43,16 +44,21 @@ export async function POST(request: Request) {
     const filters = parseMemberFilters(input.filters ?? {});
     const where = buildMemberWhere(organizationId, filters);
 
-    const candidates = await prisma.orgMember.findMany({
+    const matching = await prisma.orgMember.findMany({
       where,
-      select: { id: true, email: true, userId: true },
+      select: { id: true, email: true, userId: true, lastName: true, membershipStatus: true },
       take: CANDIDATE_CAP,
     });
+
+    // Former, suspended and lapsed members are never invited, whatever the filter says.
+    const refusals = await inviteRefusals(organizationId, matching);
+    const notCurrent = refusals.size;
+    const candidates = matching.filter((member) => !refusals.has(member.id));
 
     const alreadyLinked = candidates.filter((member) => member.userId).length;
     const noEmail = candidates.filter((member) => !member.userId && !member.email).length;
     const eligibleMembers = candidates.filter(
-      (member): member is { id: string; email: string; userId: null } => !member.userId && Boolean(member.email)
+      (member): member is (typeof candidates)[number] & { email: string; userId: null } => !member.userId && Boolean(member.email)
     );
 
     // Skip members who already have a still-valid, unaccepted invite
@@ -77,8 +83,9 @@ export async function POST(request: Request) {
       return Response.json({
         ok: true,
         data: {
-          matching: candidates.length,
+          matching: matching.length,
           eligible: toInvite.length,
+          notCurrent,
           alreadyLinked,
           noEmail,
           alreadyPending: alreadyPendingIds.size,
@@ -116,12 +123,12 @@ export async function POST(request: Request) {
       actorEmail: session.userEmail,
       action: "member.bulk_invite_to_app",
       entityType: "member",
-      metadata: { invited, failed, alreadyLinked, noEmail, alreadyPending: alreadyPendingIds.size, remaining, filters },
+      metadata: { invited, failed, notCurrent, alreadyLinked, noEmail, alreadyPending: alreadyPendingIds.size, remaining, filters },
     });
 
     return Response.json({
       ok: true,
-      data: { invited, failed, alreadyLinked, noEmail, alreadyPending: alreadyPendingIds.size, remaining },
+      data: { invited, failed, notCurrent, alreadyLinked, noEmail, alreadyPending: alreadyPendingIds.size, remaining },
     });
   });
 }

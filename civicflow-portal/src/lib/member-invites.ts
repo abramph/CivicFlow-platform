@@ -58,10 +58,6 @@ export async function consumeMemberInvite(
   return { ok: true, organizationId: invite.organizationId, memberId: invite.memberId, inviteId: invite.id };
 }
 
-export async function markMemberInviteAccepted(inviteId: string) {
-  await prisma.memberInvite.update({ where: { id: inviteId }, data: { acceptedAt: new Date() } });
-}
-
 /**
  * Creates an invite token and sends the invite email — the one path both the
  * single-member invite route and the bulk-invite route go through, so the

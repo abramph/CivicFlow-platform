@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs";
 import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { Prisma } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
-import { consumePtaHouseholdAdultInvite } from "@/lib/labs/pta/household-adult-invites";
+import { consumePtaHouseholdAdultInvite, householdAdultInviteRefusal } from "@/lib/labs/pta/household-adult-invites";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -51,6 +51,11 @@ export async function acceptPtaHouseholdAdultInvite(
   if (!adult) return { ok: false, error: "This household record no longer exists." };
   if (adult.userId) return { ok: false, error: "This person already has app login credentials." };
   if (!adult.email) return { ok: false, error: "This person has no email on file to link an account to." };
+
+  // The household or the person's membership may have ended since the link was sent.
+  if (await householdAdultInviteRefusal(organizationId, adult)) {
+    return { ok: false, error: "This invite is no longer valid. Please contact your PTA." };
+  }
 
   const normalizedEmail = adult.email.trim().toLowerCase();
   let user = await prisma.user.findUnique({ where: { email: normalizedEmail } });

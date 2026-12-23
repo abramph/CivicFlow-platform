@@ -1,5 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// Nobody in these tests has left; member-standing has its own database test.
+vi.mock("@/lib/member-standing", async (original) => ({
+  ...(await original<typeof import("@/lib/member-standing")>()),
+  closedOrganizationsFor: async () => ({ ended: new Set(), staleHouseholdLink: new Set() }),
+  findEndedPeople: async () => new Set(),
+  inviteRefusals: async () => new Map(),
+}));
+
 vi.mock("@/lib/auth-guards", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/auth-guards")>();
   return {
@@ -62,7 +70,7 @@ describe("POST /api/members/invite-bulk", () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body.data).toEqual({ matching: 3, eligible: 1, alreadyLinked: 1, noEmail: 1, alreadyPending: 0 });
+    expect(body.data).toEqual({ matching: 3, eligible: 1, notCurrent: 0, alreadyLinked: 1, noEmail: 1, alreadyPending: 0 });
     expect(sendMemberAppInviteEmail).not.toHaveBeenCalled();
   });
 

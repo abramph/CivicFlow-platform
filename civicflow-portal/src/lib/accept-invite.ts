@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { inPasswordTurn } from "@/lib/one-at-a-time";
-import { consumeMemberInvite, markMemberInviteAccepted } from "@/lib/member-invites";
+import { consumeMemberInvite } from "@/lib/member-invites";
+import { INVITABLE_STATUSES, inviteRefusals } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { recordSmsOptIn } from "@/lib/sms-consent";
 
@@ -11,6 +12,12 @@ export interface AcceptInviteSmsConsent {
   optIn?: boolean;
   ip?: string;
 }
+
+/** Deliberately says no more: the reason is the organization's business. */
+export const INVITE_NO_LONGER_VALID = "This invite is no longer valid. Please contact your organization.";
+
+/** Rolls the transaction back, the claimed invitation included. */
+class InviteRefusedError extends Error {}
 
 /**
  * Consumes a member app invite: creates or links the User account, upserts
@@ -36,6 +43,8 @@ export async function acceptMemberInvite(
   if (!member) return { ok: false, error: "This member record no longer exists." };
   if (member.userId) return { ok: false, error: "This member already has app login credentials." };
   if (!member.email) return { ok: false, error: "This member has no email on file to link an account to." };
+  // The link was sent up to seven days ago; the membership may have ended since.
+  if ((await inviteRefusals(organizationId, [member])).size > 0) return { ok: false, error: INVITE_NO_LONGER_VALID };
 
   const normalizedEmail = member.email.trim().toLowerCase();
   let user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
@@ -62,16 +71,33 @@ export async function acceptMemberInvite(
     }
   }
 
-  await prisma.$transaction([
-    prisma.orgMember.update({ where: { id: member.id }, data: { userId: user.id } }),
-    prisma.organizationMembership.upsert({
-      where: { organizationId_userId: { organizationId, userId: user.id } },
-      create: { organizationId, userId: user.id, role: "MEMBER" },
+  const userId = user.id;
+  const linked = await prisma.$transaction(async (tx) => {
+    // Everything is checked once more at the moment of linking, so neither a
+    // second use of the link nor a termination in between can slip through.
+    const claimed = await tx.memberInvite.updateMany({ where: { id: inviteId, acceptedAt: null }, data: { acceptedAt: new Date() } });
+    if (claimed.count === 0) return false;
+    // An account that lost its access here doesn't regain it through an invite.
+    const suspended = await tx.organizationMembership.count({ where: { organizationId, userId, status: "suspended" } });
+    const updated =
+      suspended === 0
+        ? await tx.orgMember.updateMany({
+            where: { id: member.id, organizationId, userId: null, membershipStatus: { in: [...INVITABLE_STATUSES] } },
+            data: { userId },
+          })
+        : { count: 0 };
+    if (updated.count === 0) throw new InviteRefusedError();
+    await tx.organizationMembership.upsert({
+      where: { organizationId_userId: { organizationId, userId } },
+      create: { organizationId, userId, role: "MEMBER" },
       update: {},
-    }),
-  ]);
-
-  await markMemberInviteAccepted(inviteId);
+    });
+    return true;
+  }).catch((error) => {
+    if (error instanceof InviteRefusedError) return false;
+    throw error;
+  });
+  if (!linked) return { ok: false, error: INVITE_NO_LONGER_VALID };
 
   if (smsConsent?.phone) {
     if (smsConsent.optIn) {

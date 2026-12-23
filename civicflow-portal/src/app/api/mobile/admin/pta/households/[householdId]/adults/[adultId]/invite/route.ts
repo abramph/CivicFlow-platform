@@ -1,6 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
-import { sendPtaHouseholdAdultInviteEmail } from "@/lib/labs/pta/household-adult-invites";
+import { householdAdultInviteRefusal, sendPtaHouseholdAdultInviteEmail } from "@/lib/labs/pta/household-adult-invites";
 import { requireMobilePtaHouseholdsPermission } from "@/lib/mobile-admin-pta";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
@@ -46,6 +46,10 @@ export async function POST(request: Request, { params }: RouteParams) {
     }
     if (!adult.email) {
       throw new ValidationError("Add an email address for this person before sending an app invite.");
+    }
+    const refusal = await householdAdultInviteRefusal(organizationId, adult);
+    if (refusal) {
+      throw new ValidationError(refusal);
     }
 
     const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true } });

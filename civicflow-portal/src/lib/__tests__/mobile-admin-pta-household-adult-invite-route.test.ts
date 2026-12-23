@@ -23,7 +23,9 @@ const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...args: unknown[]) => createAuditEvent(...args) }));
 
 const sendPtaHouseholdAdultInviteEmail = vi.fn().mockResolvedValue(undefined);
+const householdAdultInviteRefusal = vi.fn().mockResolvedValue(null);
 vi.mock("@/lib/labs/pta/household-adult-invites", () => ({
+  householdAdultInviteRefusal: (...args: unknown[]) => householdAdultInviteRefusal(...args),
   sendPtaHouseholdAdultInviteEmail: (...args: unknown[]) => sendPtaHouseholdAdultInviteEmail(...args),
 }));
 
@@ -95,6 +97,16 @@ describe("POST /api/mobile/admin/pta/households/[householdId]/adults/[adultId]/i
     const response = await POST(request(), { params });
     expect(response.status).toBe(403);
     expect(findFirstAdult).not.toHaveBeenCalled();
+    expect(sendPtaHouseholdAdultInviteEmail).not.toHaveBeenCalled();
+  });
+
+  it("refuses an adult whose own membership has ended, or whose household is not active", async () => {
+    findFirstAdult.mockResolvedValueOnce({ id: "a1", email: "parent@example.com", name: "Parent One", userId: null });
+    householdAdultInviteRefusal.mockResolvedValueOnce("This household is not active.");
+
+    const response = await POST(request(), { params });
+
+    expect(response.status).toBe(400);
     expect(sendPtaHouseholdAdultInviteEmail).not.toHaveBeenCalled();
   });
 });

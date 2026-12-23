@@ -1,29 +1,43 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const consumeMemberInvite = vi.fn();
-const markMemberInviteAccepted = vi.fn().mockResolvedValue(undefined);
+const inviteRefusals = vi.fn().mockResolvedValue(new Map());
+// Nobody has left unless a test says so; member-standing has its own database test.
+vi.mock("@/lib/member-standing", async (original) => ({
+  ...(await original<typeof import("@/lib/member-standing")>()),
+  closedOrganizationsFor: async () => ({ ended: new Set(), staleHouseholdLink: new Set() }),
+  findEndedPeople: async () => new Set(),
+  inviteRefusals: (...args: unknown[]) => inviteRefusals(...args),
+}));
+
 vi.mock("@/lib/member-invites", () => ({
   consumeMemberInvite: (...args: unknown[]) => consumeMemberInvite(...args),
-  markMemberInviteAccepted: (...args: unknown[]) => markMemberInviteAccepted(...args),
 }));
 
 const findFirstOrgMember = vi.fn();
 const findUniqueUser = vi.fn();
 const createUser = vi.fn();
-const transaction = vi.fn().mockResolvedValue(undefined);
+const claimInvite = vi.fn().mockResolvedValue({ count: 1 });
+const linkMember = vi.fn().mockResolvedValue({ count: 1 });
+const countSuspended = vi.fn().mockResolvedValue(0);
+const upsertMembership = vi.fn();
+const tx = {
+  memberInvite: { updateMany: (...args: unknown[]) => claimInvite(...args) },
+  orgMember: { updateMany: (...args: unknown[]) => linkMember(...args) },
+  organizationMembership: { count: (...args: unknown[]) => countSuspended(...args), upsert: (...args: unknown[]) => upsertMembership(...args) },
+};
+const transaction = vi.fn(async (work: (client: typeof tx) => unknown) => work(tx));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     orgMember: {
       findFirst: (...args: unknown[]) => findFirstOrgMember(...args),
-      update: vi.fn(),
     },
     user: {
       findUnique: (...args: unknown[]) => findUniqueUser(...args),
       create: (...args: unknown[]) => createUser(...args),
     },
-    organizationMembership: { upsert: vi.fn() },
-    $transaction: (...args: unknown[]) => transaction(...args),
+    $transaction: (work: (client: typeof tx) => unknown) => transaction(work),
   },
 }));
 
@@ -37,6 +51,7 @@ describe("acceptMemberInvite", () => {
     findUniqueUser.mockReset();
     createUser.mockReset();
     transaction.mockClear();
+    upsertMembership.mockClear();
 
     consumeMemberInvite.mockResolvedValue({
       ok: true,
@@ -83,5 +98,21 @@ describe("acceptMemberInvite", () => {
 
     expect(result.ok).toBe(false);
     expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the membership ended after the invite was sent", () => inviteRefusals.mockResolvedValueOnce(new Map([["member-1", "ended"]]))],
+    ["the membership ends while the invite is being accepted", () => linkMember.mockResolvedValueOnce({ count: 0 })],
+    ["the account's access here is suspended", () => countSuspended.mockResolvedValueOnce(1)],
+    ["the link was used at the same moment", () => claimInvite.mockResolvedValueOnce({ count: 0 })],
+  ])("gives no access when %s", async (_case, arrange) => {
+    arrange();
+    findUniqueUser.mockResolvedValueOnce(null);
+    createUser.mockResolvedValueOnce({ id: "user-new", email: "pat@example.com", displayName: "Pat Doe" });
+
+    const result = await acceptMemberInvite("raw-token", "a-strong-password");
+
+    expect(result.ok).toBe(false);
+    expect(upsertMembership).not.toHaveBeenCalled();
   });
 });
