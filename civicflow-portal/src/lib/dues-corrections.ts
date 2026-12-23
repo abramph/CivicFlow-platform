@@ -144,7 +144,7 @@ export async function correctDuesPayment(organizationId: string, actor: Correcti
   const today = todayIn(timeZone);
   const effective = input.effectiveDate ?? today;
   if (effective > today || (input.replacement && input.replacement.paymentDate > today)) throw new FinanceError("The date can't be in the future.");
-  if (input.kind === "REFUND" && effective < calendarDay(payment.paymentDate, timeZone)) throw new FinanceError("A refund can't be dated before the payment.");
+  if (effective < calendarDay(payment.paymentDate, timeZone)) throw new FinanceError("A refund or reversal can't be dated before the payment.");
 
   const account = { organizationId, memberId: payment.memberId };
   const cents = toCents(input.amount);

@@ -242,7 +242,7 @@ export default async function DashboardPage() {
       where: { organizationId: orgId, isDelinquent: true, membershipStatus: { in: ["active", "pending"] } },
     }),
     outstandingDuesCents({ organizationId: orgId }),
-    receivedDuesCents({ organizationId: orgId, ...inDays("paymentDate", last30, null, timeZone) }),
+    receivedDuesCents({ organizationId: orgId }, { from: last30, timeZone }),
     receivedDuesCents({ organizationId: orgId }),
     totalNetGifts({ organizationId: orgId, voidedAt: null }),
     totalNetGifts({ organizationId: orgId, voidedAt: null, campaignId: { not: null } }),

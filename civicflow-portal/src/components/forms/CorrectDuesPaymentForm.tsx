@@ -135,6 +135,7 @@ export function CorrectDuesPaymentForm({
             </label>
             <label className="space-y-2 text-sm font-medium text-slate-900"><span>Date</span>
               <input required type="date" max={today} className={fieldClassName} value={effectiveDate} onChange={(event) => setEffectiveDate(event.target.value)} />
+              <span className={helperTextClassName}>It counts in the reports of this day. An earlier month&apos;s report changes if you choose a day in it.</span>
             </label>
             {mode === "REFUND" ? (
               <>

@@ -13,9 +13,12 @@
  * export gets the same protection instead of relying on each route
  * remembering to add it.
  */
+const PLAIN_AMOUNT = /^-\$?\d[\d,]*(\.\d+)?$/;
+
+/** An amount below zero ("-$40.00") stays a number: as text, a sum in a spreadsheet would leave the refund out. */
 export function sanitizeFormulaCell(value: unknown): string {
   const text = value === null || value === undefined ? "" : String(value);
-  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return /^[=+\-@\t\r]/.test(text) && !PLAIN_AMOUNT.test(text) ? `'${text}` : text;
 }
 
 /** sanitizeFormulaCell() + standard CSV quoting (wraps in quotes and escapes embedded quotes when the value contains a comma, quote, or newline). */

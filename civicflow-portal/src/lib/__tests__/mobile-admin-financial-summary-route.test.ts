@@ -35,6 +35,7 @@ vi.mock("@/lib/subscription-gate", () => ({
 
 const findManyDuesCharge = vi.fn();
 const aggregateDuesPayment = vi.fn();
+const findManyCorrections = vi.fn();
 const aggregateContribution = vi.fn();
 const countPaymentReport = vi.fn();
 const countPaymentLinkOfflineReport = vi.fn();
@@ -43,6 +44,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     duesCharge: { findMany: (...a: unknown[]) => findManyDuesCharge(...a) },
     duesPayment: { aggregate: (...a: unknown[]) => aggregateDuesPayment(...a) },
+    duesPaymentCorrection: { findMany: (...a: unknown[]) => findManyCorrections(...a) },
     contribution: { aggregate: (...a: unknown[]) => aggregateContribution(...a), findMany: async () => [] },
     paymentReport: { count: (...a: unknown[]) => countPaymentReport(...a) },
     paymentLinkOfflineReport: { count: (...a: unknown[]) => countPaymentLinkOfflineReport(...a) },
@@ -59,6 +61,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   requireMobileAuth.mockResolvedValue({ userId: "user-1", email: "officer@example.com" });
   countPaymentReport.mockResolvedValue(0);
+  findManyCorrections.mockResolvedValue([]);
   countPaymentLinkOfflineReport.mockResolvedValue(0);
 });
 
@@ -89,6 +92,8 @@ describe("GET /api/mobile/admin/financial-summary", () => {
     getEffectivePermissions.mockResolvedValueOnce(["dues:read", "dues:write", "contributions:read", "contributions:write"]);
     findManyDuesCharge.mockResolvedValueOnce([{ amountDue: "150.30", amountPaid: "100.10", status: "PARTIAL", adjustments: [] }]);
     aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: "25.05" } }); // last 30 days
+    // A refund of this week, of a payment from last year.
+    findManyCorrections.mockResolvedValueOnce([{ kind: "REFUND", amount: "5.02", effectiveDate: new Date(), reference: null, providerObjectId: null, withdrawnAt: null, replacementPayment: null }]);
     aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: "1010.00", returnedAmount: "10.00" } }); // all-time
     aggregateContribution.mockResolvedValueOnce({ _sum: { amount: "300.75" } });
     countPaymentReport.mockResolvedValueOnce(3);
@@ -100,7 +105,7 @@ describe("GET /api/mobile/admin/financial-summary", () => {
     expect(response.status).toBe(200);
     // 150.30 - 100.10 = 50.20 -> 5020 cents, not 5019 or 5021 from float drift
     expect(body.data.duesOutstandingCents).toBe(5020);
-    expect(body.data.duesCollected30dCents).toBe(2505);
+    expect(body.data.duesCollected30dCents).toBe(2003);
     expect(body.data.totalDuesCollectedCents).toBe(100000);
     expect(body.data.totalContributionsCents).toBe(30075);
     expect(body.data.pendingPaymentReports).toBe(3);

@@ -99,6 +99,9 @@ describe.skipIf(!RUN)("every total comes from the same ledger", () => {
     await prisma.duesPayment.createMany({
       data: dues.map((row) => ({ organizationId, memberId, amount: row.cents / 100, returnedAmount: (row.back ?? 0) / 100, paymentDate: new Date(row.at), method: row.method, allocationsRecorded: true, voidedAt: row.voided ? new Date() : null })),
     });
+    for (const payment of await prisma.duesPayment.findMany({ where: { organizationId, returnedAmount: { gt: 0 } } })) {
+      await prisma.duesPaymentCorrection.create({ data: { organizationId, memberId, duesPaymentId: payment.id, kind: "REFUND", amount: payment.returnedAmount, reason: "Fictional", effectiveDate: payment.paymentDate } });
+    }
     await prisma.contribution.createMany({
       data: gifts.map((row) => ({ organizationId, memberId, campaignId: row.campaign ? campaignId : null, amount: row.cents / 100, refundedAmount: (row.back ?? 0) / 100, providerDisputeStatus: row.dispute ?? null, contributionDate: new Date(row.at), source: "MANUAL", paymentMethod: "CASH", voidedAt: row.voided ? new Date() : null })),
     });
@@ -179,8 +182,8 @@ describe.skipIf(!RUN)("every total comes from the same ledger", () => {
   it("the rows of a file add up to its total, with refunds and reversals in them", async () => {
     const data = await report("DUES_PAYMENT_DETAIL");
     const cents = (value: unknown) => Math.round(Number(String(value).replace(/[$,]/g, "")) * 100);
-    expect(data.rows.reduce((sum, row) => sum + cents(row.Net), 0)).toBe(duesYear);
-    expect(data.rows.reduce((sum, row) => sum + cents(row.Amount) - cents(row["Refunded or Reversed"]), 0)).toBe(duesYear);
+    expect(data.rows.reduce((sum, row) => sum + cents(row.Amount), 0)).toBe(duesYear);
+    expect(data.rows.filter((row) => row.Type === "Refund").map((row) => row.Amount).sort()).toEqual(["-$25.05", "-$50.00"]);
     expect(summaryOf(await report("DUES_PAYMENT_DETAIL", { limit: 50 }))).toEqual(summaryOf(data));
   });
 

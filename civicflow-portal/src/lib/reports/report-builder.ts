@@ -1,7 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { addDays, calendarDay, DEFAULT_TIME_ZONE, inDays, inMoments, isDay, todayIn, yearDays } from "@/lib/calendar-dates";
 import { duesPaymentMoneySelect, keptCents, owedCents, sumKeptDues, toCents } from "@/lib/dues-money";
-import { buyoutIncomeCents, receivedDuesCents, spentCents } from "@/lib/income";
+import { buyoutIncomeCents, duesLines, receivedDuesCents, spentCents } from "@/lib/income";
+import { giftLines, sumLines } from "@/lib/giving/gift-totals";
+import { MOVE_LABEL, refundReference } from "@/lib/money-moves";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { sumOutstandingDuesCents } from "@/lib/dues-outstanding";
 import { disputeShown, giftMoneySelect, sumNetGifts } from "@/lib/giving/net-gift";
@@ -180,7 +182,8 @@ async function buildWholeReport(input: BuildReportInput & { timeZone: string }):
   const { timeZone } = input;
   const days = <F extends string>(field: F) => inDays(field, start, end, timeZone);
   const moments = <F extends string>(field: F) => inMoments(field, start, end, timeZone);
-  const date = (value: Date | null | undefined, fallback?: string) => formatDate(value, timeZone, fallback);
+  const range = { from: start, to: end, timeZone };
+  const date = (value: Date | string | null | undefined, fallback?: string) => formatDate(value, timeZone, fallback);
   const memberId = filterValue(input.filters, "memberId");
   const categoryId = filterValue(input.filters, "categoryId");
   const campaignId = filterValue(input.filters, "campaignId");
@@ -193,8 +196,8 @@ async function buildWholeReport(input: BuildReportInput & { timeZone: string }):
       // Dues and buyouts belong to no campaign or event, and buyouts to a household, not a member.
       const chosen = campaignId || eventId;
       const [contributions, duesCents, buyoutCents, expenditureCents, outstandingCharges, eventsInPeriod, activeCampaigns] = await Promise.all([
-        prisma.contribution.findMany({ where: { organizationId, voidedAt: null, ...days("contributionDate"), ...(memberId ? { memberId } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, select: { ...giftMoneySelect, campaignId: true, eventId: true } }),
-        chosen ? 0 : receivedDuesCents({ organizationId, ...days("paymentDate"), ...(memberId ? { memberId } : {}) }),
+        giftLines({ organizationId, ...(memberId ? { memberId } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, range),
+        chosen ? 0 : receivedDuesCents({ organizationId, ...(memberId ? { memberId } : {}) }, range),
         chosen || memberId ? 0 : buyoutIncomeCents(organizationId, { from: start, to: end, timeZone }),
         spentCents({ organizationId, ...days("date"), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }),
         prisma.duesCharge.findMany({ where: { organizationId, status: { in: ["PENDING", "PARTIAL"] }, ...(memberId ? { memberId } : {}) }, include: { adjustments: { select: { amount: true } } } }),
@@ -218,13 +221,13 @@ async function buildWholeReport(input: BuildReportInput & { timeZone: string }):
       // `Contribution.source` is a channel (member profile / campaign page / etc.),
       // not an income category — bucket by which relation is set instead, same
       // split desktop's org financial report uses (dues / donations / campaign / event).
-      const campaignContributions = contributions.filter((row) => row.campaignId);
-      const eventContributions = contributions.filter((row) => !row.campaignId && row.eventId);
-      const generalDonations = contributions.filter((row) => !row.campaignId && !row.eventId);
-      const contributionTotal = sumNetGifts(contributions);
-      const campaignContributionTotal = sumNetGifts(campaignContributions);
-      const eventContributionTotal = sumNetGifts(eventContributions);
-      const donationTotal = sumNetGifts(generalDonations);
+      const campaignContributions = contributions.filter(({ gift }) => gift.campaignId);
+      const eventContributions = contributions.filter(({ gift }) => !gift.campaignId && gift.eventId);
+      const generalDonations = contributions.filter(({ gift }) => !gift.campaignId && !gift.eventId);
+      const contributionTotal = sumLines(contributions) / 100;
+      const campaignContributionTotal = sumLines(campaignContributions) / 100;
+      const eventContributionTotal = sumLines(eventContributions) / 100;
+      const donationTotal = sumLines(generalDonations) / 100;
       const duesTotal = duesCents / 100;
       const buyoutTotal = buyoutCents / 100;
       const expenditureTotal = expenditureCents / 100;
@@ -266,28 +269,31 @@ async function buildWholeReport(input: BuildReportInput & { timeZone: string }):
       );
     }
     case "CONTRIBUTIONS": {
-      const rows = await prisma.contribution.findMany({
-        where: { organizationId, voidedAt: null, ...days("contributionDate"), ...(memberId ? { memberId } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) },
-        include: { member: true, campaign: true, event: true },
-        orderBy: { contributionDate: "desc" },
-        take,
-      });
+      const lines = await giftLines({ organizationId, ...(memberId ? { memberId } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, range);
       return baseReport(
         input,
-        ["Date", "Member", "Amount", "Payment Method", "Campaign", "Event", "Source", "Receipt Requested", "Refunded", "Dispute"],
-        rows.map((row) => ({
-          Date: date(row.contributionDate),
-          Member: fullName(row.member),
-          Amount: money(row.amount),
-          "Payment Method": formatEnumLabel(row.paymentMethod),
-          Campaign: row.campaign?.name ?? "",
-          Event: row.event?.title ?? "",
-          Source: formatEnumLabel(row.source),
-          "Receipt Requested": row.receiptRequested ? "Yes" : "No",
-          Refunded: money(row.refundedAmount),
-          Dispute: DISPUTE_LABELS[disputeShown(row.providerDisputeStatus) ?? "none"],
+        ["Date", "Type", "Member", "Amount", "Payment Method", "Campaign", "Event", "Source", "Receipt Requested", "Dispute", "Original Payment Date", "Refund Reference"],
+        lines.slice(0, take).map(({ gift, day, cents, move }) => ({
+          Date: date(day),
+          Type: move ? MOVE_LABEL[move.kind] : "Contribution",
+          Member: fullName(gift.member),
+          Amount: money(cents / 100),
+          "Payment Method": formatEnumLabel(gift.paymentMethod),
+          Campaign: gift.campaign?.name ?? "",
+          Event: gift.event?.title ?? "",
+          Source: formatEnumLabel(gift.source),
+          "Receipt Requested": move ? "" : gift.receiptRequested ? "Yes" : "No",
+          Dispute: move ? "" : DISPUTE_LABELS[disputeShown(gift.providerDisputeStatus) ?? "none"],
+          "Original Payment Date": move ? date(gift.contributionDate) : "",
+          "Refund Reference": refundReference(move),
         })),
-        [{ label: "Total contributions", value: money(sumNetGifts(rows)) }, { label: "Rows", value: rows.length }]
+        [
+          { label: "Total contributions", value: money(sumLines(lines) / 100) },
+          { label: "Received", value: money(sumLines(lines.filter((line) => !line.move)) / 100) },
+          { label: "Refunds and lost disputes", value: money(sumLines(lines.filter((line) => line.move)) / 100) },
+          { label: "Rows", value: lines.length },
+        ],
+        { pdfColumns: ["Date", "Type", "Member", "Amount", "Payment Method", "Campaign", "Event", "Dispute", "Original Payment Date"] }
       );
     }
     case "CAMPAIGNS": {
@@ -319,15 +325,11 @@ async function buildWholeReport(input: BuildReportInput & { timeZone: string }):
       );
     }
     case "MONTHLY_DUES_COLLECTION": {
-      const payments = await prisma.duesPayment.findMany({
-        where: { organizationId, voidedAt: null, ...days("paymentDate"), ...(memberId ? { memberId } : {}) },
-        select: { paymentDate: true, ...duesPaymentMoneySelect },
-      });
+      const lines = await duesLines({ organizationId, ...(memberId ? { memberId } : {}) }, range);
       const months = new Map<string, { count: number; received: number; returned: number }>();
-      for (const payment of payments) {
-        const key = calendarDay(payment.paymentDate, timeZone).slice(0, 7);
-        const month = months.get(key) ?? { count: 0, received: 0, returned: 0 };
-        months.set(key, { count: month.count + 1, received: month.received + toCents(payment.amount), returned: month.returned + toCents(payment.returnedAmount) });
+      for (const { day, cents, move } of lines) {
+        const month = months.get(day.slice(0, 7)) ?? { count: 0, received: 0, returned: 0 };
+        months.set(day.slice(0, 7), move ? { ...month, returned: month.returned - cents } : { ...month, count: month.count + 1, received: month.received + cents });
       }
       return baseReport(
         input,
@@ -339,7 +341,7 @@ async function buildWholeReport(input: BuildReportInput & { timeZone: string }):
           "Refunded or Reversed": money(month.returned / 100),
           "Dues Collected": money((month.received - month.returned) / 100),
         })),
-        [{ label: "Dues collected", value: money(sumKeptDues(payments)) }, { label: "Payments", value: payments.length }]
+        [{ label: "Dues collected", value: money(sumLines(lines) / 100) }, { label: "Payments", value: lines.filter((line) => !line.move).length }]
       );
     }
     case "OUTSTANDING_DUES": {
@@ -619,85 +621,60 @@ async function buildWholeReport(input: BuildReportInput & { timeZone: string }):
       );
     }
     case "DUES_PAYMENT_DETAIL": {
-      const rows = await prisma.duesPayment.findMany({
-        where: {
-          organizationId,
-          voidedAt: null,
-          ...days("paymentDate"),
-          ...(memberId ? { memberId } : {}),
-        },
-        include: {
-          member: { select: { firstName: true, lastName: true, preferredName: true, email: true, phone: true } },
-          duesCharge: { select: { amountDue: true, amountPaid: true, status: true, periodStart: true, periodEnd: true } },
-          duesAccount: { select: { name: true } },
-        },
-        orderBy: { paymentDate: "desc" },
-        take,
-      });
+      const lines = await duesLines({ organizationId, ...(memberId ? { memberId } : {}) }, range);
       return baseReport(
         input,
-        ["Payment Date", "Member", "Email", "Phone", "Amount", "Refunded or Reversed", "Net", "Method", "Account", "Period Start", "Period End", "Charge Amount", "Charge Status", "Reference"],
-        rows.map((row) => ({
-          "Payment Date": date(row.paymentDate),
-          Member: fullName(row.member),
-          Email: row.member.email ?? "",
-          Phone: row.member.phone ?? "",
-          Amount: money(row.amount),
-          "Refunded or Reversed": money(row.returnedAmount),
-          Net: money(keptCents(row) / 100),
-          Method: formatEnumLabel(row.method),
-          Account: row.duesAccount?.name ?? "",
-          "Period Start": date(row.duesCharge?.periodStart),
-          "Period End": date(row.duesCharge?.periodEnd),
-          "Charge Amount": row.duesCharge ? money(row.duesCharge.amountDue) : "",
-          "Charge Status": row.duesCharge ? formatEnumLabel(row.duesCharge.status) : "",
-          Reference: row.reference ?? "",
+        ["Date", "Type", "Member", "Email", "Phone", "Amount", "Method", "Account", "Period Start", "Period End", "Charge Amount", "Charge Status", "Reference", "Original Payment Date"],
+        lines.slice(0, take).map(({ payment, day, cents, move }) => ({
+          Date: date(day),
+          Type: move ? MOVE_LABEL[move.kind] : "Payment",
+          Member: fullName(payment.member),
+          Email: payment.member.email ?? "",
+          Phone: payment.member.phone ?? "",
+          Amount: money(cents / 100),
+          Method: formatEnumLabel(payment.method),
+          Account: payment.duesAccount?.name ?? "",
+          "Period Start": date(payment.duesCharge?.periodStart),
+          "Period End": date(payment.duesCharge?.periodEnd),
+          "Charge Amount": payment.duesCharge ? money(payment.duesCharge.amountDue) : "",
+          "Charge Status": payment.duesCharge ? formatEnumLabel(payment.duesCharge.status) : "",
+          Reference: (move ? move.reference : payment.reference) ?? "",
+          "Original Payment Date": move ? date(payment.paymentDate) : "",
         })),
         [
-          { label: "Total collected", value: money(sumKeptDues(rows)) },
-          { label: "Payments", value: rows.length },
+          { label: "Total collected", value: money(sumLines(lines) / 100) },
+          { label: "Received", value: money(sumLines(lines.filter((line) => !line.move)) / 100) },
+          { label: "Refunded or reversed", value: money(sumLines(lines.filter((line) => line.move)) / 100) },
+          { label: "Payments", value: lines.filter((line) => !line.move).length },
         ],
         // A page has room for ten columns; the files for spreadsheets have all of them.
-        { pdfColumns: ["Payment Date", "Member", "Amount", "Refunded or Reversed", "Net", "Method", "Reference", "Account", "Charge Status"] }
+        { pdfColumns: ["Date", "Type", "Member", "Amount", "Method", "Reference", "Original Payment Date", "Account", "Charge Status"] }
       );
     }
     case "CAMPAIGN_PAYERS": {
-      const rows = await prisma.contribution.findMany({
-        where: {
-          organizationId,
-          voidedAt: null,
-          ...(campaignId ? { campaignId } : {}),
-          ...(eventId ? { eventId } : {}),
-          ...days("contributionDate"),
-        },
-        include: {
-          member: { select: { firstName: true, lastName: true, preferredName: true, email: true, phone: true } },
-          campaign: { select: { name: true } },
-          event: { select: { title: true } },
-        },
-        orderBy: { contributionDate: "desc" },
-        take,
-      });
+      const lines = await giftLines({ organizationId, ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, range);
       return baseReport(
         input,
-        ["Date", "Member / Contributor", "Email", "Phone", "Amount", "Payment Method", "Campaign", "Event", "Source", "Refunded", "Dispute"],
-        rows.map((row) => ({
-          Date: date(row.contributionDate),
-          "Member / Contributor": fullName(row.member) || (row.contributorName ?? "Anonymous"),
-          Email: row.member?.email ?? "",
-          Phone: row.member?.phone ?? "",
-          Amount: money(row.amount),
-          "Payment Method": formatEnumLabel(row.paymentMethod),
-          Campaign: row.campaign?.name ?? "",
-          Event: row.event?.title ?? "",
-          Source: formatEnumLabel(row.source),
-          Refunded: money(row.refundedAmount),
-          Dispute: DISPUTE_LABELS[disputeShown(row.providerDisputeStatus) ?? "none"],
+        ["Date", "Type", "Member / Contributor", "Email", "Phone", "Amount", "Payment Method", "Campaign", "Event", "Source", "Dispute", "Original Payment Date", "Refund Reference"],
+        lines.slice(0, take).map(({ gift, day, cents, move }) => ({
+          Date: date(day),
+          Type: move ? MOVE_LABEL[move.kind] : "Contribution",
+          "Member / Contributor": fullName(gift.member) || (gift.contributorName ?? "Anonymous"),
+          Email: gift.member?.email ?? "",
+          Phone: gift.member?.phone ?? "",
+          Amount: money(cents / 100),
+          "Payment Method": formatEnumLabel(gift.paymentMethod),
+          Campaign: gift.campaign?.name ?? "",
+          Event: gift.event?.title ?? "",
+          Source: formatEnumLabel(gift.source),
+          Dispute: move ? "" : DISPUTE_LABELS[disputeShown(gift.providerDisputeStatus) ?? "none"],
+          "Original Payment Date": move ? date(gift.contributionDate) : "",
+          "Refund Reference": refundReference(move),
         })),
         [
-          { label: "Total raised", value: money(sumNetGifts(rows)) },
-          { label: "Contributions", value: rows.length },
-          { label: "Unique contributors", value: new Set(rows.map((r) => r.memberId ?? r.contributorName ?? "anon")).size },
+          { label: "Total raised", value: money(sumLines(lines) / 100) },
+          { label: "Contributions", value: lines.filter((line) => !line.move).length },
+          { label: "Unique contributors", value: new Set(lines.filter((line) => !line.move).map(({ gift }) => gift.memberId ?? gift.contributorName ?? "anon")).size },
         ],
       );
     }

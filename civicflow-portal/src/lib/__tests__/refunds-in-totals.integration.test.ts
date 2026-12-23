@@ -101,9 +101,10 @@ describe.skipIf(!RUN)("one income everywhere — real database", () => {
   it("contribution, campaign, event, payer and expenditure reports", async () => {
     const contributions = await report("CONTRIBUTIONS");
     expect(summary(contributions, "Total contributions")).toBe("$90.00");
-    expect(contributions.rows).toHaveLength(5);
-    expect(contributions.rows.find((row) => row.Amount === "$80.00")).toMatchObject({ Refunded: "$82.62", Dispute: "" });
-    expect(contributions.rows.map((row) => row.Dispute).sort()).toEqual(["", "", "", "Lost", "Open"]);
+    const [gifts, returns] = [contributions.rows.filter((row) => row.Type === "Contribution"), contributions.rows.filter((row) => row.Type !== "Contribution")];
+    expect(gifts.map((row) => row.Dispute).sort()).toEqual(["", "", "", "Lost", "Open"]);
+    // The cost coverage that was refunded with the gift was never part of it.
+    expect(returns.map((row) => [row.Type, row.Amount]).sort()).toEqual([["Lost dispute", "-$20.00"], ["Refund", "-$80.00"]]);
     const campaigns = await report("CAMPAIGNS");
     expect([summary(campaigns, "Raised"), campaigns.rows[0].Raised, campaigns.rows[0]["Contribution Count"]]).toEqual(["$70.00", "$70.00", 4]);
     expect((await report("EVENTS")).rows[0].Contributions).toBe("$20.00");

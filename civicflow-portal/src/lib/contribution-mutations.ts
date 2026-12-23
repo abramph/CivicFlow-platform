@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { entryLock, recentEntryCutoff, SAME_CONTRIBUTION_MESSAGE } from "@/lib/payments/duplicate-entry";
+import { toCents } from "@/lib/giving/net-gift";
 import { z, ValidationError } from "@/lib/validation";
 
 /**
@@ -158,6 +159,12 @@ export async function updateContribution(
   if (existing.lockedAt && (input.amount !== undefined || input.contributionDate !== undefined)) {
     return { ok: false, status: 400, error: "Amount and date cannot be changed on a locked contribution." };
   }
+  const moneyChanges =
+    (input.amount !== undefined && toCents(input.amount) !== toCents(existing.amount)) ||
+    (input.contributionDate !== undefined && new Date(input.contributionDate).getTime() !== existing.contributionDate.getTime());
+  if (moneyChanges && (existing.providerPaymentIntentId || Number(existing.refundedAmount ?? 0) > 0)) {
+    return { ok: false, status: 409, error: "The amount and date of a card payment, or of a gift with a refund, stay as they were recorded." };
+  }
 
   const notes = input.notes !== undefined ? (typeof input.notes === "string" ? input.notes.trim() || null : null) : undefined;
 
@@ -184,6 +191,8 @@ export async function updateContribution(
     metadata: {
       editReason: input.editReason ?? null,
       changes: Object.keys(input).filter((k) => k !== "editReason"),
+      before: { amount: existing.amount.toString(), contributionDate: existing.contributionDate.toISOString(), paymentMethod: existing.paymentMethod },
+      after: { amount: updated.amount.toString(), contributionDate: updated.contributionDate.toISOString(), paymentMethod: updated.paymentMethod },
     },
   });
 
@@ -213,6 +222,9 @@ export async function voidContribution(
   if (contribution.voidedAt) return { ok: false, status: 400, error: "Contribution is already voided." };
   if (contribution.lockedAt) {
     return { ok: false, status: 400, error: "This contribution is locked and cannot be voided. Contact a platform admin." };
+  }
+  if (Number(contribution.refundedAmount ?? 0) > 0) {
+    return { ok: false, status: 409, error: "This gift has a refund on record, so it can't be voided: the gift and its refund both stay in the books." };
   }
 
   const voided = await prisma.contribution.update({

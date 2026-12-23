@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { totalNetGifts, totalNetGiftsBy } from "./gift-totals";
 import { ensureGivingRecordsAccessible } from "./module";
-import { inDays, todayIn } from "@/lib/calendar-dates";
+import { todayIn } from "@/lib/calendar-dates";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
@@ -44,13 +44,13 @@ export async function getFinanceDashboard(organizationId: string): Promise<Finan
 
   const timeZone = await getOrganizationTimeZone(organizationId);
   const today = todayIn(timeZone);
-  const sinceMonthStart = inDays("contributionDate", `${today.slice(0, 7)}-01`, null, timeZone);
-  const sinceYearStart = inDays("contributionDate", `${today.slice(0, 4)}-01-01`, null, timeZone);
+  const month = { from: `${today.slice(0, 7)}-01`, timeZone };
+  const year = { from: `${today.slice(0, 4)}-01-01`, timeZone };
   const nonVoid = { organizationId, voidedAt: null } as const;
 
   const [thisMonth, yearToDate, activeSchedules, pledgeAgg, receivedTowardPledges, failedCount, netByFund] = await Promise.all([
-    totalNetGifts({ ...nonVoid, ...sinceMonthStart }),
-    totalNetGifts({ ...nonVoid, ...sinceYearStart }),
+    totalNetGifts(nonVoid, month),
+    totalNetGifts(nonVoid, year),
     prisma.recurringContributionSchedule.findMany({
       where: { organizationId, status: "ACTIVE" },
       select: { amount: true, frequency: true, contributorUserId: true },
@@ -63,7 +63,7 @@ export async function getFinanceDashboard(organizationId: string): Promise<Finan
     prisma.recurringContributionSchedule.count({
       where: { organizationId, status: { in: ["PAYMENT_FAILED", "PAYMENT_ACTION_REQUIRED"] } },
     }),
-    totalNetGiftsBy("fundId", { ...nonVoid, fundId: { not: null }, ...sinceYearStart }),
+    totalNetGiftsBy("fundId", { ...nonVoid, fundId: { not: null } }, year),
   ]);
 
   const topFunds = [...netByFund].filter(([, total]) => total.amount > 0).sort((a, b) => b[1].amount - a[1].amount).slice(0, 5);

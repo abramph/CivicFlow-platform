@@ -355,6 +355,7 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
               source: "charge.refunded",
               refundKey: refund.metadata?.refundKey,
               failureReason: refund.failure_reason,
+              refundedAt: refund.created ? new Date(refund.created * 1000) : null,
             });
           }
         } else {
@@ -388,6 +389,7 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
           source: "refund.updated",
           refundKey: refund.metadata?.refundKey,
           failureReason: refund.failure_reason,
+          refundedAt: refund.created ? new Date(refund.created * 1000) : null,
         });
       } else if (paymentIntentId) {
         const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);
@@ -415,7 +417,7 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
           await applyDisputeStatus({
             organizationId: contribution.organizationId,
             providerPaymentIntentId: paymentIntentId,
-            disputeStatus: dispute.status ?? "unknown",
+            disputeStatus: dispute.status ?? "unknown", at: event.created ? new Date(event.created * 1000) : null,
           });
         } else {
           const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);

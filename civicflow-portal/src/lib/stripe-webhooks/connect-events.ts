@@ -638,6 +638,7 @@ export async function processConnectEvent(
               source: "charge.refunded",
               refundKey: refund.metadata?.refundKey,
               failureReason: refund.failure_reason,
+              refundedAt: refund.created ? new Date(refund.created * 1000) : null,
             });
           }
         }
@@ -657,7 +658,7 @@ export async function processConnectEvent(
         });
         if (contribution) {
           const { applyDisputeStatus } = await import("@/lib/giving/refunds");
-          await applyDisputeStatus({ organizationId, providerPaymentIntentId: paymentIntentId, disputeStatus: dispute.status ?? "unknown" });
+          await applyDisputeStatus({ organizationId, providerPaymentIntentId: paymentIntentId, disputeStatus: dispute.status ?? "unknown", at: event.created ? new Date(event.created * 1000) : null });
           break;
         }
         const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);
@@ -710,6 +711,7 @@ export async function processConnectEvent(
             source: "refund.updated",
             refundKey: refund.metadata?.refundKey,
             failureReason: refund.failure_reason,
+            refundedAt: refund.created ? new Date(refund.created * 1000) : null,
           });
         } else {
           const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);

@@ -266,9 +266,9 @@ describe.skipIf(!RUN)("gift refunds — real database", () => {
       const g = await gift({ contributionNumber: `CTR-${tag}-rejected` });
       const { runGivingReport } = await import("@/lib/giving/reports");
       const range = { from: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), to: new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10) };
-      const inReport = async () => JSON.stringify((await runGivingReport(org, "refunds", range)).rows).includes(`CTR-${tag}-rejected`);
+      const inReport = async () => (await runGivingReport(org, "refunds", range)).rows.filter((row) => row[0] === `CTR-${tag}-rejected`).map((row) => [row[2], row[7]]);
       await press(g, { amount: 100, requestKey: requestKey() });
-      expect(await inReport()).toBe(true);
+      expect(await inReport()).toEqual([["Refund", "$100.00"]]);
       const [refund] = fake.made;
       refund.status = "failed";
       await updated(refund, "failed");
@@ -280,7 +280,7 @@ describe.skipIf(!RUN)("gift refunds — real database", () => {
       expect(await prisma.contribution.findUniqueOrThrow({ where: { id: g.id } })).toMatchObject({ refundedAmount: null, refundedAt: null, providerRefundId: null });
       expect(await rows(g)).toMatchObject([{ status: "failed", amountCents: 10000 }]);
       expect(await audits(g, "giving.refund_failed")).toMatchObject([{ after: { amountCents: 10000, refundedCentsBefore: 10000, refundedCentsAfter: 0 } }]);
-      expect(await inReport()).toBe(false);
+      expect(await inReport()).toEqual([["Refund", "$100.00"], ["Refund failed", "-$100.00"]]);
 
       expect((await press(g, { amount: 100, requestKey: requestKey() })).status).toBe(200);
       expect(await refunded(g)).toBe(100);

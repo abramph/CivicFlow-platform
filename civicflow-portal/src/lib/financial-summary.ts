@@ -1,6 +1,6 @@
 import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { totalNetGifts } from "@/lib/giving/gift-totals";
-import { addDays, inDays, todayIn } from "@/lib/calendar-dates";
+import { addDays, todayIn } from "@/lib/calendar-dates";
 import { receivedDuesCents } from "@/lib/income";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 
@@ -26,7 +26,7 @@ export interface MemberPaymentsFinancialSummary {
   totalContributionsCents: number;
   /** Dues still owed on open charges (see dues-outstanding.ts). */
   duesOutstandingCents: number;
-  /** DuesPayment total from the last 30 days on the organization's calendar, like the dashboard. */
+  /** Dues received in the last 30 days on the organization's calendar, less what went back in them. */
   duesCollected30dCents: number;
 }
 
@@ -36,7 +36,7 @@ export async function getMemberPaymentsFinancialSummary(organizationId: string):
 
   const [duesOutstandingCents, duesCollected30d, duesTotal, contributionsTotal] = await Promise.all([
     outstandingDuesCents({ organizationId }),
-    receivedDuesCents({ organizationId, ...inDays("paymentDate", since, null, timeZone) }),
+    receivedDuesCents({ organizationId }, { from: since, timeZone }),
     receivedDuesCents({ organizationId }),
     totalNetGifts({ organizationId, voidedAt: null }),
   ]);

@@ -97,7 +97,7 @@ export interface RefundPurchasedHoursResult {
 /** The two ledger lines of a refund, linked to the purchase they reverse. Posting the same refund twice changes nothing. */
 export async function postRefund(
   purchase: { id: string; organizationId: string; requirementPeriodId: string; householdId: string },
-  refund: { minutes: number; cents: number; sourceId: string; reason: string; userId: string },
+  refund: { minutes: number; cents: number; sourceId: string; reason: string; userId: string; /** When Stripe made it; now if left out. */ at?: Date },
   tx: Prisma.TransactionClient
 ) {
   const { organizationId, requirementPeriodId, householdId } = purchase;
@@ -115,6 +115,7 @@ export async function postRefund(
     reason: refund.reason,
     createdByUserId: refund.userId,
     reversalOfId: reversed?.id ?? null,
+    effectiveDate: refund.at,
     tx,
   };
   await postLedgerEntry({

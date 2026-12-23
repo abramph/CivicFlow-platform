@@ -450,6 +450,7 @@ async function settleRefundAs(organizationId: string, input: SettleRefundInput, 
     throw invalid("Enter the refunded amount and the hours to take back. They can't be more than what is left of this purchase.");
   }
 
+  let refundedAt: Date | undefined;
   let settledBy: "stripe" | "officer" = "stripe";
   try {
     const stripe = await stripeForAccount(purchase.stripeConnectedAccountId);
@@ -459,6 +460,7 @@ async function settleRefundAs(organizationId: string, input: SettleRefundInput, 
     if (input.outcome === "SENT") {
       const refund = refunds.find((r) => r.id === refundId);
       if (!refund) throw invalid("Stripe has no such refund for this payment, or it failed.");
+      if (refund.created) refundedAt = new Date(refund.created * 1000);
       if (refund.amount !== cents) throw invalid(`Stripe shows a different amount for this refund: $${(refund.amount / 100).toFixed(2)}.`);
     } else if (refunds.reduce((sum, r) => sum + r.amount, 0) > purchase.refundedAmountCents - cents) {
       throw invalid("Stripe shows that this refund was sent. Settle it as sent instead.");
@@ -501,7 +503,7 @@ async function settleRefundAs(organizationId: string, input: SettleRefundInput, 
     if (count === 0) throw tryAgain("This purchase just changed. Reload the page.");
     if (settledBy === "officer" && approval) await approveInside(tx, organizationId, approval, { targetKind: "purchase", targetId: purchase.id, outcome: input.outcome, minutes, cents });
     await supersedePendingResolutions(tx, { organizationId, action: "REFUND", targetId: purchase.id, reason: "The refund was settled another way first." });
-    if (input.outcome === "SENT") await postRefund(purchase, { minutes, cents, sourceId: refundId, reason: evidence, userId: actor.userId }, tx);
+    if (input.outcome === "SENT") await postRefund(purchase, { minutes, cents, sourceId: refundId, reason: evidence, userId: actor.userId, at: refundedAt }, tx);
     await resolveFlags(
       tx,
       organizationId,

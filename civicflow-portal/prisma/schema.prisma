@@ -2595,9 +2595,9 @@ model DuesCharge {
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
-  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  member             OrgMember           @relation(fields: [memberId], references: [id], onDelete: Cascade)
-  duesAccount        DuesAccount         @relation(fields: [duesAccountId], references: [id], onDelete: Cascade)
+  organization       Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member             OrgMember               @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  duesAccount        DuesAccount             @relation(fields: [duesAccountId], references: [id], onDelete: Cascade)
   payments           DuesPayment[]
   adjustments        DuesAdjustment[]
   allocations        DuesPaymentAllocation[]
@@ -2892,6 +2892,8 @@ model Contribution {
   /// CORE-GIVE-K (§35): provider dispute state, mirrored — disputed rows
   /// are never hidden or removed.
   providerDisputeStatus          String?
+  /// The day a dispute was lost, i.e. the money left. A DAY (calendar-dates.ts).
+  disputeLostOn                  DateTime?
   /// CONNECT-A (§56): IMMUTABLE provider-account attribution. Refunds,
   /// disputes, and reconciliation resolve the Stripe account from the ROW,
   /// never from current organization settings.
@@ -3282,14 +3284,19 @@ model ContributionAdjustment {
 /// reconciliation-only charge.refunded handling) is deliberately NOT unique
 /// enough for this table — every row here must carry a real `re_...` id.
 model ContributionRefundEvent {
-  id               String   @id @default(cuid())
+  id               String    @id @default(cuid())
   organizationId   String
   contributionId   String
-  providerRefundId String   @unique
+  providerRefundId String    @unique
   amountCents      Int
   status           String
   source           String
-  createdAt        DateTime @default(now())
+  /// The DAY the money went back, on the organization's calendar. Null on rows
+  /// from before this column: createdAt is used.
+  refundedOn       DateTime?
+  /// The DAY a refund that had counted turned out to have failed.
+  failedOn         DateTime?
+  createdAt        DateTime  @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   contribution Contribution @relation(fields: [contributionId], references: [id], onDelete: Cascade)

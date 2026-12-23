@@ -48,3 +48,13 @@ describe("csvRow", () => {
     expect(csvRow(["Jane", "=evil()", "Smith, Jr."])).toBe(`Jane,'=evil(),"Smith, Jr."`);
   });
 });
+
+describe("amounts below zero", () => {
+  it("stay numbers, so that a sum in a spreadsheet includes refunds", () => {
+    expect(["-$40.00", "-$1,250.00", "-12", "-0.5"].map(csvCell)).toEqual(["-$40.00", '"-$1,250.00"', "-12", "-0.5"]);
+  });
+
+  it("anything else that starts like a formula is still text", () => {
+    expect(["-1+2", "-$40.00+A1", "-A1", "-cmd|' /C calc'!A0", "-"].map(sanitizeFormulaCell)).toEqual(["'-1+2", "'-$40.00+A1", "'-A1", "'-cmd|' /C calc'!A0", "'-"]);
+  });
+});

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
+import { calendarDay, storedDay, storedDayOf, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
 import { ensureGivingRecordsAccessible } from "./module";
@@ -73,6 +75,7 @@ async function settleOpenRefunds(contribution: RefundTarget, stripe: Stripe, acc
         status: found.status ?? "unknown",
         source: "stripe_check",
         refundKey: held.id,
+        refundedAt: found.created ? new Date(found.created * 1000) : null,
         failureReason: found.failure_reason,
       });
     } else if (held.status === "requested" && !refunds.has_more && Date.now() - held.createdAt.getTime() > SENDING_MS) {
@@ -103,7 +106,7 @@ export async function issueRefund(input: {
   if (contribution.voidedAt) throw new FinanceError("A voided contribution cannot be refunded.", 409);
   const { providerPaymentIntentId } = contribution;
   if (!providerPaymentIntentId || contribution.paymentMethod !== "STRIPE") {
-    throw new FinanceError("Only provider (card) contributions can be refunded here — correct offline entries in Giving Operations.", 409);
+    throw new FinanceError("Only provider (card) contributions can be refunded here — a gift that was paid in cash or by check is refunded on its own page, under Contributions.", 409);
   }
 
   // CONNECT-C (§17/§56): refund against the SAME connected account that
@@ -258,6 +261,7 @@ export async function issueRefund(input: {
     source: "issue_refund_sync",
     refundKey: row.id,
     failureReason: refund.failure_reason,
+    refundedAt: refund.created ? new Date(refund.created * 1000) : null,
     reason,
     refundedByUserId: input.actorUserId,
   });
@@ -319,6 +323,8 @@ export async function applyProviderRefund(input: {
   /** refund.metadata.refundKey: the row that set this refund's amount aside. */
   refundKey?: string | null;
   failureReason?: string | null;
+  /** When Stripe made the refund. Its day is the period the refund counts in. */
+  refundedAt?: Date | null;
   reason?: string | null;
   refundedByUserId?: string | null;
 }): Promise<"APPLIED" | "DUPLICATE" | "NOT_FOUND" | "NOT_SUCCEEDED" | "FAILED"> {
@@ -333,6 +339,8 @@ export async function applyProviderRefund(input: {
     logGivingEvent("GIVING_REFUND_UNMATCHED", { organizationId: input.organizationId, source: input.source });
     return "NOT_FOUND";
   }
+  const timeZone = await getOrganizationTimeZone(input.organizationId);
+  const refundedOn = storedDayOf(input.refundedAt ?? new Date(), timeZone);
   const succeeded = input.status === "succeeded";
   const failed = input.status === "failed" || input.status === "canceled";
   const { createAuditEvent } = await import("@/lib/audit");
@@ -367,7 +375,7 @@ export async function applyProviderRefund(input: {
       }
 
       const mine = row ?? held;
-      const record = { providerRefundId: input.providerRefundId, amountCents: input.amountRefundedCents, status: input.status };
+      const record = { providerRefundId: input.providerRefundId, amountCents: input.amountRefundedCents, status: input.status, ...(succeeded ? { refundedOn } : {}), ...(row ? { failedOn: storedDayOf(new Date(), timeZone) } : {}) };
       if (mine) await tx.contributionRefundEvent.update({ where: { id: mine.id }, data: record });
       else {
         await tx.contributionRefundEvent.create({
@@ -385,7 +393,7 @@ export async function applyProviderRefund(input: {
           where: { id: locked.id },
           data: {
             refundedAmount: new Prisma.Decimal((nextCents / 100).toFixed(2)),
-            refundedAt: new Date(),
+            refundedAt: input.refundedAt ?? new Date(),
             providerRefundId: input.providerRefundId,
             ...(input.reason ? { refundReason: input.reason } : {}),
             ...(input.refundedByUserId ? { refundedByUserId: input.refundedByUserId } : {}),
@@ -469,6 +477,8 @@ export async function applyDisputeStatus(input: {
   organizationId: string;
   providerPaymentIntentId: string;
   disputeStatus: string;
+  /** When Stripe reported this. A lost dispute counts in the period of that day. */
+  at?: Date | null;
 }): Promise<"APPLIED" | "NOT_FOUND"> {
   const contribution = await prisma.contribution.findFirst({
     where: { organizationId: input.organizationId, providerPaymentIntentId: input.providerPaymentIntentId },
@@ -479,7 +489,14 @@ export async function applyDisputeStatus(input: {
   if (DISPUTE_CLOSED.has(contribution.providerDisputeStatus ?? "") && !DISPUTE_CLOSED.has(input.disputeStatus)) return "APPLIED";
   await prisma.contribution.update({
     where: { id: contribution.id },
-    data: { providerDisputeStatus: input.disputeStatus.slice(0, 60) },
+    data: {
+      providerDisputeStatus: input.disputeStatus.slice(0, 60),
+      ...(input.disputeStatus !== "lost"
+        ? { disputeLostOn: null }
+        : contribution.providerDisputeStatus !== "lost"
+          ? { disputeLostOn: storedDayOf(input.at ?? new Date(), await getOrganizationTimeZone(input.organizationId)) }
+          : {}),
+    },
   });
   const { createAuditEvent } = await import("@/lib/audit");
   await createAuditEvent({
@@ -491,6 +508,72 @@ export async function applyDisputeStatus(input: {
     metadata: { disputeStatus: input.disputeStatus.slice(0, 60) },
   });
   return "APPLIED";
+}
+
+/**
+ * Money of a gift that was paid back by hand, in cash or by check. It is a
+ * separate entry (ContributionRefundEvent) on the day it was paid back: the
+ * gift keeps its amount and its day. Card gifts go back through issueRefund.
+ */
+export async function recordOfflineRefund(input: {
+  organizationId: string;
+  contributionId: string;
+  /** Nothing means all that is left. */
+  amount?: number | null;
+  reason: string;
+  /** The day it was paid back; today if left out. */
+  refundedOn?: string | null;
+  /** One per intended refund: pressing twice records one. */
+  requestKey: string;
+  actorUserId: string;
+  actorEmail?: string | null;
+}) {
+  const { organizationId, contributionId } = input;
+  const reason = input.reason.trim();
+  if (!reason) throw new FinanceError("A reason is required to refund.");
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const today = todayIn(timeZone);
+  const day = input.refundedOn ?? today;
+  const { createAuditEvent } = await import("@/lib/audit");
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "Contribution" WHERE id = ${contributionId} AND "organizationId" = ${organizationId} FOR UPDATE`;
+    const gift = await tx.contribution.findFirst({ where: { id: contributionId, organizationId }, include: { member: { select: { userId: true } } } });
+    if (!gift) throw new FinanceError("Contribution not found.", 404);
+    const providerRefundId = `offline:${input.requestKey}`;
+    const again = await tx.contributionRefundEvent.findUnique({ where: { providerRefundId } });
+    if (again) {
+      if (again.contributionId !== gift.id) throw new FinanceError("This request was already used for another gift.", 409);
+      return { refundId: again.id, amountCents: again.amountCents, repeated: true };
+    }
+    if (gift.voidedAt) throw new FinanceError("A voided contribution cannot be refunded.", 409);
+    if (gift.providerPaymentIntentId) throw new FinanceError("This gift was paid by card, so refund it through Stripe in Giving Operations.", 409);
+    if (input.actorUserId === gift.contributorUserId || input.actorUserId === gift.member?.userId) {
+      throw new FinanceError("This is your own gift. Ask another authorized officer to refund it.", 403);
+    }
+    if (day > today) throw new FinanceError("The date can't be in the future.");
+    if (day < calendarDay(gift.contributionDate, timeZone)) throw new FinanceError("A refund can't be dated before the gift.");
+    const left = toCents(gift.amount) - toCents(gift.refundedAmount);
+    const cents = input.amount != null ? Math.round(input.amount * 100) : left;
+    if (left <= 0) throw new FinanceError("Nothing is left of this gift to refund.", 409);
+    if (!(cents > 0)) throw new FinanceError("Refund amount must be greater than zero.");
+    if (cents > left) throw new FinanceError(`Only ${dollars(left)} is left of this gift.`, 409);
+
+    const refundedOn = storedDay(day);
+    const refund = await tx.contributionRefundEvent.create({
+      data: { organizationId, contributionId: gift.id, providerRefundId, amountCents: cents, status: "succeeded", source: "offline", refundedOn },
+    });
+    const refundedCents = toCents(gift.refundedAmount) + cents;
+    await tx.contribution.update({
+      where: { id: gift.id },
+      data: { refundedAmount: new Prisma.Decimal((refundedCents / 100).toFixed(2)), refundedAt: refundedOn, refundReason: reason, refundedByUserId: input.actorUserId },
+    });
+    await createAuditEvent({
+      organizationId, actorUserId: input.actorUserId, actorEmail: input.actorEmail ?? null, action: "giving.refund_recorded", entityType: "contribution", entityId: gift.id,
+      metadata: { refundId: refund.id, amountCents: cents, refundedOn: day, reason, refundedCentsBefore: refundedCents - cents, refundedCentsAfter: refundedCents },
+      tx,
+    });
+    return { refundId: refund.id, amountCents: cents, repeated: false };
+  });
 }
 
 /** §100 — controlled adjustment: money fields untouchable, permanent trail. */
