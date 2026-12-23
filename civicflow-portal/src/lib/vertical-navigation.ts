@@ -217,6 +217,24 @@ export function getLandingRoute(vertical: OrganizationVertical): string {
   return vertical === "PTA" ? "/labs/pta/dashboard" : "/dashboard";
 }
 
+/** Where people start who may not open the PTA dashboard, in this order. */
+const PTA_START_PAGES: [string, Permission][] = [
+  ["/labs/pta/households", "pta:directory:read"],
+  ["/labs/pta/finance/overview", "budget:read"],
+  ["/labs/pta/board", "pta:board:view"],
+  ["/meetings", "meetings:read"],
+];
+
+/**
+ * The same for one person: the PTA dashboard refuses whoever may not see its
+ * figures (staff) and sends them to /dashboard, which would send them straight
+ * back. They start on a page they may open instead.
+ */
+export function getLandingRouteFor(vertical: OrganizationVertical, can: (permission: Permission) => boolean): string {
+  if (vertical !== "PTA" || can("pta:analytics:read")) return getLandingRoute(vertical);
+  return PTA_START_PAGES.find(([, permission]) => can(permission))?.[0] ?? "/settings/security";
+}
+
 /**
  * Where a brand-new organization lands immediately after creation — a
  * one-time guided onboarding checklist, distinct from getLandingRoute()
