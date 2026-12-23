@@ -98,9 +98,12 @@ export function GivingOperations({
   const [recon, setRecon] = useState<ReconItem[] | null>(null);
   const [stmtYear, setStmtYear] = useState(new Date().getFullYear());
   const [stmtData, setStmtData] = useState<{
+    year: number;
     exceptions: { kind: string; description: string; count: number }[];
-    statements: { id: string; subject: string; version: number; status: string; total: number }[];
+    statements: { id: string; memberId: string | null; householdId: string | null; subject: string; version: number; status: string; total: number }[];
   } | null>(null);
+  const [replacingId, setReplacingId] = useState<string | null>(null);
+  const [replaceReason, setReplaceReason] = useState("");
 
   async function record() {
     setPending(true);
@@ -373,7 +376,36 @@ export function GivingOperations({
         setError(data?.error || "Unable to load statements.");
         return;
       }
-      setStmtData({ exceptions: data.data.exceptions, statements: data.data.statements });
+      setStmtData({ year, exceptions: data.data.exceptions, statements: data.data.statements });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  /** A new version from the gifts as they now stand; the old one is kept as superseded. */
+  async function replaceStatement(statement: { memberId: string | null; householdId: string | null }, year: number) {
+    setPending(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/giving/statements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          year,
+          ...(statement.householdId ? { householdId: statement.householdId } : { memberId: statement.memberId }),
+          reason: replaceReason.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || "Unable to replace the statement.");
+        return;
+      }
+      setReplacingId(null);
+      setReplaceReason("");
+      await loadStatements(year);
+      setNotice("A new version was prepared. Nothing was emailed: give it to the contributor yourself.");
     } finally {
       setPending(false);
     }
@@ -601,17 +633,60 @@ export function GivingOperations({
             {stmtData.statements.length > 0 ? (
               <ul className="divide-y divide-slate-100">
                 {stmtData.statements.map((statement) => (
-                  <li key={statement.id} className="flex items-center justify-between py-1.5 text-sm">
+                  <li key={statement.id} className="py-1.5 text-sm">
+                    <div className="flex items-center justify-between">
                     <span className={statement.status === "SUPERSEDED" ? "text-slate-400" : "text-slate-800"}>
                       {statement.subject} · v{statement.version}
                       {statement.status === "SUPERSEDED" ? " (superseded)" : ""} — {money(statement.total)}
                     </span>
-                    <a
-                      href={`/api/giving/statements/${statement.id}/download`}
-                      className="text-xs font-semibold text-emerald-700 hover:underline"
-                    >
-                      Download
-                    </a>
+                    <span className="flex items-center gap-3">
+                      {statement.status === "GENERATED" && (statement.memberId || statement.householdId) ? (
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => {
+                            setReplacingId(replacingId === statement.id ? null : statement.id);
+                            setReplaceReason("");
+                          }}
+                          className="text-xs font-semibold text-slate-700 hover:underline disabled:opacity-50"
+                        >
+                          Replace
+                        </button>
+                      ) : null}
+                      <a
+                        href={`/api/giving/statements/${statement.id}/download`}
+                        className="text-xs font-semibold text-emerald-700 hover:underline"
+                      >
+                        Download
+                      </a>
+                    </span>
+                    </div>
+                    {replacingId === statement.id ? (
+                      <form
+                        className="mt-1 flex flex-wrap items-center gap-2"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void replaceStatement(statement, stmtData.year);
+                        }}
+                      >
+                        <input
+                          required
+                          maxLength={500}
+                          value={replaceReason}
+                          onChange={(event) => setReplaceReason(event.target.value)}
+                          placeholder="Reason, for example: refund after the statement"
+                          aria-label={`Reason for replacing the statement of ${statement.subject}`}
+                          className="w-80 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                        />
+                        <button
+                          type="submit"
+                          disabled={pending || !replaceReason.trim()}
+                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          Prepare new version
+                        </button>
+                      </form>
+                    ) : null}
                   </li>
                 ))}
               </ul>

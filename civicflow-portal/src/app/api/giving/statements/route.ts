@@ -34,6 +34,8 @@ export async function GET(request: Request) {
         exceptions,
         statements: statements.map((statement) => ({
           id: statement.id,
+          memberId: statement.memberId,
+          householdId: statement.householdId,
           subject: statement.household
             ? `${statement.household.name} (household)`
             : statement.member

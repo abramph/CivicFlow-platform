@@ -147,6 +147,37 @@ describe.skipIf(!RUN)("statements after refunds — real database", () => {
     expect((await outdated())[0].count).toBe(1); // only the household's is left
   });
 
+  it("staff can replace a member's and a household's statement from the list", async () => {
+    const ann = await member("Ann");
+    const given = await gift(ann.id, 100);
+    await issue(ann.id);
+    await issueHousehold("HOUSEHOLD_SHARED");
+    await prisma.contribution.update({ where: { id: given.id }, data: { refundedAmount: 40 } });
+
+    const list = async () => (await (await route.GET(new Request(`http://localhost/api/giving/statements?year=${YEAR}`))).json()).data;
+    const replace = (row: { memberId: string | null; householdId: string | null }, reason: string) =>
+      route.POST(
+        new Request("http://localhost/api/giving/statements", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ year: YEAR, ...(row.householdId ? { householdId: row.householdId } : { memberId: row.memberId }), reason }),
+        })
+      );
+    const issued = (await list()).statements;
+    expect(issued).toHaveLength(2);
+    expect((await replace(issued[0], " ")).status).toBe(409);
+    for (const row of issued) expect((await replace(row, "Refund after the statement")).status).toBe(201);
+
+    const after = await list();
+    expect(after.exceptions.filter((e: { kind: string }) => e.kind === "refund_after_statement")).toEqual([]);
+    expect(after.statements.map((row: { version: number; status: string; total: number }) => [row.version, row.status, row.total]).sort()).toEqual([
+      [1, "SUPERSEDED", 100],
+      [1, "SUPERSEDED", 100],
+      [2, "GENERATED", 60],
+      [2, "GENERATED", 60],
+    ]);
+  });
+
   it("names a statement that subtracted a refund the bank then rejected", async () => {
     const ann = await member("Ann");
     const given = await gift(ann.id, 100, { refundedAmount: 40 });
