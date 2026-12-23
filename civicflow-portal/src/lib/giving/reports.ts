@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
+import { giftMoneySelect, netGift, sumNetGifts } from "./net-gift";
 import { ensureGivingRecordsAccessible } from "./module";
 import { monthlyRunRate } from "./finance-dashboard";
 
@@ -44,10 +45,6 @@ function money(value: number): string {
   return `$${value.toFixed(2)}`;
 }
 
-function effective(amount: unknown, refunded: unknown): number {
-  return Number(amount) - Number(refunded ?? 0);
-}
-
 export async function runGivingReport(
   organizationId: string,
   type: ReportType,
@@ -66,13 +63,13 @@ export async function runGivingReport(
     case "summary": {
       const rows = await prisma.contribution.findMany({
         where: baseWhere,
-        select: { amount: true, refundedAmount: true, contributionDate: true },
+        select: { ...giftMoneySelect, contributionDate: true },
       });
       const byMonth = new Map<string, { total: number; count: number }>();
       for (const row of rows) {
         const key = row.contributionDate.toISOString().slice(0, 7);
         const bucket = byMonth.get(key) ?? { total: 0, count: 0 };
-        bucket.total += effective(row.amount, row.refundedAmount);
+        bucket.total += netGift(row);
         bucket.count += 1;
         byMonth.set(key, bucket);
       }
@@ -85,13 +82,13 @@ export async function runGivingReport(
     case "by-fund": {
       const rows = await prisma.contribution.findMany({
         where: baseWhere,
-        select: { amount: true, refundedAmount: true, fund: { select: { name: true } } },
+        select: { ...giftMoneySelect, fund: { select: { name: true } } },
       });
       const byFund = new Map<string, { total: number; count: number }>();
       for (const row of rows) {
         const key = row.fund?.name ?? "(no fund)";
         const bucket = byFund.get(key) ?? { total: 0, count: 0 };
-        bucket.total += effective(row.amount, row.refundedAmount);
+        bucket.total += netGift(row);
         bucket.count += 1;
         byFund.set(key, bucket);
       }
@@ -104,13 +101,13 @@ export async function runGivingReport(
     case "by-program": {
       const rows = await prisma.contribution.findMany({
         where: baseWhere,
-        select: { amount: true, refundedAmount: true, contributionProgram: { select: { name: true } } },
+        select: { ...giftMoneySelect, contributionProgram: { select: { name: true } } },
       });
       const byProgram = new Map<string, { total: number; count: number }>();
       for (const row of rows) {
         const key = row.contributionProgram?.name ?? "(no program)";
         const bucket = byProgram.get(key) ?? { total: 0, count: 0 };
-        bucket.total += effective(row.amount, row.refundedAmount);
+        bucket.total += netGift(row);
         bucket.count += 1;
         byProgram.set(key, bucket);
       }
@@ -123,13 +120,13 @@ export async function runGivingReport(
     case "methods": {
       const rows = await prisma.contribution.findMany({
         where: baseWhere,
-        select: { amount: true, refundedAmount: true, paymentMethod: true },
+        select: { ...giftMoneySelect, paymentMethod: true },
       });
       const byMethod = new Map<string, { total: number; count: number }>();
       for (const row of rows) {
         const key = row.paymentMethod ?? "(unknown)";
         const bucket = byMethod.get(key) ?? { total: 0, count: 0 };
-        bucket.total += effective(row.amount, row.refundedAmount);
+        bucket.total += netGift(row);
         bucket.count += 1;
         byMethod.set(key, bucket);
       }
@@ -237,7 +234,7 @@ export async function runGivingReport(
           row.anonymityMode === "PUBLICLY_ANONYMOUS" ? "(anonymous)" : row.member ? `${row.member.firstName} ${row.member.lastName}`.trim() : (row.contributorName ?? "—"),
           row.fund?.name ?? "—",
           row.paymentMethod ?? "—",
-          money(effective(row.amount, row.refundedAmount)),
+          money(netGift(row)),
         ]),
       };
     }
@@ -253,9 +250,9 @@ export async function runGivingReport(
             contributionDate: { gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) },
             ...(options.fundId ? { fundId: options.fundId } : {}),
           },
-          select: { amount: true, refundedAmount: true },
+          select: { ...giftMoneySelect },
         });
-        rows.push([String(year), agg.length, money(agg.reduce((sum, row) => sum + effective(row.amount, row.refundedAmount), 0))]);
+        rows.push([String(year), agg.length, money(sumNetGifts(agg))]);
       }
       return { type, columns: ["Year", "Contributions", "Net amount"], rows };
     }

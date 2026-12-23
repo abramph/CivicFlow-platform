@@ -33,16 +33,16 @@ vi.mock("@/lib/subscription-gate", () => ({
   }),
 }));
 
-const aggregateDuesCharge = vi.fn();
+const findManyDuesCharge = vi.fn();
 const aggregateDuesPayment = vi.fn();
 const aggregateContribution = vi.fn();
 const countPaymentReport = vi.fn();
 const countPaymentLinkOfflineReport = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    duesCharge: { aggregate: (...a: unknown[]) => aggregateDuesCharge(...a) },
+    duesCharge: { findMany: (...a: unknown[]) => findManyDuesCharge(...a) },
     duesPayment: { aggregate: (...a: unknown[]) => aggregateDuesPayment(...a) },
-    contribution: { aggregate: (...a: unknown[]) => aggregateContribution(...a) },
+    contribution: { aggregate: (...a: unknown[]) => aggregateContribution(...a), findMany: async () => [] },
     paymentReport: { count: (...a: unknown[]) => countPaymentReport(...a) },
     paymentLinkOfflineReport: { count: (...a: unknown[]) => countPaymentLinkOfflineReport(...a) },
   },
@@ -86,7 +86,7 @@ describe("GET /api/mobile/admin/financial-summary", () => {
   it("computes cents-precise totals via DB aggregate, never floating-point summation", async () => {
     resolveMobileAdminCapabilities.mockResolvedValueOnce({ available: true, role: "FINANCE", adminCapabilities: ["managePayments"] });
     getEffectivePermissions.mockResolvedValueOnce(["dues:read", "dues:write", "contributions:read", "contributions:write"]);
-    aggregateDuesCharge.mockResolvedValueOnce({ _sum: { amountDue: "150.30", amountPaid: "100.10" } });
+    findManyDuesCharge.mockResolvedValueOnce([{ amountDue: "150.30", amountPaid: "100.10", adjustments: [] }]);
     aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: "25.05" } }); // last 30 days
     aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: "1000.00" } }); // all-time
     aggregateContribution.mockResolvedValueOnce({ _sum: { amount: "300.75" } });
@@ -109,7 +109,7 @@ describe("GET /api/mobile/admin/financial-summary", () => {
   it("handles null aggregate sums (no rows yet) as zero, not NaN", async () => {
     resolveMobileAdminCapabilities.mockResolvedValueOnce({ available: true, role: "FINANCE", adminCapabilities: ["managePayments"] });
     getEffectivePermissions.mockResolvedValueOnce(["dues:read"]);
-    aggregateDuesCharge.mockResolvedValueOnce({ _sum: { amountDue: null, amountPaid: null } });
+    findManyDuesCharge.mockResolvedValueOnce([]);
     aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: null } });
     aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: null } });
     aggregateContribution.mockResolvedValueOnce({ _sum: { amount: null } });

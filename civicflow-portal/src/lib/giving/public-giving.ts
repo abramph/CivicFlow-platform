@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/prisma";
+import { totalNetGifts } from "./gift-totals";
+import { giftMoneySelect, refundShown } from "./net-gift";
 import { FinanceError } from "@/lib/finance-errors";
 import { givingAllowedFor } from "@/lib/organization-modules";
 import { validateGivingRequest } from "./checkout";
@@ -74,16 +76,13 @@ export async function getPublicGivingPage(slug: string) {
 
   const campaignProgress = await Promise.all(
     campaigns.map(async (campaign) => {
-      const raised = await prisma.contribution.aggregate({
-        where: { organizationId: organization.id, campaignId: campaign.id, voidedAt: null },
-        _sum: { amount: true },
-      });
+      const raised = await totalNetGifts({ organizationId: organization.id, campaignId: campaign.id, voidedAt: null });
       return {
         id: campaign.id,
         name: campaign.name,
         description: campaign.description,
         goal: campaign.goal !== null ? Number(campaign.goal) : null,
-        raised: Number(raised._sum.amount ?? 0),
+        raised,
         endDate: campaign.endDate,
       };
     })
@@ -251,7 +250,7 @@ export async function listGuestContributions(organizationId: string) {
     select: {
       id: true,
       contributionNumber: true,
-      amount: true,
+      ...giftMoneySelect,
       contributionDate: true,
       contributorName: true,
       guestEmail: true,
@@ -281,6 +280,8 @@ export async function listGuestContributions(organizationId: string) {
     id: row.id,
     contributionNumber: row.contributionNumber,
     amount: Number(row.amount),
+    refundedAmount: refundShown(row),
+    providerDisputeStatus: row.providerDisputeStatus,
     date: row.contributionDate,
     guestName: row.contributorName,
     guestEmail: row.guestEmail,

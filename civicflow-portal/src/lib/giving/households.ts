@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { giftMoneySelect, netGift, refundShown } from "./net-gift";
 import { FinanceError } from "@/lib/finance-errors";
 import { ensureContributionsEnabled } from "./module";
 
@@ -113,7 +114,7 @@ export type HouseholdGivingView =
       year: number;
       memberSubtotals: { name: string; total: number; isSelf: boolean }[];
       householdTotal: number;
-      contributions: { date: Date; memberName: string; designation: string; amount: number }[];
+      contributions: { date: Date; memberName: string; designation: string; amount: number; refundedAmount: number | null; providerDisputeStatus: string | null }[];
     };
 
 /** THE §29 gate. The caller's household is derived from THEIR member row. */
@@ -151,7 +152,7 @@ export async function getMyHouseholdGiving(
     },
     select: {
       memberId: true,
-      amount: true,
+      ...giftMoneySelect,
       contributionDate: true,
       fund: { select: { name: true } },
       campaign: { select: { name: true } },
@@ -163,7 +164,7 @@ export async function getMyHouseholdGiving(
   const subtotals = new Map<string, number>();
   for (const row of rows) {
     if (!row.memberId) continue;
-    subtotals.set(row.memberId, (subtotals.get(row.memberId) ?? 0) + Number(row.amount));
+    subtotals.set(row.memberId, (subtotals.get(row.memberId) ?? 0) + netGift(row));
   }
   const memberSubtotals = household.members.map((member) => ({
     name: nameFor.get(member.id) ?? "Member",
@@ -186,6 +187,8 @@ export async function getMyHouseholdGiving(
       memberName: row.memberId ? (nameFor.get(row.memberId) ?? "Member") : "Member",
       designation: row.fund?.name ?? row.campaign?.name ?? "General",
       amount: Number(row.amount),
+      refundedAmount: refundShown(row),
+      providerDisputeStatus: row.providerDisputeStatus,
     })),
   };
 }

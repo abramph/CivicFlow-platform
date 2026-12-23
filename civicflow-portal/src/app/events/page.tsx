@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
+import { totalNetGiftsBy } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import { formatCurrency, formatDateTime, formatText } from "@/lib/formatting";
 import { EVENT_STATUS_LABELS, isActiveEventStatus, normalizeEventStatus } from "@/lib/event-status";
@@ -22,29 +23,10 @@ export default async function EventsPage() {
     },
   });
 
-  const contributionTotals = events.length
-    ? await prisma.contribution.groupBy({
-        by: ["eventId"],
-        where: {
-          organizationId,
-          eventId: {
-            in: events.map((event) => event.id),
-          },
-        },
-        _sum: { amount: true },
-        _count: { id: true },
-      })
-    : [];
-
-  const totalsByEventId = new Map(
-    contributionTotals.map((row) => [
-      row.eventId ?? "",
-      {
-        amount: Number(row._sum.amount ?? 0),
-        count: row._count.id,
-      },
-    ])
-  );
+  const totalsByEventId = events.length
+    ? await totalNetGiftsBy("eventId", { organizationId, eventId: { in: events.map((event) => event.id) } })
+    : new Map<string, { amount: number; count: number }>();
+  const totalRaised = [...totalsByEventId.values()].reduce((sum, totals) => sum + totals.amount, 0);
 
   return (
     <main className="space-y-6">
@@ -65,9 +47,7 @@ export default async function EventsPage() {
         />
         <StatCard
           label="Event Contributions"
-          value={formatCurrency(
-            contributionTotals.reduce((sum, row) => sum + Number(row._sum.amount ?? 0), 0)
-          )}
+          value={formatCurrency(totalRaised)}
         />
       </div>
 

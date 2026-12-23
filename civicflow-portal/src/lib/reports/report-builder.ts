@@ -1,8 +1,12 @@
 import type { Prisma } from "@prisma/client";
+import { sumOutstandingDuesCents } from "@/lib/dues-outstanding";
+import { disputeShown, giftMoneySelect, sumNetGifts } from "@/lib/giving/net-gift";
 import { prisma } from "@/lib/prisma";
 import { buildMemberWhere, calculateAge, calculateMemberOutstandingDues, memberExportInclude, parseMemberFilters } from "@/lib/member-filters";
 import { formatCurrency, formatDate, formatDateTime, formatEnumLabel, formatPersonName } from "@/lib/formatting";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
+
+const DISPUTE_LABELS = { none: "", open: "Open", lost: "Lost" };
 
 export const reportTypeOptions = [
   { value: "GENERAL_FINANCIAL", label: "General financial report" },
@@ -169,9 +173,9 @@ export async function buildReport(input: BuildReportInput): Promise<ReportData> 
   switch (input.reportType) {
     case "GENERAL_FINANCIAL": {
       const [contributions, duesPayments, expenditures, outstandingCharges, eventsInPeriod, activeCampaigns] = await Promise.all([
-        prisma.contribution.findMany({ where: { organizationId, ...(range ? { contributionDate: range } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, select: { amount: true, campaignId: true, eventId: true } }),
-        prisma.duesPayment.findMany({ where: { organizationId, ...(range ? { paymentDate: range } : {}), ...(memberId ? { memberId } : {}) }, select: { amount: true } }),
-        prisma.expenditure.findMany({ where: { organizationId, ...(range ? { date: range } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, select: { amount: true } }),
+        prisma.contribution.findMany({ where: { organizationId, voidedAt: null, ...(range ? { contributionDate: range } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, select: { ...giftMoneySelect, campaignId: true, eventId: true } }),
+        prisma.duesPayment.findMany({ where: { organizationId, voidedAt: null, ...(range ? { paymentDate: range } : {}), ...(memberId ? { memberId } : {}) }, select: { amount: true } }),
+        prisma.expenditure.findMany({ where: { organizationId, voidedAt: null, ...(range ? { date: range } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, select: { amount: true } }),
         prisma.duesCharge.findMany({ where: { organizationId, status: { in: ["PENDING", "PARTIAL"] } }, include: { adjustments: { select: { amount: true } } } }),
         prisma.event.count({ where: { organizationId, ...(range ? { startAt: range } : {}) } }),
         prisma.campaign.count({
@@ -196,16 +200,13 @@ export async function buildReport(input: BuildReportInput): Promise<ReportData> 
       const campaignContributions = contributions.filter((row) => row.campaignId);
       const eventContributions = contributions.filter((row) => !row.campaignId && row.eventId);
       const generalDonations = contributions.filter((row) => !row.campaignId && !row.eventId);
-      const contributionTotal = total(contributions);
-      const campaignContributionTotal = total(campaignContributions);
-      const eventContributionTotal = total(eventContributions);
-      const donationTotal = total(generalDonations);
+      const contributionTotal = sumNetGifts(contributions);
+      const campaignContributionTotal = sumNetGifts(campaignContributions);
+      const eventContributionTotal = sumNetGifts(eventContributions);
+      const donationTotal = sumNetGifts(generalDonations);
       const duesTotal = total(duesPayments);
       const expenditureTotal = total(expenditures);
-      const outstandingTotal = outstandingCharges.reduce((sum, charge) => {
-        const adjustments = charge.adjustments.reduce((adjustmentSum, adjustment) => adjustmentSum + Number(adjustment.amount), 0);
-        return sum + Math.max(0, Number(charge.amountDue) - Number(charge.amountPaid) - adjustments);
-      }, 0);
+      const outstandingTotal = sumOutstandingDuesCents(outstandingCharges) / 100;
       return baseReport(
         input,
         ["Metric", "Amount"],
@@ -241,14 +242,14 @@ export async function buildReport(input: BuildReportInput): Promise<ReportData> 
     }
     case "CONTRIBUTIONS": {
       const rows = await prisma.contribution.findMany({
-        where: { organizationId, ...(range ? { contributionDate: range } : {}), ...(memberId ? { memberId } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) },
+        where: { organizationId, voidedAt: null, ...(range ? { contributionDate: range } : {}), ...(memberId ? { memberId } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) },
         include: { member: true, campaign: true, event: true },
         orderBy: { contributionDate: "desc" },
         take,
       });
       return baseReport(
         input,
-        ["Date", "Member", "Amount", "Payment Method", "Campaign", "Event", "Source", "Receipt Requested"],
+        ["Date", "Member", "Amount", "Payment Method", "Campaign", "Event", "Source", "Receipt Requested", "Refunded", "Dispute"],
         rows.map((row) => ({
           Date: formatDate(row.contributionDate),
           Member: fullName(row.member),
@@ -258,41 +259,43 @@ export async function buildReport(input: BuildReportInput): Promise<ReportData> 
           Event: row.event?.title ?? "",
           Source: formatEnumLabel(row.source),
           "Receipt Requested": row.receiptRequested ? "Yes" : "No",
+          Refunded: money(row.refundedAmount),
+          Dispute: DISPUTE_LABELS[disputeShown(row.providerDisputeStatus) ?? "none"],
         })),
-        [{ label: "Total contributions", value: money(total(rows)) }, { label: "Rows", value: rows.length }]
+        [{ label: "Total contributions", value: money(sumNetGifts(rows)) }, { label: "Rows", value: rows.length }]
       );
     }
     case "CAMPAIGNS": {
       const rows = await prisma.campaign.findMany({
         where: { organizationId, ...(campaignId ? { id: campaignId } : {}), ...(status ? { status } : {}), ...(range ? { OR: [{ startDate: range }, { endDate: range }, { createdAt: range }] } : {}) },
-        include: { contributions: { select: { amount: true } } },
+        include: { contributions: { where: { voidedAt: null }, select: giftMoneySelect } },
         orderBy: { createdAt: "desc" },
         take,
       });
       return baseReport(
         input,
         ["Campaign", "Status", "Goal", "Raised", "Start", "End", "Contribution Count"],
-        rows.map((row) => ({ Campaign: row.name, Status: row.status, Goal: money(row.goal), Raised: money(total(row.contributions)), Start: formatDate(row.startDate), End: formatDate(row.endDate), "Contribution Count": row.contributions.length })),
-        [{ label: "Campaigns", value: rows.length }, { label: "Raised", value: money(rows.reduce((sum, row) => sum + total(row.contributions), 0)) }]
+        rows.map((row) => ({ Campaign: row.name, Status: row.status, Goal: money(row.goal), Raised: money(sumNetGifts(row.contributions)), Start: formatDate(row.startDate), End: formatDate(row.endDate), "Contribution Count": row.contributions.length })),
+        [{ label: "Campaigns", value: rows.length }, { label: "Raised", value: money(rows.reduce((sum, row) => sum + sumNetGifts(row.contributions), 0)) }]
       );
     }
     case "EVENTS": {
       const rows = await prisma.event.findMany({
         where: { organizationId, ...(eventId ? { id: eventId } : {}), ...(status ? { status } : {}), ...(range ? { OR: [{ startAt: range }, { createdAt: range }] } : {}) },
-        include: { contributions: { select: { amount: true } }, attendanceRecords: { select: { id: true } } },
+        include: { contributions: { where: { voidedAt: null }, select: giftMoneySelect }, attendanceRecords: { select: { id: true } } },
         orderBy: { startAt: "desc" },
         take,
       });
       return baseReport(
         input,
         ["Event", "Status", "Start", "Location", "Contributions", "Attendance Records"],
-        rows.map((row) => ({ Event: row.title, Status: row.status, Start: formatDateTime(row.startAt), Location: row.location ?? "", Contributions: money(total(row.contributions)), "Attendance Records": row.attendanceRecords.length })),
+        rows.map((row) => ({ Event: row.title, Status: row.status, Start: formatDateTime(row.startAt), Location: row.location ?? "", Contributions: money(sumNetGifts(row.contributions)), "Attendance Records": row.attendanceRecords.length })),
         [{ label: "Events", value: rows.length }]
       );
     }
     case "MONTHLY_DUES_COLLECTION": {
       const rows = await prisma.duesPayment.findMany({
-        where: { organizationId, ...(range ? { paymentDate: range } : {}), ...(memberId ? { memberId } : {}) },
+        where: { organizationId, voidedAt: null, ...(range ? { paymentDate: range } : {}), ...(memberId ? { memberId } : {}) },
         include: { member: true, duesCharge: true, duesAccount: true },
         orderBy: { paymentDate: "desc" },
         take,
@@ -415,7 +418,7 @@ export async function buildReport(input: BuildReportInput): Promise<ReportData> 
       );
     }
     case "EXPENDITURES": {
-      const rows = await prisma.expenditure.findMany({ where: { organizationId, ...(range ? { date: range } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, include: { categoryRef: true, paymentMethodConfig: true, campaign: true, event: true }, orderBy: { date: "desc" }, take });
+      const rows = await prisma.expenditure.findMany({ where: { organizationId, voidedAt: null, ...(range ? { date: range } : {}), ...(campaignId ? { campaignId } : {}), ...(eventId ? { eventId } : {}) }, include: { categoryRef: true, paymentMethodConfig: true, campaign: true, event: true }, orderBy: { date: "desc" }, take });
       return baseReport(input, ["Date", "Vendor/Payee", "Amount", "Category", "Payment Method", "Campaign", "Event", "Reference", "Description"], rows.map((row) => ({ Date: formatDate(row.date), "Vendor/Payee": row.vendor ?? "", Amount: money(row.amount), Category: row.categoryRef?.name ?? row.category ?? "", "Payment Method": row.paymentMethodConfig?.label ?? row.paymentMethod ?? "", Campaign: row.campaign?.name ?? "", Event: row.event?.title ?? "", Reference: row.reference ?? "", Description: row.description })), [{ label: "Expenditure total", value: money(total(rows)) }, { label: "Rows", value: rows.length }]);
     }
     case "ATTENDANCE":
@@ -610,6 +613,7 @@ export async function buildReport(input: BuildReportInput): Promise<ReportData> 
       const rows = await prisma.contribution.findMany({
         where: {
           organizationId,
+          voidedAt: null,
           ...(campaignId ? { campaignId } : {}),
           ...(eventId ? { eventId } : {}),
           ...(range ? { contributionDate: range } : {}),
@@ -624,7 +628,7 @@ export async function buildReport(input: BuildReportInput): Promise<ReportData> 
       });
       return baseReport(
         input,
-        ["Date", "Member / Contributor", "Email", "Phone", "Amount", "Payment Method", "Campaign", "Event", "Source"],
+        ["Date", "Member / Contributor", "Email", "Phone", "Amount", "Payment Method", "Campaign", "Event", "Source", "Refunded", "Dispute"],
         rows.map((row) => ({
           Date: formatDate(row.contributionDate),
           "Member / Contributor": fullName(row.member) || (row.contributorName ?? "Anonymous"),
@@ -635,9 +639,11 @@ export async function buildReport(input: BuildReportInput): Promise<ReportData> 
           Campaign: row.campaign?.name ?? "",
           Event: row.event?.title ?? "",
           Source: formatEnumLabel(row.source),
+          Refunded: money(row.refundedAmount),
+          Dispute: DISPUTE_LABELS[disputeShown(row.providerDisputeStatus) ?? "none"],
         })),
         [
-          { label: "Total raised", value: money(total(rows)) },
+          { label: "Total raised", value: money(sumNetGifts(rows)) },
           { label: "Contributions", value: rows.length },
           { label: "Unique contributors", value: new Set(rows.map((r) => r.memberId ?? r.contributorName ?? "anon")).size },
         ],

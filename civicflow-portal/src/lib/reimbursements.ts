@@ -1,4 +1,5 @@
 import { Prisma, type ReimbursementStatus } from "@prisma/client";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { FinanceError } from "@/lib/finance-errors";
@@ -444,9 +445,10 @@ async function correctPaidReimbursement(input: TransitionReimbursementInput, exi
  * no separate accounting needed here. */
 export async function getFinanceSummary(organizationId: string, window: { start: Date; end: Date } | null) {
   const dateFilter = window ? { gte: window.start, lt: window.end } : undefined;
-  const [contributionSum, expenditureSum, pending, approvedUnpaid] = await Promise.all([
-    prisma.contribution.aggregate({
-      where: { organizationId, voidedAt: null, ...(dateFilter ? { contributionDate: dateFilter } : {}) },
+  const [contributionSum, duesSum, expenditureSum, pending, approvedUnpaid] = await Promise.all([
+    totalNetGifts({ organizationId, voidedAt: null, ...(dateFilter ? { contributionDate: dateFilter } : {}) }),
+    prisma.duesPayment.aggregate({
+      where: { organizationId, voidedAt: null, ...(dateFilter ? { paymentDate: dateFilter } : {}) },
       _sum: { amount: true },
     }),
     prisma.expenditure.aggregate({
@@ -465,7 +467,8 @@ export async function getFinanceSummary(organizationId: string, window: { start:
     }),
   ]);
   return {
-    contributionsTotal: Number(contributionSum._sum.amount ?? 0),
+    contributionsTotal: contributionSum,
+    duesTotal: Number(duesSum._sum.amount ?? 0),
     expendituresTotal: Number(expenditureSum._sum.amount ?? 0),
     pendingReimbursements: { count: pending._count, total: Number(pending._sum.amount ?? 0) },
     approvedUnpaidReimbursements: { count: approvedUnpaid._count, total: Number(approvedUnpaid._sum.amount ?? 0) },

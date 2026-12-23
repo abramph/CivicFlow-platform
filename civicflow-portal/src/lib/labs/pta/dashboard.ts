@@ -1,3 +1,5 @@
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import type { Permission } from "@/lib/rbac";
 import { computeReadiness, getOrgReadinessFacts, getTransitionDetail } from "./transitions";
@@ -48,7 +50,7 @@ export async function getPtaDashboardMetrics(organizationId: string, schoolYear:
     committeesCount,
     teachersCount,
     pendingPaymentReportsCount,
-    outstandingCharges,
+    outstandingDues,
     approvedVolunteerHours,
     pendingVolunteerHourApprovals,
     slotsWithMinimums,
@@ -60,7 +62,7 @@ export async function getPtaDashboardMetrics(organizationId: string, schoolYear:
     prisma.ptaVolunteerSlot.findMany({ where: { organizationId }, select: { capacity: true, claimedCount: true } }),
     prisma.ptaVolunteerSignup.aggregate({ where: { organizationId, status: "COMPLETED" }, _sum: { hoursLogged: true } }),
     prisma.campaign.count({ where: { organizationId, status: "active" } }),
-    prisma.contribution.aggregate({ where: { organizationId }, _sum: { amount: true } }),
+    totalNetGifts({ organizationId }),
     prisma.communicationCampaign.count({ where: { organizationId, status: "SENT", createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } } }),
     prisma.meeting.findFirst({ where: { organizationId, meetingDate: { gte: new Date() } }, orderBy: { meetingDate: "asc" }, select: { title: true, meetingDate: true } }),
     // Previously queried MeetingMinutesDraft (the internal-only, AI-generation
@@ -72,10 +74,7 @@ export async function getPtaDashboardMetrics(organizationId: string, schoolYear:
     prisma.ptaCommittee.count({ where: { organizationId } }),
     prisma.ptaTeacher.count({ where: { organizationId } }),
     prisma.paymentReport.count({ where: { organizationId, status: "pending", member: { ptaHouseholdBilling: { isNot: null } } } }),
-    prisma.duesCharge.findMany({
-      where: { organizationId, status: { in: ["PENDING", "PARTIAL"] }, member: { ptaHouseholdBilling: { isNot: null } } },
-      select: { amountDue: true, amountPaid: true },
-    }),
+    outstandingDuesCents({ organizationId, member: { ptaHouseholdBilling: { isNot: null } } }),
     prisma.ptaVolunteerHourEntry.aggregate({ where: { organizationId, schoolYear, status: "APPROVED" }, _sum: { creditedMinutes: true } }),
     prisma.ptaVolunteerHourEntry.count({ where: { organizationId, schoolYear, status: "PENDING" } }),
     prisma.ptaVolunteerSlot.findMany({ where: { organizationId, minNeeded: { not: null } }, select: { capacity: true, claimedCount: true, minNeeded: true } }),
@@ -83,10 +82,6 @@ export async function getPtaDashboardMetrics(organizationId: string, schoolYear:
 
   const volunteerSlotsOpen = slots.reduce((sum, s) => sum + Math.max(0, s.capacity - s.claimedCount), 0);
   const volunteerSlotsFilled = slots.reduce((sum, s) => sum + s.claimedCount, 0);
-  const outstandingDuesCents = outstandingCharges.reduce(
-    (sum, c) => sum + Math.round((Number(c.amountDue) - Number(c.amountPaid)) * 100),
-    0
-  );
   const understaffedShiftsCount = slotsWithMinimums.filter((s) => s.minNeeded !== null && s.claimedCount < s.minNeeded).length;
 
   return {
@@ -100,7 +95,7 @@ export async function getPtaDashboardMetrics(organizationId: string, schoolYear:
     volunteerSlotsFilled,
     volunteerHoursLogged: volunteerHours._sum.hoursLogged ?? 0,
     activeFundraisingCampaigns: campaigns,
-    amountRaisedCents: Math.round(Number(contributionSum._sum.amount ?? 0) * 100),
+    amountRaisedCents: Math.round(contributionSum * 100),
     recentAnnouncementsCount,
     upcomingMeetingTitle: upcomingMeeting?.title ?? null,
     upcomingMeetingDate: upcomingMeeting?.meetingDate?.toISOString() ?? null,
@@ -108,7 +103,7 @@ export async function getPtaDashboardMetrics(organizationId: string, schoolYear:
     committeesCount,
     teachersCount,
     pendingPaymentReportsCount,
-    outstandingDuesCents,
+    outstandingDuesCents: outstandingDues,
     approvedVolunteerMinutes: approvedVolunteerHours._sum.creditedMinutes ?? 0,
     pendingVolunteerHourApprovals,
     understaffedShiftsCount,

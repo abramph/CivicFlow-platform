@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatCurrency } from "@/lib/formatting";
@@ -9,16 +10,16 @@ export default async function DuesPage() {
   const { organizationId, session } = await requirePermission("dues:read");
   const terminology = getVerticalTerminology(session.primaryVertical ?? "COMMUNITY");
 
-  const [accountCount, chargeSummary, paymentSummary, duesCategories, membershipCategories] =
+  const [accountCount, chargeSummary, paymentSummary, duesCategories, membershipCategories, outstandingCents] =
     await Promise.all([
       prisma.duesAccount.count({ where: { organizationId } }),
       prisma.duesCharge.aggregate({
         where: { organizationId },
-        _sum: { amountDue: true, amountPaid: true },
+        _sum: { amountDue: true },
         _count: { id: true },
       }),
       prisma.duesPayment.aggregate({
-        where: { organizationId },
+        where: { organizationId, voidedAt: null },
         _sum: { amount: true },
         _count: { id: true },
       }),
@@ -28,10 +29,8 @@ export default async function DuesPage() {
       prisma.category.count({
         where: { organizationId, type: "MEMBERSHIP" },
       }),
+      outstandingDuesCents({ organizationId }),
     ]);
-
-  const outstanding =
-    Number(chargeSummary._sum.amountDue ?? 0) - Number(chargeSummary._sum.amountPaid ?? 0);
 
   return (
     <main className="space-y-6">
@@ -49,7 +48,7 @@ export default async function DuesPage() {
         <StatCard label="Dues Accounts" value={accountCount} />
         <StatCard label="Charges" value={chargeSummary._count.id} helper={formatCurrency(chargeSummary._sum.amountDue)} />
         <StatCard label="Payments" value={paymentSummary._count.id} helper={formatCurrency(paymentSummary._sum.amount)} />
-        <StatCard label="Outstanding" value={formatCurrency(outstanding)} />
+        <StatCard label="Outstanding" value={formatCurrency(outstandingCents / 100)} />
       </div>
 
       <SectionCard title="Setup and Workflow" description="Use category-based setup for standardized dues plans, then assign accounts, create charges, and apply payments.">

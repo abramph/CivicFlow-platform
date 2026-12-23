@@ -2,6 +2,8 @@ import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { AttachmentManager } from "@/components/forms/AttachmentManager";
+import { GiftAmount } from "@/components/giving/GiftAmount";
+import { totalNetGiftsBy } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import {
   formatCurrency,
@@ -18,15 +20,11 @@ export default async function CampaignDetailPage({
   const { organizationId, can } = await requirePermission("campaigns:read");
   const { id } = await params;
 
-  const [campaign, contributionSummary, contributions] = await Promise.all([
+  const [campaign, contributionTotals, contributions] = await Promise.all([
     prisma.campaign.findFirst({
       where: { id, organizationId },
     }),
-    prisma.contribution.aggregate({
-      where: { organizationId, campaignId: id },
-      _sum: { amount: true },
-      _count: { id: true },
-    }),
+    totalNetGiftsBy("campaignId", { organizationId, campaignId: id }),
     prisma.contribution.findMany({
       where: { organizationId, campaignId: id },
       orderBy: [{ contributionDate: "desc" }, { createdAt: "desc" }],
@@ -37,6 +35,8 @@ export default async function CampaignDetailPage({
       take: 100,
     }),
   ]);
+
+  const contributionSummary = contributionTotals.get(id) ?? { amount: 0, count: 0 };
 
   if (!campaign) {
     return (
@@ -53,7 +53,7 @@ export default async function CampaignDetailPage({
     );
   }
 
-  const raisedTotal = Number(contributionSummary._sum.amount ?? 0);
+  const raisedTotal = contributionSummary.amount;
   const goalTotal = Number(campaign.goal ?? 0);
   const remainingTotal = goalTotal - raisedTotal;
 
@@ -74,7 +74,7 @@ export default async function CampaignDetailPage({
         <StatCard label="Status" value={formatEnumLabel(campaign.status)} />
         <StatCard label="Goal" value={formatCurrency(campaign.goal)} />
         <StatCard label="Raised" value={formatCurrency(raisedTotal)} />
-        <StatCard label="Remaining" value={formatCurrency(remainingTotal)} helper={`${contributionSummary._count.id} contributions`} />
+        <StatCard label="Remaining" value={formatCurrency(remainingTotal)} helper={`${contributionSummary.count} contributions`} />
       </div>
 
       <SectionCard title="Campaign Overview" description="Core campaign metadata and purpose.">
@@ -138,7 +138,7 @@ export default async function CampaignDetailPage({
                         "—"
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatCurrency(contribution.amount)}</td>
+                    <td className="px-4 py-3 text-slate-900"><GiftAmount gift={contribution} /></td>
                   </tr>
                 ))
               )}

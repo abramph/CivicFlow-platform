@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 const findFirstContribution = vi.fn();
 const updateContribution = vi.fn();
 const aggregateContributions = vi.fn();
+const findManyContributions = vi.fn();
 const findFirstFund = vi.fn();
 const findFirstOrgMember = vi.fn();
 const createAdjustment = vi.fn();
@@ -24,6 +25,7 @@ vi.mock("@/lib/prisma", () => ({
       findFirst: async (...a: unknown[]) => (lastFound = await findFirstContribution(...a)),
       update: (...a: unknown[]) => updateContribution(...a),
       aggregate: (...a: unknown[]) => aggregateContributions(...a),
+      findMany: (...a: unknown[]) => findManyContributions(...a),
     },
     // Refunds set aside or recorded earlier: none here (see gift-refund-safety.integration.test.ts).
     contributionRefundEvent: { create: (...a: unknown[]) => createRefundEvent(...a), findMany: async () => [] },
@@ -388,9 +390,8 @@ describe("controlled adjustments (§100)", () => {
 
 describe("pledge credit subtracts refunds (§34.9)", () => {
   it("progress = sum(amount) − sum(refundedAmount), floored at zero", async () => {
-    aggregateContributions
-      .mockResolvedValueOnce({ _sum: { amount: 500 } })
-      .mockResolvedValueOnce({ _sum: { refundedAmount: 120 } });
+    aggregateContributions.mockResolvedValueOnce({ _sum: { amount: 500 } });
+    findManyContributions.mockResolvedValueOnce([{ amount: 200, refundedAmount: 120 }]);
     await expect(pledgeProgress("org-1", "pl-1")).resolves.toBe(380);
   });
 });

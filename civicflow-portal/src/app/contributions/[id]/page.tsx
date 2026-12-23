@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePermission } from "@/lib/auth-guards";
+import { disputeShown, refundShown } from "@/lib/giving/net-gift";
 import { prisma } from "@/lib/prisma";
 import { receiptsOfContribution } from "@/lib/receipt-access";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
@@ -46,6 +47,12 @@ export default async function ContributionDetailPage({
   const canWrite = can("contributions:write");
   const isVoided = !!contribution.voidedAt;
   const isLocked = !!contribution.lockedAt;
+  const refunded = refundShown(contribution);
+  const dispute = disputeShown(contribution.providerDisputeStatus);
+  const moneyNotes = [
+    ...(refunded !== null ? [`${formatCurrency(refunded)} refunded`] : []),
+    ...(dispute ? [dispute === "lost" ? "Dispute lost" : "Disputed"] : []),
+  ].join(" · ");
 
   const methodLabels = Object.fromEntries(defaultPaymentMethodLabels);
   for (const m of paymentMethods) methodLabels[m.method] = m.label;
@@ -89,7 +96,7 @@ export default async function ContributionDetailPage({
       ) : null}
 
       <div className="grid gap-4 md:grid-cols-4">
-        <StatCard label="Amount" value={formatCurrency(contribution.amount)} />
+        <StatCard label="Amount" value={formatCurrency(contribution.amount)} helper={moneyNotes || undefined} />
         <StatCard label="Date" value={formatDate(contribution.contributionDate)} />
         <StatCard label="Source" value={formatEnumLabel(contribution.source)} />
         <StatCard label="Payment method" value={paymentMethodLabel} />

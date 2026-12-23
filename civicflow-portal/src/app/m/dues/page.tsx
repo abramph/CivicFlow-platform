@@ -3,6 +3,7 @@ import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { filterPayableMethods, PayableMethodsList } from "@/components/app/PayableMethodsList";
 import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
 import { getGatedMemberWebSession } from "@/lib/member-web-session";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { prisma } from "@/lib/prisma";
 
 export default async function MemberDuesPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
@@ -17,28 +18,21 @@ export default async function MemberDuesPage({ searchParams }: { searchParams: P
     );
   }
 
-  const [charges, totals, paymentMethods] = await Promise.all([
+  const [charges, outstandingCents, paymentMethods] = await Promise.all([
     prisma.duesCharge.findMany({
       where: { organizationId: memberSession.organizationId, memberId: memberSession.memberId },
       orderBy: { dueDate: "desc" },
       include: { duesAccount: { select: { name: true } } },
       take: 50,
     }),
-    prisma.duesCharge.aggregate({
-      where: {
-        organizationId: memberSession.organizationId,
-        memberId: memberSession.memberId,
-        status: { in: ["PENDING", "PARTIAL"] },
-      },
-      _sum: { amountDue: true, amountPaid: true },
-    }),
+    outstandingDuesCents({ organizationId: memberSession.organizationId, memberId: memberSession.memberId }),
     prisma.paymentMethodConfig.findMany({
       where: { organizationId: memberSession.organizationId, isActive: true },
       orderBy: [{ sortOrder: "asc" }, { label: "asc" }],
     }),
   ]);
 
-  const outstanding = Math.max(0, Number(totals._sum.amountDue ?? 0) - Number(totals._sum.amountPaid ?? 0));
+  const outstanding = outstandingCents / 100;
   const payableMethods = filterPayableMethods(paymentMethods);
 
   return (

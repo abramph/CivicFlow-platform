@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/authOptions";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { formatCurrency, formatDate, formatDateTime, formatEnumLabel } from "@/lib/formatting";
 import { getUserOrgMemberships } from "@/lib/org-context";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { prisma } from "@/lib/prisma";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 
@@ -61,15 +62,11 @@ export default async function AllOrganizationsPage() {
     ),
     Promise.all(
       orgs.map((o) =>
-        prisma.duesCharge
-          .aggregate({
-            where: { organizationId: o.organizationId, memberId: o.memberId, status: { in: ["PENDING", "PARTIAL"] } },
-            _sum: { amountDue: true, amountPaid: true },
-          })
-          .then((agg) => ({
+        outstandingDuesCents({ organizationId: o.organizationId, memberId: o.memberId })
+          .then((cents) => ({
             organizationId: o.organizationId,
             organizationName: o.organizationName,
-            outstanding: Math.max(0, Number(agg._sum.amountDue ?? 0) - Number(agg._sum.amountPaid ?? 0)),
+            outstanding: cents / 100,
           }))
       )
     ),

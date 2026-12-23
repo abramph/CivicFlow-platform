@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { refundShown } from "@/lib/giving/net-gift";
 import { requireMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
 
@@ -27,6 +28,7 @@ export async function GET(request: Request) {
         id: true,
         contributionNumber: true,
         amount: true,
+        refundedAmount: true,
         currency: true,
         contributionDate: true,
         fund: { select: { name: true } },
@@ -43,6 +45,7 @@ export async function GET(request: Request) {
         id: row.id,
         contributionNumber: row.contributionNumber,
         amount: Number(row.amount),
+        refundedAmount: refundShown(row),
         currency: row.currency,
         date: row.contributionDate,
         designation: row.fund?.name ?? row.campaign?.name ?? "General",

@@ -29,6 +29,7 @@ export async function GET(request: Request) {
       select: {
         id: true,
         amount: true,
+        refundedAmount: true,
         contributionDate: true,
         source: true,
         paymentMethod: true,

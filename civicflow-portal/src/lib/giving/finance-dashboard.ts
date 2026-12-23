@@ -1,9 +1,10 @@
 import { prisma } from "@/lib/prisma";
+import { totalNetGifts, totalNetGiftsBy } from "./gift-totals";
 import { ensureGivingRecordsAccessible } from "./module";
 
 /**
  * CORE-GIVE-I (§37) — the organization finance dashboard. AGGREGATES ONLY:
- * everything here is org-level totals; individual giving stays behind
+ * everything here is org-level totals, after refunds; individual giving stays behind
  * contributions:individual:view on its own surfaces. Read-only.
  */
 
@@ -44,15 +45,9 @@ export async function getFinanceDashboard(organizationId: string): Promise<Finan
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   const nonVoid = { organizationId, voidedAt: null } as const;
 
-  const [monthAgg, ytdAgg, activeSchedules, pledgeAgg, pledgeReceivedAgg, failedCount, fundTotals] = await Promise.all([
-    prisma.contribution.aggregate({
-      where: { ...nonVoid, contributionDate: { gte: monthStart } },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
-      where: { ...nonVoid, contributionDate: { gte: yearStart } },
-      _sum: { amount: true },
-    }),
+  const [thisMonth, yearToDate, activeSchedules, pledgeAgg, receivedTowardPledges, failedCount, netByFund] = await Promise.all([
+    totalNetGifts({ ...nonVoid, contributionDate: { gte: monthStart } }),
+    totalNetGifts({ ...nonVoid, contributionDate: { gte: yearStart } }),
     prisma.recurringContributionSchedule.findMany({
       where: { organizationId, status: "ACTIVE" },
       select: { amount: true, frequency: true, contributorUserId: true },
@@ -61,42 +56,31 @@ export async function getFinanceDashboard(organizationId: string): Promise<Finan
       where: { organizationId, status: { in: ["ACTIVE", "FULFILLED"] } },
       _sum: { pledgedAmount: true },
     }),
-    prisma.contribution.aggregate({
-      where: { ...nonVoid, pledgeId: { not: null } },
-      _sum: { amount: true },
-    }),
+    totalNetGifts({ ...nonVoid, pledgeId: { not: null } }),
     prisma.recurringContributionSchedule.count({
       where: { organizationId, status: { in: ["PAYMENT_FAILED", "PAYMENT_ACTION_REQUIRED"] } },
     }),
-    prisma.contribution.groupBy({
-      by: ["fundId"],
-      where: { ...nonVoid, fundId: { not: null }, contributionDate: { gte: yearStart } },
-      _sum: { amount: true },
-      orderBy: { _sum: { amount: "desc" } },
-      take: 5,
-    }),
+    totalNetGiftsBy("fundId", { ...nonVoid, fundId: { not: null }, contributionDate: { gte: yearStart } }),
   ]);
 
-  const fundIds = fundTotals.map((row) => row.fundId).filter((id): id is string => id !== null);
+  const topFunds = [...netByFund].filter(([, total]) => total.amount > 0).sort((a, b) => b[1].amount - a[1].amount).slice(0, 5);
+  const fundIds = topFunds.map(([id]) => id);
   const funds = fundIds.length
     ? await prisma.fund.findMany({ where: { id: { in: fundIds }, organizationId }, select: { id: true, name: true } })
     : [];
   const fundName = new Map(funds.map((fund) => [fund.id, fund.name]));
 
   return {
-    thisMonth: Number(monthAgg._sum.amount ?? 0),
-    yearToDate: Number(ytdAgg._sum.amount ?? 0),
+    thisMonth,
+    yearToDate,
     activeRecurringContributors: new Set(activeSchedules.map((schedule) => schedule.contributorUserId)).size,
     recurringMonthlyRunRate: activeSchedules.reduce(
       (sum, schedule) => sum + monthlyRunRate(Number(schedule.amount), schedule.frequency),
       0
     ),
     pledgedTotal: Number(pledgeAgg._sum.pledgedAmount ?? 0),
-    receivedTowardPledges: Number(pledgeReceivedAgg._sum.amount ?? 0),
+    receivedTowardPledges,
     failedNeedingAttention: failedCount,
-    topFunds: fundTotals.map((row) => ({
-      name: fundName.get(row.fundId as string) ?? "—",
-      total: Number(row._sum.amount ?? 0),
-    })),
+    topFunds: topFunds.map(([id, total]) => ({ name: fundName.get(id) ?? "—", total: total.amount })),
   };
 }

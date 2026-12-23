@@ -76,10 +76,10 @@ async function buildReportCsv(organizationId: string, reportType: SupportedRepor
       );
     }
     case "CONTRIBUTIONS": {
-      const rows = await prisma.contribution.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 2000 });
+      const rows = await prisma.contribution.findMany({ where: { organizationId, voidedAt: null }, orderBy: { createdAt: "desc" }, take: 2000 });
       return toCsv(
-        ["id", "memberId", "campaignId", "eventId", "amount", "source", "date"],
-        rows.map((r) => [r.id, r.memberId, r.campaignId, r.eventId, r.amount.toString(), r.source, r.contributionDate.toISOString()])
+        ["id", "memberId", "campaignId", "eventId", "amount", "source", "date", "refundedAmount", "disputeStatus"],
+        rows.map((r) => [r.id, r.memberId, r.campaignId, r.eventId, r.amount.toString(), r.source, r.contributionDate.toISOString(), r.refundedAmount?.toString() ?? "", r.providerDisputeStatus])
       );
     }
     case "CAMPAIGNS": {
@@ -97,7 +97,7 @@ async function buildReportCsv(organizationId: string, reportType: SupportedRepor
       );
     }
     case "EXPENDITURES": {
-      const rows = await prisma.expenditure.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 2000 });
+      const rows = await prisma.expenditure.findMany({ where: { organizationId, voidedAt: null }, orderBy: { createdAt: "desc" }, take: 2000 });
       return toCsv(
         ["id", "description", "amount", "category", "date", "vendor"],
         rows.map((r) => [r.id, r.description, r.amount.toString(), r.category, r.date.toISOString(), r.vendor])

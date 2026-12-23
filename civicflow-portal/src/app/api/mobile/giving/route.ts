@@ -1,5 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireMobileMembership } from "@/lib/mobile-auth";
+import { giftMoneySelect, sumNetGifts } from "@/lib/giving/net-gift";
 import { getGivingSettings } from "@/lib/giving/module";
 import { getProcessingCostCoverageSettings } from "@/lib/giving/processing-cost-coverage";
 import { listMySchedules } from "@/lib/giving/recurring";
@@ -79,7 +80,7 @@ export async function GET(request: Request) {
           contributionDate: { gte: yearStart },
           OR: [{ memberId }, { contributorUserId: session.userId }],
         },
-        select: { amount: true, refundedAmount: true },
+        select: giftMoneySelect,
       }),
     ]);
 
@@ -97,7 +98,7 @@ export async function GET(request: Request) {
           percentBps: coverageSettings.percentBps,
           fixedCents: coverageSettings.fixedCents,
         },
-        yearTotal: yearRows.reduce((sum, row) => sum + Number(row.amount) - Number(row.refundedAmount ?? 0), 0),
+        yearTotal: sumNetGifts(yearRows),
         funds: funds.map((fund) => ({
           id: fund.id,
           name: fund.name,

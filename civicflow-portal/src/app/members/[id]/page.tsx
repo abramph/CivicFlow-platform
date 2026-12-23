@@ -13,6 +13,9 @@ import { InviteMemberToAppButton } from "@/components/forms/InviteMemberToAppBut
 import { AttachmentManager } from "@/components/forms/AttachmentManager";
 import { TerminateMemberButton, ReinstateMemberButton } from "@/components/members/MemberLifecycleActions";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
+import { GiftAmount } from "@/components/giving/GiftAmount";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import {
   formatCurrency,
@@ -74,7 +77,6 @@ export default async function MemberProfilePage({
     }),
     prisma.contribution.aggregate({
       where: { organizationId, memberId: id },
-      _sum: { amount: true },
       _count: { id: true },
       _max: { contributionDate: true },
     }),
@@ -176,8 +178,8 @@ export default async function MemberProfilePage({
   const totalDuesAssessed = Number(duesTotals._sum.amountDue ?? 0);
   const totalDuesApplied = Number(duesTotals._sum.amountPaid ?? 0);
   const totalDuesAdjusted = Number(duesAdjustmentTotals._sum.amount ?? 0);
-  const totalOutstanding = Math.max(0, totalDuesAssessed - totalDuesApplied - totalDuesAdjusted);
-  const totalContributions = Number(contributionTotals._sum.amount ?? 0);
+  const totalOutstanding = (await outstandingDuesCents({ organizationId, memberId: id })) / 100;
+  const totalContributions = await totalNetGifts({ organizationId, memberId: id });
   const addressLines = [member.addressLine1, member.addressLine2].filter(Boolean);
   const locality = [member.city, member.state, member.zipCode].filter(Boolean).join(", ");
   const methodLabels = Object.fromEntries(defaultPaymentMethodLabels);
@@ -525,7 +527,7 @@ export default async function MemberProfilePage({
                         <td className="px-4 py-3 text-slate-900">
                           {contribution.campaign?.name || contribution.event?.title || "Direct / manual"}
                         </td>
-                        <td className="px-4 py-3 text-slate-900">{formatCurrency(contribution.amount)}</td>
+                        <td className="px-4 py-3 text-slate-900"><GiftAmount gift={contribution} /></td>
                       </tr>
                     ))
                   )}

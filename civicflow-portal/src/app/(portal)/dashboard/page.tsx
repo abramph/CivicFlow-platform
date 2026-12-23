@@ -10,6 +10,9 @@ import { setupBannerDismissCookieName } from "@/lib/dashboard-setup";
 import { DismissSetupBannerButton } from "@/components/app/DismissSetupBannerButton";
 import { getVerticalTerminology, getQuickActions, getHelpTopics, getEmptyStateCopy } from "@/lib/vertical-terminology";
 import { getGivingSettings } from "@/lib/giving/module";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
+import { giftMoneySelect, netGiftCents } from "@/lib/giving/net-gift";
 import { getFinanceDashboard } from "@/lib/giving/finance-dashboard";
 import { getLandingRoute } from "@/lib/vertical-navigation";
 import { getUnionCaseDashboardCounts } from "@/lib/union/cases";
@@ -206,7 +209,7 @@ export default async function DashboardPage() {
     membershipBreakdown,
     delinquentCount,
     pastDueCount,
-    duesOutstanding,
+    outstandingCents,
     duesCollected30d,
     duesTotal,
     contributions,
@@ -237,40 +240,28 @@ export default async function DashboardPage() {
     prisma.orgMember.count({
       where: { organizationId: orgId, isDelinquent: true, membershipStatus: { in: ["active", "pending"] } },
     }),
-    prisma.duesCharge.aggregate({
-      where: { organizationId: orgId, status: { in: ["PENDING", "PARTIAL"] } },
-      _sum: { amountDue: true, amountPaid: true },
-    }),
+    outstandingDuesCents({ organizationId: orgId }),
     prisma.duesPayment.aggregate({
-      where: { organizationId: orgId, paymentDate: { gte: last30 } },
+      where: { organizationId: orgId, voidedAt: null, paymentDate: { gte: last30 } },
       _sum: { amount: true },
     }),
     prisma.duesPayment.aggregate({
-      where: { organizationId: orgId },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
       where: { organizationId: orgId, voidedAt: null },
       _sum: { amount: true },
     }),
-    prisma.contribution.aggregate({
-      where: { organizationId: orgId, voidedAt: null, campaignId: { not: null } },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
-      where: { organizationId: orgId, voidedAt: null, eventId: { not: null } },
+    totalNetGifts({ organizationId: orgId, voidedAt: null }),
+    totalNetGifts({ organizationId: orgId, voidedAt: null, campaignId: { not: null } }),
+    totalNetGifts({ organizationId: orgId, voidedAt: null, eventId: { not: null } }),
+    prisma.expenditure.aggregate({
+      where: { organizationId: orgId, voidedAt: null, date: { gte: monthStart } },
       _sum: { amount: true },
     }),
     prisma.expenditure.aggregate({
-      where: { organizationId: orgId, date: { gte: monthStart } },
+      where: { organizationId: orgId, voidedAt: null, date: { gte: ytdStart } },
       _sum: { amount: true },
     }),
     prisma.expenditure.aggregate({
-      where: { organizationId: orgId, date: { gte: ytdStart } },
-      _sum: { amount: true },
-    }),
-    prisma.expenditure.aggregate({
-      where: { organizationId: orgId, date: { gte: last30 } },
+      where: { organizationId: orgId, voidedAt: null, date: { gte: last30 } },
       _sum: { amount: true },
     }),
     prisma.event.count({
@@ -282,14 +273,14 @@ export default async function DashboardPage() {
         id: true, name: true, goal: true,
         contributions: {
           where: { voidedAt: null },
-          select: { amount: true },
+          select: giftMoneySelect,
         },
       },
       take: 10,
     }),
     prisma.duesPayment.groupBy({
       by: ["method"],
-      where: { organizationId: orgId },
+      where: { organizationId: orgId, voidedAt: null },
       _sum: { amount: true },
       orderBy: { _sum: { amount: "desc" } },
     }),
@@ -411,14 +402,13 @@ export default async function DashboardPage() {
 
   // Derived values
   const totalDuesCents    = Math.round(Number(duesTotal._sum.amount || 0) * 100);
-  const totalContribCents = Math.round(Number(contributions._sum.amount || 0) * 100);
-  const campaignCents     = Math.round(Number(campaignContributions._sum.amount || 0) * 100);
-  const eventCents        = Math.round(Number(eventContributions._sum.amount || 0) * 100);
+  const totalContribCents = Math.round(contributions * 100);
+  const campaignCents     = Math.round(campaignContributions * 100);
+  const eventCents        = Math.round(eventContributions * 100);
   const expMonthCents     = Math.round(Number(expendituresMonth._sum.amount || 0) * 100);
   const expYtdCents       = Math.round(Number(expendituresYtd._sum.amount || 0) * 100);
   const exp30dCents       = Math.round(Number(expenditures30d._sum.amount || 0) * 100);
   const dues30dCents      = Math.round(Number(duesCollected30d._sum.amount || 0) * 100);
-  const outstandingCents  = Math.round((Number(duesOutstanding._sum.amountDue || 0) - Number(duesOutstanding._sum.amountPaid || 0)) * 100);
   const openingCents      = openingBalance?.openingBalanceCents ?? 0;
   const ledgerCents       = totalDuesCents + totalContribCents - expYtdCents + openingCents;
 
@@ -458,7 +448,7 @@ export default async function DashboardPage() {
     id: c.id,
     name: c.name,
     goalCents: Math.round(Number(c.goal || 0) * 100),
-    raisedCents: c.contributions.reduce((s, r) => s + Math.round(Number(r.amount) * 100), 0),
+    raisedCents: c.contributions.reduce((s, r) => s + netGiftCents(r), 0),
   }));
 
   const PAYMENT_METHOD_LABELS: Record<string, string> = {

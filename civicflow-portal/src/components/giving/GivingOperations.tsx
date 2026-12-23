@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { GiftAmount } from "@/components/giving/GiftAmount";
 
 const METHOD_LABELS: Record<string, string> = {
   CASH: "Cash",
@@ -247,6 +248,8 @@ export function GivingOperations({
         id: string;
         contributionNumber: string | null;
         amount: number;
+        refundedAmount: number | null;
+        providerDisputeStatus: string | null;
         date: string;
         guestName: string | null;
         guestEmail: string | null;
@@ -793,7 +796,7 @@ export function GivingOperations({
                     <span className="text-slate-800">
                       {new Date(guest.date).toLocaleDateString()} · {guest.guestName || "(no name)"}
                       {guest.guestEmail ? ` · ${guest.guestEmail}` : ""} · {guest.fundName} —{" "}
-                      <span className="font-medium">{money(guest.amount)}</span>
+                      <span className="font-medium"><GiftAmount gift={guest} /></span>
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-xs font-semibold ${

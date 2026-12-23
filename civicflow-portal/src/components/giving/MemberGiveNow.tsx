@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { GiftAmount } from "@/components/giving/GiftAmount";
 
 function money(value: number): string {
   return value.toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -41,7 +42,7 @@ interface HouseholdGivingView {
   year: number;
   memberSubtotals: { name: string; total: number; isSelf: boolean }[];
   householdTotal: number;
-  contributions: { date: string; memberName: string; designation: string; amount: number }[] | null;
+  contributions: { date: string; memberName: string; designation: string; amount: number; refundedAmount: number | null; providerDisputeStatus: string | null }[] | null;
 }
 
 interface PledgeView {
@@ -105,7 +106,7 @@ export function MemberGiveNow({
   terminology: string;
   funds: FundView[];
   yearTotal: number;
-  history: { id: string; contributionNumber: string | null; amount: number; date: string; designation: string }[];
+  history: { id: string; contributionNumber: string | null; amount: number; refundedAmount: number | null; providerDisputeStatus: string | null; date: string; designation: string }[];
   schedules?: ScheduleView[];
   pledges?: PledgeView[];
   statements?: StatementView[];
@@ -879,7 +880,7 @@ export function MemberGiveNow({
                   {new Date(row.date).toLocaleDateString()} — {row.designation}
                   {row.contributionNumber ? <span className="ml-2 font-mono text-xs text-slate-400">{row.contributionNumber}</span> : null}
                 </span>
-                <span className="font-semibold text-slate-900">{money(row.amount)}</span>
+                <span className="font-semibold text-slate-900"><GiftAmount gift={row} /></span>
               </li>
             ))}
           </ul>
@@ -951,7 +952,7 @@ export function MemberGiveNow({
                   <span className="text-slate-600">
                     {new Date(row.date).toLocaleDateString()} · {row.memberName} · {row.designation}
                   </span>
-                  <span className="text-slate-900">{money(row.amount)}</span>
+                  <span className="text-slate-900"><GiftAmount gift={row} /></span>
                 </li>
               ))}
             </ul>

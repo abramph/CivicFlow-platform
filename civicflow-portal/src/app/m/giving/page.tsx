@@ -7,6 +7,7 @@ import { MemberGiveNow } from "@/components/giving/MemberGiveNow";
 import { listMySchedules } from "@/lib/giving/recurring";
 import { pendingCancellations } from "@/lib/giving/recurring-cancellation";
 import { listMyPledges } from "@/lib/giving/pledges";
+import { giftMoneySelect, refundShown, sumNetGifts } from "@/lib/giving/net-gift";
 import { getMyHouseholdGiving } from "@/lib/giving/households";
 
 const stopGiftsLink = (
@@ -72,7 +73,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
       select: {
         id: true,
         contributionNumber: true,
-        amount: true,
+        ...giftMoneySelect,
         contributionDate: true,
         fund: { select: { name: true } },
         campaign: { select: { name: true } },
@@ -132,13 +133,15 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
                   memberName: row.memberName,
                   designation: row.designation,
                   amount: row.amount,
+                  refundedAmount: row.refundedAmount,
+                  providerDisputeStatus: row.providerDisputeStatus,
                 }))
               : null,
         };
 
-  const yearTotal = myContributions
-    .filter((row) => row.contributionDate.getFullYear() === new Date().getFullYear())
-    .reduce((sum, row) => sum + Number(row.amount), 0);
+  const yearTotal = sumNetGifts(
+    myContributions.filter((row) => row.contributionDate.getFullYear() === new Date().getFullYear())
+  );
 
   return (
     <main className="mx-auto max-w-2xl space-y-6 p-6">
@@ -200,6 +203,8 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
           id: row.id,
           contributionNumber: row.contributionNumber,
           amount: Number(row.amount),
+          refundedAmount: refundShown(row),
+          providerDisputeStatus: row.providerDisputeStatus,
           date: row.contributionDate.toISOString(),
           designation: row.fund?.name ?? row.campaign?.name ?? "General",
         }))}

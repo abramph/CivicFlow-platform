@@ -1,3 +1,5 @@
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -18,9 +20,9 @@ import { prisma } from "@/lib/prisma";
 export interface MemberPaymentsFinancialSummary {
   /** All-time DuesPayment total. */
   totalDuesCollectedCents: number;
-  /** All-time Contribution total (voided contributions excluded). */
+  /** All-time Contribution total after refunds (voided contributions excluded). */
   totalContributionsCents: number;
-  /** Sum of (amountDue - amountPaid) across PENDING/PARTIAL DuesCharge rows. */
+  /** Dues still owed on open charges (see dues-outstanding.ts). */
   duesOutstandingCents: number;
   /** DuesPayment total from the trailing 30 days (server-local time, matching the dashboard). */
   duesCollected30dCents: number;
@@ -29,29 +31,23 @@ export interface MemberPaymentsFinancialSummary {
 export async function getMemberPaymentsFinancialSummary(organizationId: string): Promise<MemberPaymentsFinancialSummary> {
   const last30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
-  const [duesOutstanding, duesCollected30d, duesTotal, contributionsTotal] = await Promise.all([
-    prisma.duesCharge.aggregate({
-      where: { organizationId, status: { in: ["PENDING", "PARTIAL"] } },
-      _sum: { amountDue: true, amountPaid: true },
-    }),
+  const [duesOutstandingCents, duesCollected30d, duesTotal, contributionsTotal] = await Promise.all([
+    outstandingDuesCents({ organizationId }),
     prisma.duesPayment.aggregate({
-      where: { organizationId, paymentDate: { gte: last30 } },
+      where: { organizationId, voidedAt: null, paymentDate: { gte: last30 } },
       _sum: { amount: true },
     }),
     prisma.duesPayment.aggregate({
-      where: { organizationId },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
       where: { organizationId, voidedAt: null },
       _sum: { amount: true },
     }),
+    totalNetGifts({ organizationId, voidedAt: null }),
   ]);
 
   return {
     totalDuesCollectedCents: Math.round(Number(duesTotal._sum.amount || 0) * 100),
-    totalContributionsCents: Math.round(Number(contributionsTotal._sum.amount || 0) * 100),
-    duesOutstandingCents: Math.round((Number(duesOutstanding._sum.amountDue || 0) - Number(duesOutstanding._sum.amountPaid || 0)) * 100),
+    totalContributionsCents: Math.round(contributionsTotal * 100),
+    duesOutstandingCents,
     duesCollected30dCents: Math.round(Number(duesCollected30d._sum.amount || 0) * 100),
   };
 }

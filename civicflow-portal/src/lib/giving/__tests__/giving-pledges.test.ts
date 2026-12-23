@@ -25,7 +25,8 @@ vi.mock("@/lib/prisma", () => ({
       update: (...a: unknown[]) => updatePledgeRow(...a),
       aggregate: (...a: unknown[]) => aggregatePledges(...a),
     },
-    contribution: { aggregate: (...a: unknown[]) => aggregateContributions(...a) },
+    // No refunded gifts here (see refunds-in-totals.integration.test.ts).
+    contribution: { aggregate: (...a: unknown[]) => aggregateContributions(...a), findMany: async () => [] },
   },
 }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...args: unknown[]) => createAuditEvent(...args) }));

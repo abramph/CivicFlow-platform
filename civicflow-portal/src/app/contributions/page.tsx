@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
+import { GiftAmount } from "@/components/giving/GiftAmount";
+import { sumNetGifts } from "@/lib/giving/net-gift";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import {
@@ -34,7 +36,7 @@ export default async function ContributionsPage() {
     methodLabels[method.method] = method.label;
   }
 
-  const totalRaised = rows.reduce((sum, row) => sum + Number(row.amount ?? 0), 0);
+  const totalRaised = sumNetGifts(rows);
   const receiptedCount = rows.filter((row) => row.receiptRequested).length;
 
   return (
@@ -121,7 +123,7 @@ export default async function ContributionsPage() {
                         "Not requested"
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatCurrency(row.amount)}</td>
+                    <td className="px-4 py-3 text-slate-900"><GiftAmount gift={{ ...row, voidedAt: null }} /></td>
                   </tr>
                 ))
               )}
