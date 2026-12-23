@@ -87,10 +87,13 @@ export async function processPendingReminderLogs(
           requestedEmail: log.recipientEmail,
           reminder: true,
         });
-        if (!delivery.ok) {
+        if (!delivery.ok || !delivery.sent) {
+          const [reason, errorMessage] = delivery.ok
+            ? ["email_sending_off", "E-mail sending is switched off."]
+            : [delivery.reason, RECEIPT_REFUSALS[delivery.reason]];
           await prisma.emailReminderLog.update({
             where: { id: log.id },
-            data: { status: "SKIPPED", errorMessage: RECEIPT_REFUSALS[delivery.reason] },
+            data: { status: "SKIPPED", errorMessage },
           });
           await createAuditEvent({
             organizationId: log.organizationId,
@@ -98,7 +101,7 @@ export async function processPendingReminderLogs(
             action: "update",
             entityType: "reminder_log",
             entityId: log.id,
-            metadata: { status: "SKIPPED", reason: `receipt_${delivery.reason}` },
+            metadata: { status: "SKIPPED", reason: `receipt_${reason}` },
           });
           continue;
         }

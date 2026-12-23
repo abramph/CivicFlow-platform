@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getServerEnv } from "@/lib/env";
 import { sendReceiptEmail } from "@/lib/mail";
 import { formatCurrency } from "@/lib/formatting";
+import { giftMoneySelect, refundShown } from "@/lib/giving/net-gift";
 
 /**
  * Who may be given a contribution receipt. Every path that e-mails a receipt
@@ -58,7 +59,7 @@ export async function findOwnReceipt(organizationId: string, memberId: string, r
 }
 
 export type ReceiptDelivery =
-  | { ok: true; receiptId: string }
+  | { ok: true; receiptId: string; /** False when nothing was e-mailed: a dry run, or sending is switched off. */ sent: boolean }
   | { ok: false; reason: "no_member" | "no_email" | "recipient_not_owner" | "no_receipt" };
 
 const sameAddress = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -95,13 +96,15 @@ export async function sendReceiptToOwner(input: {
     where: { ...(input.receiptId ? { id: input.receiptId } : {}), ...ownedBy(input.organizationId, member) },
     orderBy: { createdAt: "desc" },
     include: {
-      contribution: { select: { amount: true, contributionDate: true } },
+      contribution: { select: { ...giftMoneySelect, contributionDate: true } },
       organization: { select: { name: true, email: true, phone: true } },
     },
   });
   if (!receipt) return { ok: false, reason: "no_receipt" };
 
+  let sent = false;
   if (!input.dryRun) {
+    const refunded = refundShown(receipt.contribution);
     // The same condition the link itself checks.
     const canSignIn =
       member.userId && receiptFileKey(receipt)
@@ -110,7 +113,7 @@ export async function sendReceiptToOwner(input: {
             select: { id: true },
           })
         : null;
-    await sendReceiptEmail({
+    const mail = await sendReceiptEmail({
       to: member.email,
       organizationName: receipt.organization.name,
       organizationContact: receipt.organization.email || receipt.organization.phone,
@@ -120,10 +123,14 @@ export async function sendReceiptToOwner(input: {
       reminder: input.reminder,
       ...(canSignIn
         ? { downloadUrl: `${getServerEnv().NEXTAUTH_URL.replace(/\/+$/, "")}/api/member-portal/receipts/${receipt.id}/download` }
-        : { amount: formatCurrency(receipt.contribution.amount) }),
+        : { amount: `${formatCurrency(receipt.contribution.amount)}${refunded !== null ? ` (${formatCurrency(refunded)} refunded)` : ""}` }),
     });
+    sent = mail?.sent === true;
+    if (sent) {
+      await prisma.contributionReceipt.update({ where: { id: receipt.id }, data: { deliveryStatus: "SENT", deliveredAt: new Date(), errorMessage: null } });
+    }
   }
-  return { ok: true, receiptId: receipt.id };
+  return { ok: true, receiptId: receipt.id, sent };
 }
 
 export const RECEIPT_REFUSALS: Record<Extract<ReceiptDelivery, { ok: false }>["reason"], string> = {

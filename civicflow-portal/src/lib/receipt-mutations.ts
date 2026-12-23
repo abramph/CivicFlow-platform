@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { generateAndStoreReceiptPdf } from "@/lib/receipt";
-import { sendReceiptToOwner } from "@/lib/receipt-access";
+import { receiptFileKey, sendReceiptToOwner } from "@/lib/receipt-access";
 import { z } from "@/lib/validation";
 
 /**
@@ -18,7 +18,6 @@ import { z } from "@/lib/validation";
 export const createReceiptSchema = z.object({
   contributionId: z.string().min(1),
   memberId: z.string().min(1).nullable().optional(),
-  deliveryStatus: z.enum(["NOT_SENT", "SENT", "FAILED"]).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 export type CreateReceiptInput = z.infer<typeof createReceiptSchema>;
@@ -67,7 +66,6 @@ async function createReceiptWithRetry(input: {
   organizationId: string;
   contributionId: string;
   memberId?: string | null;
-  deliveryStatus: "NOT_SENT" | "SENT" | "FAILED";
   metadata?: Prisma.InputJsonValue;
 }): Promise<ContributionReceipt> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -78,7 +76,6 @@ async function createReceiptWithRetry(input: {
           contributionId: input.contributionId,
           memberId: input.memberId,
           receiptNumber: await generateReceiptNumber(input.organizationId),
-          deliveryStatus: input.deliveryStatus,
           metadata: input.metadata,
         },
       });
@@ -130,7 +127,20 @@ export async function createReceiptForContribution(
     if (existingReceipt.voidedAt || (receiver && existingReceipt.memberId && existingReceipt.memberId !== receiver)) {
       return { ok: false, status: 409, error: "The receipt on file was voided or names another person, so it can't be used for this member." };
     }
-    return { ok: true, data: existingReceipt, existing: true };
+    if (receiptFileKey(existingReceipt)) return { ok: true, data: existingReceipt, existing: true };
+    // Storing its file failed or was cut short, so it is finished now, by one
+    // request at a time.
+    const underWay = existingReceipt.deliveryStatus === "NOT_SENT" && Date.now() - existingReceipt.updatedAt.getTime() < 2 * 60_000;
+    const claimed =
+      !underWay &&
+      (await prisma.contributionReceipt.updateMany({
+        where: { id: existingReceipt.id, updatedAt: existingReceipt.updatedAt },
+        data: { deliveryStatus: "NOT_SENT", errorMessage: null },
+      }));
+    if (!claimed || claimed.count === 0) {
+      return { ok: false, status: 409, error: "This receipt is being made right now. Please try again in a few minutes." };
+    }
+    return storeAndSend(organizationId, actor, existingReceipt.id);
   }
 
   let row: ContributionReceipt;
@@ -139,7 +149,6 @@ export async function createReceiptForContribution(
       organizationId,
       contributionId: input.contributionId,
       memberId: input.memberId ?? contribution.memberId,
-      deliveryStatus: input.deliveryStatus ?? "NOT_SENT",
       metadata: withoutFileFields(input.metadata),
     });
   } catch (error) {
@@ -163,14 +172,27 @@ export async function createReceiptForContribution(
     metadata: { contributionId: row.contributionId, receiptNumber: row.receiptNumber, deliveryStatus: row.deliveryStatus },
   });
 
-  const generated = await generateAndStoreReceiptPdf({
-    organizationId,
-    actorUserId: actor.userId,
-    actorEmail: actor.userEmail ?? undefined,
-    receiptId: row.id,
-  });
+  return storeAndSend(organizationId, actor, row.id);
+}
 
-  await sendReceiptToOwner({ organizationId, memberId: generated.receipt.memberId, receiptId: generated.receipt.id });
-
-  return { ok: true, data: generated.receipt };
+/** Without a stored file there is no receipt. An e-mail that fails leaves a receipt marked as such. */
+async function storeAndSend(organizationId: string, actor: ReceiptMutationActor, receiptId: string): Promise<CreateReceiptResult> {
+  const failed = (event: string, errorMessage: string, error: unknown) => {
+    console.error(JSON.stringify({ event, receiptId, reason: error instanceof Error ? error.message : "unknown" }));
+    return prisma.contributionReceipt.update({ where: { id: receiptId }, data: { deliveryStatus: "FAILED", errorMessage } });
+  };
+  let receipt: ContributionReceipt;
+  try {
+    ({ receipt } = await generateAndStoreReceiptPdf({ organizationId, actorUserId: actor.userId, actorEmail: actor.userEmail ?? undefined, receiptId }));
+  } catch (error) {
+    await failed("receipt_file_not_stored", "The file could not be stored.", error);
+    return { ok: false, status: 502, error: "The receipt's file could not be stored, so no receipt was issued. Please try again." };
+  }
+  try {
+    const delivery = await sendReceiptToOwner({ organizationId, memberId: receipt.memberId, receiptId });
+    if (delivery.ok && delivery.sent) receipt = await prisma.contributionReceipt.findUniqueOrThrow({ where: { id: receiptId } });
+  } catch (error) {
+    receipt = await failed("receipt_email_failed", "The e-mail could not be sent.", error);
+  }
+  return { ok: true, data: receipt };
 }

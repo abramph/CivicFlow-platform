@@ -29,7 +29,7 @@ export default async function PaymentSuccessPage({
           Thank you. {link.organization.name} has received your payment.
         </p>
         <p className="mt-1 text-sm text-slate-500">
-          A receipt will be sent to your email if you provided one.
+          If you need a receipt, please ask {link.organization.name}.
         </p>
         <Link
           href={`/pay/${slug}`}

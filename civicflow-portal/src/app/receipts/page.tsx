@@ -1,5 +1,6 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
+import { refundShown } from "@/lib/giving/net-gift";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { ReceiptsManager } from "@/components/forms/ReceiptsManager";
@@ -75,6 +76,7 @@ export default async function ReceiptsPage() {
             member: contribution.member,
             contributionDate: contribution.contributionDate.toISOString(),
             amount: contribution.amount.toString(),
+            refundedAmount: refundShown(contribution),
             paymentMethodLabel: contribution.paymentMethod
               ? methodLabels[contribution.paymentMethod] ?? contribution.paymentMethod
               : null,
@@ -86,7 +88,12 @@ export default async function ReceiptsPage() {
             deliveredAt: receipt.deliveredAt?.toISOString() ?? null,
             createdAt: receipt.createdAt.toISOString(),
             memberName: receipt.member ? `${receipt.member.firstName} ${receipt.member.lastName}` : null,
-            contributionAmount: receipt.contribution.amount.toString(),
+            gift: {
+              amount: receipt.contribution.amount.toString(),
+              refundedAmount: refundShown(receipt.contribution),
+              providerDisputeStatus: receipt.contribution.providerDisputeStatus,
+              voidedAt: receipt.contribution.voidedAt?.toISOString() ?? null,
+            },
             attachmentId: attachmentByReceiptId.get(receipt.id)?.id ?? null,
           }))}
           canWrite={canWrite}
