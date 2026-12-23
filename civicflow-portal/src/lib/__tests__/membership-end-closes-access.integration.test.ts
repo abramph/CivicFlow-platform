@@ -113,7 +113,6 @@ describe.skipIf(!RUN)("ending a membership closes everything", () => {
         await prisma.organizationMembership.deleteMany({ where: { organizationId: orgId } });
         const owners = [await login("ORG_OWNER"), await login("ORG_OWNER")];
         const records = await Promise.all(owners.map((owner) => member({ userId: owner.id })));
-        actor.userId = "someone-else";
         const { updateMember } = await import("../member-mutations");
         const { deleteUserAccount } = await import("../account-deletion");
         await Promise.allSettled(
