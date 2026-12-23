@@ -233,9 +233,21 @@ export async function recordOnce(
  * check for an existing row and then insert, outside recordOnce().
  *
  * The lock lives in its own short transaction on one connection; `work` uses
- * the ordinary client and finishes before the lock is let go.
+ * the ordinary client and finishes before the lock is let go. That makes two
+ * connections per piece of work, so only one piece runs at a time in this
+ * process: as many at once as there are connections would each hold one and
+ * wait for a second, and the whole site with them.
  */
-export async function serializeOn<T>(key: string, work: () => Promise<T>): Promise<T> {
+export function serializeOn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const turn = (turns.__unestraStripeTurn ?? Promise.resolve()).then(() => holdingLock(key, work));
+  turns.__unestraStripeTurn = turn.catch(() => {});
+  return turn;
+}
+
+// Global like the database client: Next.js can load this file more than once.
+const turns = globalThis as typeof globalThis & { __unestraStripeTurn?: Promise<unknown> };
+
+async function holdingLock<T>(key: string, work: () => Promise<T>): Promise<T> {
   let result: T | undefined;
   await prisma.$transaction(
     async (tx) => {
