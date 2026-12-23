@@ -2,10 +2,10 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { formatCurrency, formatDate, formatDateTime, formatEnumLabel } from "@/lib/formatting";
 import { getUserOrgMemberships } from "@/lib/org-context";
-import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { prisma } from "@/lib/prisma";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 
