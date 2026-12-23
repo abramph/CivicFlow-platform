@@ -154,6 +154,39 @@ describe.skipIf(!RUN)("references to another organization's records", () => {
     expect(await update({ committeeId: null, coordinatorUserId: null })).toMatchObject({ committeeId: null, coordinatorUserId: null });
   });
 
+  it("the buyout choice behind a volunteer-hours purchase", async () => {
+    const { createVolunteerBuyoutCheckout, recordOfflineVolunteerBuyoutPurchase } = await import("@/lib/labs/pta/volunteer-hours/purchases");
+    const day = 86_400_000;
+    const [startsOn, endsOn] = [new Date(Date.now() - 30 * day), new Date(Date.now() + 30 * day)];
+    const makeElection = async ({ organizationId }: Side) => {
+      const household = await prisma.ptaHousehold.create({ data: { organizationId, displayName: "Buyers", schoolYear: "2026-2027" } });
+      const period = await prisma.ptaVolunteerRequirementPeriod.create({
+        data: { organizationId, name: "P", periodType: "SCHOOL_YEAR", startsOn, endsOn, timezone: "America/New_York", requiredMinutesDefault: 1200, status: "ACTIVE" },
+      });
+      await prisma.ptaVolunteerPricingWindow.create({
+        data: { organizationId, periodId: period.id, name: "W", startAt: startsOn, endAt: endsOn, timezone: "America/New_York", rateType: "FULL_BUYOUT", amountCents: 25_000 },
+      });
+      const election = await prisma.ptaVolunteerBuyoutElection.create({
+        data: {
+          organizationId, requirementPeriodId: period.id, householdId: household.id, electionType: "FULL_BUYOUT", hoursElectedMinutes: 1200,
+          quotedRateCents: 25_000, quotedTotalCents: 25_000, acknowledgedAt: new Date(), acknowledgedByUserId: user, ackVersion: "1",
+        },
+      });
+      return { election: election.id, period: period.id, household: household.id };
+    };
+    const [own, foreign] = [await makeElection(ours), await makeElection(theirs)];
+    const args = [ours.organizationId, own.period, own.household] as const;
+    const offline = (electionId: string | null) =>
+      recordOfflineVolunteerBuyoutPurchase(...args, { electionId, electionType: "FULL_BUYOUT", paymentMethod: "CHECK" }, { userId: user });
+    await expect(offline(foreign.election)).rejects.toMatchObject({ code: "PTA_ELECTION_NOT_FOUND" });
+    await expect(
+      createVolunteerBuyoutCheckout(...args, { electionId: foreign.election, electionType: "FULL_BUYOUT" }, { userId: user })
+    ).rejects.toMatchObject({ code: "PTA_ELECTION_NOT_FOUND" });
+    expect(await prisma.ptaVolunteerBuyoutPurchase.count({ where: { organizationId: ours.organizationId } })).toBe(0);
+    await offline(own.election);
+    expect(await prisma.ptaVolunteerBuyoutPurchase.findMany({ where: { organizationId: ours.organizationId } })).toMatchObject([{ electionId: own.election }]);
+  });
+
   it("the person responsible for a union deadline", async () => {
     const { addUnionCaseDeadline } = await import("@/lib/union/cases");
     const organizationId = ours.organizationId;

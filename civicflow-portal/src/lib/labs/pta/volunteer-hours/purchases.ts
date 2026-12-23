@@ -169,6 +169,16 @@ function isDuplicatePendingPurchaseConstraintViolation(error: unknown): boolean 
   return false;
 }
 
+/** The choice a purchase refers to must be this family's own, for this period. */
+async function assertOwnElection(organizationId: string, periodId: string, householdId: string, electionId?: string | null) {
+  if (!electionId) return;
+  const election = await prisma.ptaVolunteerBuyoutElection.findFirst({
+    where: { id: electionId, organizationId, requirementPeriodId: periodId, householdId },
+    select: { id: true },
+  });
+  if (!election) throw new PtaError("PTA_ELECTION_NOT_FOUND", "That buyout choice was not found. Reload the page and try again.");
+}
+
 /**
  * Reuses Unestra's existing Stripe Connect + COST-POLICY v2 checkout
  * infrastructure exactly as giving does (src/app/api/giving/checkout/route.ts)
@@ -217,6 +227,7 @@ export async function createVolunteerBuyoutCheckout(
     throw new PtaError("PTA_VALIDATION_ERROR", "Only a buyout election can be checked out — nothing to pay for a volunteer-only election.");
   }
 
+  await assertOwnElection(organizationId, periodId, householdId, input.electionId);
   await assertNotBilled(organizationId, periodId, householdId);
 
   // Both are read before the price, so that a payment arriving meanwhile is noticed.
@@ -554,6 +565,7 @@ export async function recordOfflineVolunteerBuyoutPurchase(
   if (input.electionType !== "FULL_BUYOUT" && input.electionType !== "PARTIAL_BUYOUT") {
     throw new PtaError("PTA_VALIDATION_ERROR", "Only a buyout election can be recorded as a purchase.");
   }
+  await assertOwnElection(organizationId, periodId, householdId, input.electionId);
   await assertNotBilled(organizationId, periodId, householdId);
   await supersedePendingPurchases(organizationId, periodId, householdId, actor);
 
