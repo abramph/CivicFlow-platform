@@ -154,37 +154,76 @@ async function buildStatementPdf(input: {
   return pdf.save();
 }
 
-/** The current statement: what a new one replaces. */
-const currentFirst = [{ version: "desc" }, { generatedAt: "desc" }, { id: "desc" }] satisfies Prisma.ContributionStatementOrderByWithRelationInput[];
+const MOVED_ON = "A statement for this person and year was issued a moment ago. Reload the page to see it.";
+
+/** Everything issued for one person or household and year: the current ones, newest first, and the next free version. */
+async function issuedSoFar(db: Prisma.TransactionClient, whose: Prisma.ContributionStatementWhereInput) {
+  const issued = await db.contributionStatement.findMany({
+    where: whose,
+    orderBy: [{ version: "desc" }, { generatedAt: "desc" }, { id: "desc" }],
+    select: { id: true, version: true, status: true },
+  });
+  return { current: issued.filter((row) => row.status === "GENERATED"), next: Math.max(0, ...issued.map((row) => row.version)) + 1 };
+}
+
+/** A replacement says why, and which statement it replaces: a second press of the same button names one that is already replaced. */
+function checkReplacement(current: { id: string }[], input: { reason?: string | null; replacesId?: string | null }) {
+  if (current.length > 0 && !input.reason?.trim()) {
+    throw new FinanceError("A reason is required to reissue an already-generated statement.", 409);
+  }
+  if (input.replacesId === undefined) return;
+  if (input.replacesId === null ? current.length > 0 : !current.some((row) => row.id === input.replacesId)) throw new FinanceError(MOVED_ON, 409);
+}
 
 /**
  * Files the finished PDF as the one current statement. Building and storing it
  * takes a moment, and somebody else may have issued one meanwhile. This one was
  * then made as the successor of a statement that isn't current any more: it is
  * dropped, and the officer is told. One after the other, never two current ones.
+ * The audit entry is written with it: both or neither.
  */
 async function fileStatement(
-  current: Prisma.ContributionStatementWhereInput & { organizationId: string; year: number },
-  replaces: { id: string } | null,
-  data: Prisma.ContributionStatementUncheckedCreateInput
+  whose: Prisma.ContributionStatementWhereInput & { organizationId: string; year: number },
+  before: Awaited<ReturnType<typeof issuedSoFar>>,
+  data: Prisma.ContributionStatementUncheckedCreateInput,
+  audit: { action: string; actorEmail?: string | null; metadata: Prisma.InputJsonObject }
 ) {
+  const { createAuditEvent } = await import("@/lib/audit");
   try {
     return await prisma.$transaction(async (tx) => {
-      await entryLock(tx, `statement:${current.organizationId}:${current.year}`);
-      const now = await tx.contributionStatement.findMany({ where: { ...current, status: "GENERATED" }, orderBy: currentFirst, select: { id: true } });
-      if ((now[0]?.id ?? null) !== (replaces?.id ?? null)) {
-        throw new FinanceError("A statement for this person and year was issued a moment ago. Reload the page to see it.", 409);
-      }
+      await entryLock(tx, `statement:${whose.organizationId}:${whose.year}`);
+      const { current, next } = await issuedSoFar(tx, whose);
+      if (current[0]?.id !== before.current[0]?.id || next !== before.next) throw new FinanceError(MOVED_ON, 409);
       const statement = await tx.contributionStatement.create({ data });
       // All of them: an earlier version of this code could leave several.
-      if (now.length > 0) {
-        await tx.contributionStatement.updateMany({ where: { id: { in: now.map((row) => row.id) } }, data: { status: "SUPERSEDED", supersededById: statement.id } });
+      if (current.length > 0) {
+        await tx.contributionStatement.updateMany({ where: { id: { in: current.map((row) => row.id) } }, data: { status: "SUPERSEDED", supersededById: statement.id } });
       }
+      await createAuditEvent({
+        organizationId: whose.organizationId,
+        actorUserId: data.generatedByUserId,
+        actorEmail: audit.actorEmail ?? null,
+        action: audit.action,
+        entityType: "contribution_statement",
+        entityId: statement.id,
+        metadata: {
+          ...audit.metadata,
+          year: whose.year,
+          version: statement.version,
+          reissue: current.length > 0,
+          ...(current.length > 0 ? { reason: data.reason ?? null, replaced: current.map((row) => ({ id: row.id, version: row.version })) } : {}),
+        },
+        tx,
+      });
       return statement;
     });
   } catch (error) {
-    // Nothing points to this file. If it can't be removed, it only takes up space.
-    await import("@/lib/storage").then((storage) => storage.deleteObjectFromSpaces(data.objectKey)).catch(() => undefined);
+    // The file goes, unless a statement points to it after all (the answer to a completed step got lost).
+    // If it can't be removed, it only takes up space.
+    await (async () => {
+      if (!(error instanceof FinanceError) && (await prisma.contributionStatement.count({ where: { objectKey: data.objectKey } })) > 0) return;
+      await (await import("@/lib/storage")).deleteObjectFromSpaces(data.objectKey);
+    })().catch(() => undefined);
     throw error;
   }
 }
@@ -195,6 +234,8 @@ export interface GenerateStatementInput {
   subjectName: string;
   year: number;
   reason?: string | null;
+  /** The statement on the officer's screen; null when there was none. Left out: not checked. */
+  replacesId?: string | null;
   generatedByUserId: string;
   generatedByEmail?: string | null;
 }
@@ -205,19 +246,19 @@ export async function generateStatement(input: GenerateStatementInput) {
   await ensureContributionsEnabled(input.organizationId);
   const { periodStart, periodEnd, timeZone, found, rows, total } = await collectStatementData(input.organizationId, input.subject, input.year);
 
-  const current = {
+  const { memberId, contributorUserId } = input.subject;
+  const whose = {
     organizationId: input.organizationId,
     year: input.year,
-    ...(input.subject.memberId ? { memberId: input.subject.memberId } : { contributorUserId: input.subject.contributorUserId }),
+    // Also one issued to the same login without, or before, the member record.
+    ...(memberId ? { OR: [{ memberId }, ...(contributorUserId ? [{ memberId: null, contributorUserId }] : [])] } : { contributorUserId }),
   };
-  const prior = await prisma.contributionStatement.findFirst({ where: { ...current, status: "GENERATED" }, orderBy: currentFirst });
+  const before = await issuedSoFar(prisma, whose);
   // Nothing left: no statement. But one already issued can still be replaced, by a statement of $0.00.
-  if (rows.length === 0 && !(prior && found.length > 0)) {
+  if (rows.length === 0 && !(before.current.length > 0 && found.length > 0)) {
     throw new FinanceError(`No statement-eligible contributions in ${input.year}.`, 404);
   }
-  if (prior && !input.reason?.trim()) {
-    throw new FinanceError("A reason is required to reissue an already-generated statement.", 409);
-  }
+  checkReplacement(before.current, input);
 
   const organization = await prisma.organization.findUnique({ where: { id: input.organizationId }, select: { name: true } });
   const bytes = await buildStatementPdf({
@@ -226,39 +267,28 @@ export async function generateStatement(input: GenerateStatementInput) {
     year: input.year,
     rows,
     total,
-    version: (prior?.version ?? 0) + 1,
+    version: before.next,
     timeZone,
   });
 
   const { buildSafeObjectKey, uploadBufferToSpaces } = await import("@/lib/storage");
-  const objectKey = buildSafeObjectKey(`statements/${input.organizationId}`, `statement-${input.year}-v${(prior?.version ?? 0) + 1}.pdf`);
+  const objectKey = buildSafeObjectKey(`statements/${input.organizationId}`, `statement-${input.year}-v${before.next}.pdf`);
   await uploadBufferToSpaces({ key: objectKey, buffer: Buffer.from(bytes), contentType: "application/pdf" });
 
-  const statement = await fileStatement(current, prior, {
+  const statement = await fileStatement(whose, before, {
     organizationId: input.organizationId,
     memberId: input.subject.memberId ?? null,
     contributorUserId: input.subject.contributorUserId ?? null,
     year: input.year,
     periodStart,
     periodEnd,
-    version: (prior?.version ?? 0) + 1,
+    version: before.next,
     reason: input.reason?.trim() || null,
     totalAmount: new Prisma.Decimal(total.toFixed(2)),
     contributionCount: rows.length,
     objectKey,
     generatedByUserId: input.generatedByUserId,
-  });
-
-  const { createAuditEvent } = await import("@/lib/audit");
-  await createAuditEvent({
-    organizationId: input.organizationId,
-    actorUserId: input.generatedByUserId,
-    actorEmail: input.generatedByEmail ?? null,
-    action: "giving.statement_generated",
-    entityType: "contribution_statement",
-    entityId: statement.id,
-    metadata: { year: input.year, version: statement.version, total, reissue: Boolean(prior) },
-  });
+  }, { action: "giving.statement_generated", actorEmail: input.generatedByEmail, metadata: { total } });
   logGivingEvent("GIVING_STATEMENT_GENERATED", { organizationId: input.organizationId, statementId: statement.id });
   return statement;
 }
@@ -380,6 +410,8 @@ export async function generateHouseholdStatement(input: {
   householdId: string;
   year: number;
   reason?: string | null;
+  /** The statement on the officer's screen; null when there was none. Left out: not checked. */
+  replacesId?: string | null;
   generatedByUserId: string;
   generatedByEmail?: string | null;
 }) {
@@ -422,15 +454,13 @@ export async function generateHouseholdStatement(input: {
   const rows = found.filter((row) => netGiftCents(row) > 0);
   const total = sumNetGifts(rows);
 
-  const current = { organizationId: input.organizationId, year: input.year, householdId: household.id };
-  const prior = await prisma.contributionStatement.findFirst({ where: { ...current, status: "GENERATED" }, orderBy: currentFirst });
+  const whose = { organizationId: input.organizationId, year: input.year, householdId: household.id };
+  const before = await issuedSoFar(prisma, whose);
   // Nothing left: no statement. But one already issued can still be replaced, by a statement of $0.00.
-  if (rows.length === 0 && !(prior && found.length > 0)) {
+  if (rows.length === 0 && !(before.current.length > 0 && found.length > 0)) {
     throw new FinanceError(`No statement-eligible contributions in ${input.year}.`, 404);
   }
-  if (prior && !input.reason?.trim()) {
-    throw new FinanceError("A reason is required to reissue an already-generated statement.", 409);
-  }
+  checkReplacement(before.current, input);
 
   // Build the PDF with per-member subtotals; SHARED mode adds transactions.
   const nameFor = new Map(household.members.map((member) => [member.id, `${member.firstName} ${member.lastName}`.trim()]));
@@ -460,7 +490,7 @@ export async function generateHouseholdStatement(input: {
   y -= 4;
   line(`${input.year} Household Contribution Statement`, { size: 16, useBold: true });
   line(household.name, { size: 12 });
-  line(`Statement period: January 1, ${input.year} - December 31, ${input.year} · Version ${(prior?.version ?? 0) + 1}`, { gray: true });
+  line(`Statement period: January 1, ${input.year} - December 31, ${input.year} · Version ${before.next}`, { gray: true });
   y -= 10;
   for (const member of household.members) {
     const gifts = rows.filter((row) => row.memberId === member.id);
@@ -488,32 +518,22 @@ export async function generateHouseholdStatement(input: {
   const { buildSafeObjectKey, uploadBufferToSpaces } = await import("@/lib/storage");
   const objectKey = buildSafeObjectKey(
     `statements/${input.organizationId}`,
-    `household-statement-${input.year}-v${(prior?.version ?? 0) + 1}.pdf`
+    `household-statement-${input.year}-v${before.next}.pdf`
   );
   await uploadBufferToSpaces({ key: objectKey, buffer: Buffer.from(bytes), contentType: "application/pdf" });
 
-  const statement = await fileStatement(current, prior, {
+  const statement = await fileStatement(whose, before, {
     organizationId: input.organizationId,
     householdId: household.id,
     year: input.year,
     periodStart,
     periodEnd,
-    version: (prior?.version ?? 0) + 1,
+    version: before.next,
     reason: input.reason?.trim() || null,
     totalAmount: new Prisma.Decimal(total.toFixed(2)),
     contributionCount: rows.length,
     objectKey,
     generatedByUserId: input.generatedByUserId,
-  });
-  const { createAuditEvent } = await import("@/lib/audit");
-  await createAuditEvent({
-    organizationId: input.organizationId,
-    actorUserId: input.generatedByUserId,
-    actorEmail: input.generatedByEmail ?? null,
-    action: "giving.household_statement_generated",
-    entityType: "contribution_statement",
-    entityId: statement.id,
-    metadata: { householdId: household.id, year: input.year, version: statement.version, mode },
-  });
+  }, { action: "giving.household_statement_generated", actorEmail: input.generatedByEmail, metadata: { householdId: household.id, mode, total } });
   return statement;
 }

@@ -380,7 +380,7 @@ export function GivingOperations({
   }
 
   /** A new version from the gifts as they now stand; the old one is kept as superseded. */
-  async function replaceStatement(statement: { memberId: string | null; householdId: string | null }, year: number) {
+  async function replaceStatement(statement: { id: string; memberId: string | null; householdId: string | null }, year: number) {
     setPending(true);
     setError(null);
     setNotice(null);
@@ -392,6 +392,7 @@ export function GivingOperations({
           year,
           ...(statement.householdId ? { householdId: statement.householdId } : { memberId: statement.memberId }),
           reason: replaceReason.trim(),
+          replaces: statement.id,
         }),
       });
       const data = await res.json().catch(() => null);

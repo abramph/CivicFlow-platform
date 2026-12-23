@@ -37,8 +37,8 @@ vi.mock("@/lib/prisma", () => ({
       groupBy: (...a: unknown[]) => groupByContributions(...a),
     },
     contributionStatement: {
-      findFirst: (...a: unknown[]) => findFirstStatement(...a),
-      findMany: (...a: unknown[]) => findManyStatements(...a),
+      // What was issued so far to one person, or the exception report.
+      findMany: async (...a: [{ select?: { version?: boolean } }]) => (a[0].select?.version ? [await findFirstStatement(...a)].filter(Boolean) : findManyStatements(...a)),
     },
   },
 }));
@@ -118,13 +118,13 @@ describe("versioning (§94)", () => {
     expect(uploadBufferToSpaces).toHaveBeenCalled();
 
     // Reissue without a reason → refused.
-    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1 });
+    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1, status: "GENERATED" });
     await expect(
       generateStatement({ organizationId: "org-1", subject: { memberId: "m1" }, subjectName: "Pat", year: 2026, generatedByUserId: "fin-1" })
     ).rejects.toMatchObject({ status: 409 });
 
     // Reissue with a reason → v2, prior superseded + linked.
-    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1 });
+    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1, status: "GENERATED" });
     const second = await generateStatement({
       organizationId: "org-1",
       subject: { memberId: "m1" },

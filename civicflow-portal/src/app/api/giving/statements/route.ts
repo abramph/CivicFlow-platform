@@ -62,6 +62,8 @@ const postSchema = z.object({
   memberId: z.string().max(64).nullable().optional(),
   householdId: z.string().max(64).nullable().optional(),
   reason: z.string().max(500).nullable().optional(),
+  /** Id of the statement being replaced, as shown in the list. */
+  replaces: z.string().max(64).nullable().optional(),
 });
 
 export async function POST(request: Request) {
@@ -77,6 +79,7 @@ export async function POST(request: Request) {
         householdId: input.householdId,
         year: input.year,
         reason: input.reason ?? null,
+        replacesId: input.replaces ?? null,
         ...actor,
       });
       return Response.json({ ok: true, data: { generated: 1, statementId: statement.id } }, { status: 201 });
@@ -91,6 +94,7 @@ export async function POST(request: Request) {
         subjectName: `${member.firstName} ${member.lastName}`.trim(),
         year: input.year,
         reason: input.reason ?? null,
+        replacesId: input.replaces ?? null,
         ...actor,
       });
       return Response.json({ ok: true, data: { generated: 1, statementId: statement.id } }, { status: 201 });

@@ -161,18 +161,21 @@ describe.skipIf(!RUN)("statements after refunds — real database", () => {
     await prisma.contribution.update({ where: { id: given.id }, data: { refundedAmount: 40 } });
 
     const list = async () => (await (await route.GET(new Request(`http://localhost/api/giving/statements?year=${YEAR}`))).json()).data;
-    const replace = (row: { memberId: string | null; householdId: string | null }, reason: string) =>
+    const replace = (row: { id: string; memberId: string | null; householdId: string | null }, reason: string, replaces: string | undefined = row.id) =>
       route.POST(
         new Request("http://localhost/api/giving/statements", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ year: YEAR, ...(row.householdId ? { householdId: row.householdId } : { memberId: row.memberId }), reason }),
+          body: JSON.stringify({ year: YEAR, ...(row.householdId ? { householdId: row.householdId } : { memberId: row.memberId }), reason, replaces }),
         })
       );
     const issued = (await list()).statements;
     expect(issued).toHaveLength(2);
     expect((await replace(issued[0], " ")).status).toBe(409);
+    expect((await replace({ ...issued[0], id: "" }, "Which one?")).status).toBe(409);
     for (const row of issued) expect((await replace(row, "Refund after the statement")).status).toBe(201);
+    // The same button again, however late: it names a statement that is already replaced.
+    for (const row of issued) expect((await replace(row, "Refund after the statement")).status).toBe(409);
 
     const after = await list();
     expect(after.exceptions.filter((e: { kind: string }) => e.kind === "refund_after_statement")).toEqual([]);
@@ -231,5 +234,47 @@ describe.skipIf(!RUN)("statements after refunds — real database", () => {
     const next = await issue(ann.id, "Two were current");
     const rows = await prisma.contributionStatement.findMany({ where: { organizationId: org }, orderBy: { version: "asc" } });
     expect(rows.map((row) => [row.version, row.status, row.supersededById])).toEqual([[1, "SUPERSEDED", next.id], [1, "SUPERSEDED", next.id], [2, "GENERATED", null]]);
+  });
+  it("never gives a version number again, also where the earlier fault gave one twice", async () => {
+    const ann = await member("Ann");
+    await gift(ann.id, 125);
+    const first = await issue(ann.id);
+    await prisma.contributionStatement.create({ data: { ...first, id: undefined, version: 4, status: "SUPERSEDED", objectKey: "left-over" } });
+    expect((await issue(ann.id, "After a gap")).version).toBe(5);
+  });
+  it("replaces a statement issued to the same login before the member record", async () => {
+    const ann = await prisma.orgMember.update({ where: { id: (await member("Ann")).id }, data: { userId: signedIn.userId } });
+    await gift(ann.id, 125, { contributorUserId: signedIn.userId });
+    const ask = (memberId: string | null, reason?: string) =>
+      lib.generateStatement({ organizationId: org, subject: { memberId, contributorUserId: signedIn.userId }, subjectName: "Ann Example", year: YEAR, reason, generatedByUserId: signedIn.userId });
+    const first = await ask(null);
+    await expect(ask(ann.id)).rejects.toMatchObject({ status: 409 });
+    const second = await ask(ann.id, "Member record added");
+    expect(second.version).toBe(2);
+    expect(await prisma.contributionStatement.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({ status: "SUPERSEDED", supersededById: second.id });
+  });
+  it("the audit log has one entry for each issued statement and none for a refused one", async () => {
+    const ann = await member("Ann");
+    await gift(ann.id, 125);
+    const first = await issue(ann.id);
+    await atOnce(Array.from({ length: 4 }, () => () => issue(ann.id, "Pressed at once")));
+    await issueHousehold("HOUSEHOLD_SHARED");
+    const rows = await prisma.contributionStatement.findMany({ where: { organizationId: org } });
+    const events = await prisma.auditEvent.findMany({ where: { organizationId: org, resource: "contribution_statement" } });
+    expect(rows).toHaveLength(3);
+    expect(events.map((event) => event.resourceId).sort()).toEqual(rows.map((row) => row.id).sort());
+    expect(events.map((event) => event.after)).toContainEqual({ year: YEAR, version: 2, total: 125, reissue: true, reason: "Pressed at once", replaced: [{ id: first.id, version: 1 }] });
+  });
+  it("issues nothing when the audit entry can't be written", async () => {
+    const ann = await member("Ann");
+    await gift(ann.id, 125);
+    const first = await issue(ann.id);
+    stored.kept.clear();
+    const audit = await import("@/lib/audit");
+    const broken = vi.spyOn(audit, "createAuditEvent").mockRejectedValueOnce(new Error("no audit"));
+    await expect(issue(ann.id, "Again")).rejects.toThrow("no audit");
+    broken.mockRestore();
+    expect((await prisma.contributionStatement.findMany({ where: { organizationId: org } })).map((row) => [row.id, row.status])).toEqual([[first.id, "GENERATED"]]);
+    expect(stored.kept.size).toBe(0);
   });
 });

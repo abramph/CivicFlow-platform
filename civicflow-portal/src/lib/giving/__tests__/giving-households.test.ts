@@ -36,7 +36,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     contribution: { findMany: (...a: unknown[]) => findManyContributions(...a) },
     contributionStatement: {
-      findFirst: (...a: unknown[]) => findFirstStatement(...a),
+      findMany: async (...a: unknown[]) => [await findFirstStatement(...a)].filter(Boolean),
     },
     // Giving is a church module: the organizations in these tests are churches.
     organization: {
@@ -222,12 +222,12 @@ describe("household statements respect the mode", () => {
   it("reissue requires a reason and supersedes the prior version", async () => {
     findFirstHousehold.mockResolvedValue(HOUSEHOLD);
     findManyContributions.mockResolvedValue([contributionRow("m-a", 100)]);
-    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1 });
+    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1, status: "GENERATED" });
     await expect(
       generateHouseholdStatement({ organizationId: "org-1", householdId: "hh-1", year: 2026, generatedByUserId: "fin-1" })
     ).rejects.toMatchObject({ status: 409 });
 
-    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1 });
+    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1, status: "GENERATED" });
     const second = await generateHouseholdStatement({
       organizationId: "org-1",
       householdId: "hh-1",
