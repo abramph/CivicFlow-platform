@@ -1,4 +1,5 @@
 import type { DuesPaymentMethod } from "@prisma/client";
+import { requireArrivedPayment } from "@/lib/payments/payment-day";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
@@ -113,6 +114,7 @@ export async function resolveAndRecordDuesPayment(
   // not be recorded twice. See src/lib/payments/duplicate-entry.ts.
   const normalizedReference = normalizeReference(reference);
   const paymentDate = new Date(input.paymentDate);
+  await requireArrivedPayment(organizationId, paymentDate);
   const outcome = await prisma.$transaction(async (tx) => {
     await entryLock(tx, `dues-entry:${organizationId}:${resolvedMemberId}`);
     const refusal = await duesEntryRefusal(tx, {

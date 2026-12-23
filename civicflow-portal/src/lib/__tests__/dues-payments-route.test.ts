@@ -19,6 +19,7 @@ const findFirstPaymentMethodConfig = vi.fn();
 const findManyDuesPayment = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     duesCharge: { findFirst: (...args: unknown[]) => findFirstDuesCharge(...args) },
     duesAccount: { findFirst: (...args: unknown[]) => findFirstDuesAccount(...args) },
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },

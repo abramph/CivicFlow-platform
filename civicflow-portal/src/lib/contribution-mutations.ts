@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { entryLock, recentEntryCutoff, SAME_CONTRIBUTION_MESSAGE } from "@/lib/payments/duplicate-entry";
+import { requireArrivedPayment } from "@/lib/payments/payment-day";
 import { lockGift } from "@/lib/giving/gift-history";
 import { toCents } from "@/lib/giving/net-gift";
 import { z, ValidationError } from "@/lib/validation";
@@ -107,6 +108,7 @@ export async function createContribution(
     paymentMethod: input.paymentMethod ?? null,
     notes,
   };
+  await requireArrivedPayment(organizationId, entry.contributionDate);
   const row = await prisma.$transaction(async (tx) => {
     await entryLock(tx, `contribution:${organizationId}:${memberId ?? contributorName ?? "-"}`);
     const same = await tx.contribution.findFirst({ where: { ...entry, voidedAt: null, createdAt: { gte: recentEntryCutoff() } }, select: { id: true } });
@@ -163,12 +165,12 @@ export async function updateContribution(
     if (existing.lockedAt && (input.amount !== undefined || input.contributionDate !== undefined)) {
       return { ok: false, status: 400, error: "Amount and date cannot be changed on a locked contribution." };
     }
-    const moneyChanges =
-      (input.amount !== undefined && toCents(input.amount) !== toCents(existing.amount)) ||
-      (input.contributionDate !== undefined && new Date(input.contributionDate).getTime() !== existing.contributionDate.getTime());
+    const newDate = input.contributionDate !== undefined && new Date(input.contributionDate).getTime() !== existing.contributionDate.getTime() ? new Date(input.contributionDate) : null;
+    const moneyChanges = (input.amount !== undefined && toCents(input.amount) !== toCents(existing.amount)) || newDate !== null;
     if (moneyChanges && (existing.providerPaymentIntentId || existing.refusal)) {
       return { ok: false, status: 409, error: existing.refusal ?? "The amount and date of a card payment stay as they were recorded." };
     }
+    if (newDate) await requireArrivedPayment(organizationId, newDate, tx);
 
     const updated = await tx.contribution.update({
       where: { id: contributionId },

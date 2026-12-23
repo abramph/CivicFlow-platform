@@ -99,7 +99,7 @@ export function MemberReportPaymentForm({ organizationId }: { organizationId: st
       </label>
       <label className="block space-y-1 text-sm font-medium text-slate-900">
         <span>Payment Date</span>
-        <input required type="date" className={fieldClassName} value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} />
+        <input required type="date" max={paymentMethod === "CHECK" ? undefined : todayIn(timeZone)} className={fieldClassName} value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} />
       </label>
       <label className="block space-y-1 text-sm font-medium text-slate-900">
         <span>Reference Number (optional)</span>

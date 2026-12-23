@@ -1,4 +1,5 @@
 import type { DuesPaymentMethod } from "@prisma/client";
+import { requireArrivedPayment } from "@/lib/payments/payment-day";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { lockDuesAccount } from "@/lib/dues-ledger";
@@ -119,6 +120,7 @@ export async function recordManualPtaDuesPayment(input: RecordManualPaymentInput
   const charge = await prisma.duesCharge.findFirst({ where: { id: input.duesChargeId, organizationId: input.organizationId, memberId } });
   if (!charge) throw new PtaError("PTA_VALIDATION_ERROR", "Dues charge not found for this household.");
 
+  await requireArrivedPayment(input.organizationId, input.paymentDate);
   // Fault 12: the same entry sent twice must not be recorded twice.
   const reference = normalizeReference(input.reference);
   const amount = input.amountCents / 100;

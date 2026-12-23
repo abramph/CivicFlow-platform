@@ -254,7 +254,7 @@ export function DuesPaymentsManager({
           <label className="space-y-2 text-sm font-medium text-slate-900">
             <span>Payment date</span>
             <input
-              type="date"
+              type="date" max={todayIn(timeZone)}
               value={form.paymentDate}
               onChange={(event) => setFieldValue("paymentDate", event.target.value)}
               className={classNames(fieldClassName, fieldErrors.paymentDate && fieldErrorClassName)}

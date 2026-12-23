@@ -25,6 +25,7 @@ vi.mock("@/lib/household-recipients", async (original) => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     paymentReport: {
       findFirst: (...args: unknown[]) => findFirstPaymentReport(...args),
       findUniqueOrThrow: (...args: unknown[]) => findUniqueOrThrowPaymentReport(...args),

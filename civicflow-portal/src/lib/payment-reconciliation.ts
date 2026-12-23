@@ -3,6 +3,7 @@ import { calendarDay, isDay, momentDay, storedDay, todayIn } from "@/lib/calenda
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
+import { requireArrivedPayment } from "@/lib/payments/payment-day";
 import { prisma } from "@/lib/prisma";
 import { recordDuesPayment } from "@/lib/dues-payments";
 import { isValidEmail } from "@/lib/email";
@@ -198,6 +199,7 @@ export async function postPaymentImportItem(input: {
 
   const member = await prisma.orgMember.findFirst({ where: { id: memberId, organizationId: input.organizationId } });
   if (!member) throw new Error("Member not found in organization");
+  await requireArrivedPayment(input.organizationId, item.transactionDate);
 
   if (input.postedAs === "DUES_PAYMENT") {
     const charge = input.duesChargeId

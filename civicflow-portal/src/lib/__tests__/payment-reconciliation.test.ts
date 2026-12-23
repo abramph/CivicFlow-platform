@@ -16,6 +16,7 @@ let lastCharge: unknown = null;
 const openCharge = () => ({ status: "PENDING", adjustments: [], dueDate: new Date("2026-07-31T12:00:00Z"), ...(lastCharge as object) });
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     orgMember: {
       findFirst: (...args: unknown[]) => orgMemberFindFirst(...args),
       findMany: (...args: unknown[]) => orgMemberFindMany(...args),

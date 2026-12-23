@@ -479,7 +479,7 @@ export function GivingOperations({
           </label>
           <label className="space-y-1 text-sm font-medium text-slate-900">
             <span>Date received</span>
-            <input type="date" value={date} onChange={(event) => setDate(event.target.value)} className={inputClass} />
+            <input type="date" max={todayIn(timeZone)} value={date} onChange={(event) => setDate(event.target.value)} className={inputClass} />
           </label>
           <label className="space-y-1 text-sm font-medium text-slate-900">
             <span>Member (optional)</span>

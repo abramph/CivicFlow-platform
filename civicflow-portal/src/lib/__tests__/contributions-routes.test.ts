@@ -21,6 +21,7 @@ const findFirstContribution = vi.fn();
 const updateContribution = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     // The entry is made in a transaction that first looks for the same entry.
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({

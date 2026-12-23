@@ -1,6 +1,7 @@
 import type { DuesPaymentMethod, PaymentReportCategory } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { sendEmail } from "@/lib/mail";
+import { requireReportableDay } from "@/lib/payments/payment-day";
 import { prisma } from "@/lib/prisma";
 
 export const DUES_PAYMENT_METHODS = [
@@ -30,6 +31,7 @@ export async function createPaymentReportAndNotify(params: {
    * member's actual charges here; the approver isn't bound to it either. */
   duesChargeId?: string | null;
 }) {
+  await requireReportableDay(params.organizationId, params.paymentDate, params.paymentMethod);
   const category = params.category ?? "MEMBERSHIP_DUES";
   const report = await prisma.paymentReport.create({
     data: {

@@ -83,7 +83,7 @@ export function RecordDuesPaymentForm({ householdId, chargeId, methods }: { hous
         </label>
         <label className="space-y-1 text-sm font-medium text-slate-900">
           <span>Payment date</span>
-          <input value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} type="date" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          <input value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} type="date" max={todayIn(timeZone)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
         </label>
         <label className="space-y-1 text-sm font-medium text-slate-900">
           <span>Reference (optional)</span>

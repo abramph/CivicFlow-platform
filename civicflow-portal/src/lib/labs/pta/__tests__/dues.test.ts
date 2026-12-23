@@ -13,6 +13,7 @@ const recordDuesPayment = vi.fn();
 vi.mock("@/lib/payment-methods", () => ({ ensureDefaultPaymentMethods: async () => undefined }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     paymentMethodConfig: { findFirst: async () => ({ id: "method-1" }), findMany: async () => [{ method: "CHECK" }] },
     ptaHousehold: { findFirst: (...a: unknown[]) => findFirstHousehold(...a) },
     duesAccount: { findFirst: (...a: unknown[]) => findFirstDuesAccount(...a), create: (...a: unknown[]) => createDuesAccount(...a) },

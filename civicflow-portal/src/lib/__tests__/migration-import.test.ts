@@ -15,6 +15,7 @@ vi.mock("@/lib/prisma", () => ({
       findFirst: (...args: unknown[]) => categoryFindFirst(...args),
     },
     orgSettings: {
+      findUnique: async () => ({ timezone: "America/New_York" }),
       upsert: (...args: unknown[]) => orgSettingsUpsert(...args),
     },
   },

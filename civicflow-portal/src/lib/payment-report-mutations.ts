@@ -1,5 +1,6 @@
 import type { PaymentReport } from "@prisma/client";
 import { currentEmailAddresses } from "@/lib/household-recipients";
+import { requireApprovableDay } from "@/lib/payments/payment-day";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { recordDuesPayment } from "@/lib/dues-payments";
@@ -41,6 +42,7 @@ export async function approvePaymentReport(
   if (!report) return { ok: false, status: 404, error: "Payment report not found" };
   if (report.status !== "pending") return { ok: false, status: 400, error: "This payment report has already been reviewed." };
 
+  await requireApprovableDay(organizationId, report.paymentDate);
   const categoryLabel = PAYMENT_REPORT_CATEGORY_LABELS[report.category];
 
   let claimLost = false;

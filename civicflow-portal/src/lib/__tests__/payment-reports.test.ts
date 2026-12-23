@@ -6,6 +6,7 @@ const findManyMembership = vi.fn().mockResolvedValue([]);
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     paymentReport: { create: (...args: unknown[]) => createPaymentReport(...args) },
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },
     organizationMembership: { findMany: (...args: unknown[]) => findManyMembership(...args) },

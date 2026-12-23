@@ -42,6 +42,7 @@ const findFirstCampaign = vi.fn();
 const findFirstEvent = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
         $executeRaw: async () => 0,

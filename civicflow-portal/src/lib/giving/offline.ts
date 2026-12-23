@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
 import { lockGift } from "./gift-history";
 import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "./module";
+import { requireArrivedPayment } from "@/lib/payments/payment-day";
 import { entryLock, normalizeReference, recentEntryCutoff, SAME_ENTRY_MESSAGE, SAME_REFERENCE_MESSAGE } from "@/lib/payments/duplicate-entry";
 
 /**
@@ -50,6 +51,9 @@ export async function recordOfflineContribution(
   if (!input.anonymous && !input.memberId && !input.contributorName?.trim()) {
     throw new FinanceError("Attribute the contribution to a member or a name, or mark it anonymous.");
   }
+
+  // A correction that keeps the day isn't stopped by a day recorded before this rule.
+  if (input.contributionDate.getTime() !== original?.contributionDate.getTime()) await requireArrivedPayment(input.organizationId, input.contributionDate);
 
   const fund = await prisma.fund.findFirst({ where: { id: input.fundId, organizationId: input.organizationId } });
   if (!fund) throw new FinanceError("Fund not found.", 404);

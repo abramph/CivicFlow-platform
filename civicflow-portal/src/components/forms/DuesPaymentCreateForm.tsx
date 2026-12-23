@@ -192,7 +192,7 @@ export function DuesPaymentCreateForm({
 
         <label className="space-y-2 text-sm font-medium text-slate-900">
           <span>Payment date</span>
-          <input type="date" value={form.paymentDate} onChange={(event) => setField("paymentDate", event.target.value)} className={classNames(fieldClassName, fieldErrors.paymentDate && fieldErrorClassName)} />
+          <input type="date" max={todayIn(timeZone)} value={form.paymentDate} onChange={(event) => setField("paymentDate", event.target.value)} className={classNames(fieldClassName, fieldErrors.paymentDate && fieldErrorClassName)} />
           {fieldErrors.paymentDate ? <p className="text-sm font-medium text-red-700">{fieldErrors.paymentDate}</p> : null}
         </label>
 

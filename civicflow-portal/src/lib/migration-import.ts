@@ -1,3 +1,5 @@
+import { isFutureDay, paymentTimeZone } from "@/lib/payments/payment-day";
+import { ValidationError } from "@/lib/validation";
 import { prisma } from "@/lib/prisma";
 import type { AttendanceStatus, MembershipStatus } from "@prisma/client";
 import { checkMemberLimit } from "@/lib/plan-gate";
@@ -158,12 +160,23 @@ function mapMemberStatus(status?: string | null): MembershipStatus {
   return VALID_MEMBER_STATUSES.has(s) ? (s as MembershipStatus) : "active";
 }
 
+const LEDGER_INCOME_TYPES = new Set(["receipt", "contribution"]);
+
 // ---- Main import ----
 
 export async function runMigrationImport(
   organizationId: string,
   data: DesktopExport
 ): Promise<ImportCounts> {
+  // Before anything is written, so a refused file leaves nothing behind.
+  const timeZone = await paymentTimeZone(organizationId);
+  const paid = [
+    ...(data.transactions ?? []).filter((t) => String(t.type ?? "").toLowerCase().trim() !== "expense" && t.is_deleted !== 1 && t.is_deleted !== true).map((t) => t.occurred_on),
+    ...(data.financialTransactions ?? []).filter((t) => LEDGER_INCOME_TYPES.has(String(t.txn_type ?? "").toLowerCase().trim())).map((t) => t.txn_date),
+  ];
+  const future = paid.map(toDate).filter((date) => date && isFutureDay(date, timeZone)).length;
+  if (future > 0) throw new ValidationError(`${future} payment${future === 1 ? " in this file has a date" : "s in this file have a date"} in the future. Correct the dates and import again. Nothing was imported.`);
+
   const counts: ImportCounts = {
     categories: 0,
     members: 0,
@@ -419,7 +432,6 @@ export async function runMigrationImport(
   // 7b. Financial transactions ledger (newer desktop schema, migration 016+).
   //     Import RECEIPT and CONTRIBUTION records not already covered by the legacy table.
   //     DUES/INVOICE = charges (not payments), ADJUSTMENT/REVERSAL = skip.
-  const LEDGER_INCOME_TYPES = new Set(["receipt", "contribution"]);
   for (const t of data.financialTransactions ?? []) {
     const txnType = String(t.txn_type ?? "").toLowerCase().trim();
     if (!LEDGER_INCOME_TYPES.has(txnType)) continue;

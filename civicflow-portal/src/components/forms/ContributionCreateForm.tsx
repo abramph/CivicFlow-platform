@@ -221,7 +221,7 @@ export function ContributionCreateForm({
         <label className="space-y-2 text-sm font-medium text-slate-900">
           <span>Contribution date</span>
           <input
-            type="date"
+            type="date" max={todayIn(timeZone)}
             value={form.contributionDate}
             onChange={(event) => setFieldValue("contributionDate", event.target.value)}
             className={classNames(fieldClassName, fieldErrors.contributionDate && fieldErrorClassName)}
