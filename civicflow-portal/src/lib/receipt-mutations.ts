@@ -2,6 +2,8 @@ import type { ContributionReceipt } from "@prisma/client";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
+import { todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { generateAndStoreReceiptPdf } from "@/lib/receipt";
 import { receiptFileKey, sendReceiptToOwner } from "@/lib/receipt-access";
 import { z } from "@/lib/validation";
@@ -41,12 +43,14 @@ function shortRandom() {
   return value;
 }
 
-async function generateReceiptNumber(organizationId: string) {
-  const day = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+/** One series for gifts and dues, dated by the organization's calendar. */
+export async function generateReceiptNumber(organizationId: string) {
+  const day = todayIn(await getOrganizationTimeZone(organizationId)).replace(/-/g, "");
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const receiptNumber = `CF-${day}-${shortRandom()}`;
     const existing = await prisma.contributionReceipt.findFirst({ where: { organizationId, receiptNumber }, select: { id: true } });
-    if (!existing) return receiptNumber;
+    const dues = existing ? null : await prisma.duesReceipt.findFirst({ where: { organizationId, receiptNumber }, select: { id: true } });
+    if (!existing && !dues) return receiptNumber;
   }
   throw new Error("Unable to generate a unique receipt number. Please try again.");
 }

@@ -9,6 +9,9 @@ import { pendingCancellations } from "@/lib/giving/recurring-cancellation";
 import { listMyPledges } from "@/lib/giving/pledges";
 import { giftMoneySelect, refundShown, sumNetGifts } from "@/lib/giving/net-gift";
 import { getMyHouseholdGiving } from "@/lib/giving/households";
+import { calendarDay, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { OrganizationTime } from "@/components/OrganizationTime";
 
 const stopGiftsLink = (
   <Link href="/m/recurring-gifts" className="block text-sm font-semibold text-emerald-700 hover:underline">
@@ -92,9 +95,10 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
     }),
   ]);
 
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
   const pendingCancels = await pendingCancellations(mySchedules);
   const householdGiving = memberSession.memberId
-    ? await getMyHouseholdGiving(memberSession.organizationId, memberSession.memberId, new Date().getFullYear())
+    ? await getMyHouseholdGiving(memberSession.organizationId, memberSession.memberId)
     : ({ visibility: "NONE" } as const);
   let householdStatements: { id: string; year: number; version: number; status: string; total: number }[] = [];
   if (householdGiving.visibility !== "NONE" && memberSession.memberId) {
@@ -140,7 +144,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
         };
 
   const yearTotal = sumNetGifts(
-    myContributions.filter((row) => row.contributionDate.getFullYear() === new Date().getFullYear())
+    myContributions.filter((row) => calendarDay(row.contributionDate, timeZone).slice(0, 4) === todayIn(timeZone).slice(0, 4))
   );
 
   return (
@@ -149,6 +153,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
       <p className="text-sm text-slate-600">
         Every gift here is voluntary — you choose what to give, and changing your mind never creates a balance owed.
       </p>
+      <OrganizationTime timeZone={timeZone}>
       <MemberGiveNow
         organizationId={memberSession.organizationId}
         terminology={settings.terminology}
@@ -209,6 +214,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
           designation: row.fund?.name ?? row.campaign?.name ?? "General",
         }))}
       />
+      </OrganizationTime>
     </main>
   );
 }

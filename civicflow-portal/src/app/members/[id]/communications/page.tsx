@@ -3,9 +3,11 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatEnumLabel, formatPersonName, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MemberCommunicationsPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId } = await requirePermission("communications:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const [member, rows] = await Promise.all([
     prisma.orgMember.findFirst({ where: { id, organizationId } }),
@@ -34,7 +36,7 @@ export default async function MemberCommunicationsPage({ params }: { params: Pro
       <div className="grid gap-4 md:grid-cols-3">
         <StatCard label="Entries" value={rows.length} />
         <StatCard label="Follow-ups" value={rows.filter((row) => row.followUpRequired).length} />
-        <StatCard label="Latest" value={formatDateTime(rows[0]?.communicationDate)} />
+        <StatCard label="Latest" value={formatDateTime(rows[0]?.communicationDate, timeZone)} />
       </div>
       <SectionCard title="Communication History" description="Member-scoped communication records.">
         <div className="overflow-x-auto">
@@ -45,10 +47,10 @@ export default async function MemberCommunicationsPage({ params }: { params: Pro
             <tbody>
               {rows.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-600">No communications for this member.</td></tr> : rows.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.communicationDate)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.communicationDate, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.communicationType)}</td>
                   <td className="px-4 py-3 text-slate-900"><Link href={`/communications/${row.id}`} className="font-semibold text-emerald-700 hover:underline">{formatText(row.subject, "No subject")}</Link></td>
-                  <td className="px-4 py-3 text-slate-900">{row.followUpRequired ? formatDateTime(row.followUpDate, "Required") : "None"}</td>
+                  <td className="px-4 py-3 text-slate-900">{row.followUpRequired ? formatDateTime(row.followUpDate, timeZone, "Required") : "None"}</td>
                 </tr>
               ))}
             </tbody>

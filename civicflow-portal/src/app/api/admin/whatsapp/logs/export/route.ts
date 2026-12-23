@@ -5,12 +5,13 @@ import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { maskPhone } from "@/lib/sms-otp";
 import { csvCell, sanitizeFormulaCell } from "@/lib/csv-safety";
+import { PLATFORM_TIME_ZONE, dayOrNull, inMoments, todayIn } from "@/lib/calendar-dates";
 
 const EXPORT_LIMIT = 5000;
 const FORMATS = new Set(["csv", "xlsx"]);
 
 function exportDateStamp() {
-  return new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  return todayIn(PLATFORM_TIME_ZONE).replace(/-/g, "");
 }
 
 /** GET: filterable WhatsApp log export (org, status, date range), mirroring the SMS logs export route's shape exactly. */
@@ -31,14 +32,7 @@ export async function GET(request: Request) {
     const where = {
       ...(organizationId ? { organizationId } : {}),
       ...(status ? { status: status as never } : {}),
-      ...(dateFrom || dateTo
-        ? {
-            createdAt: {
-              ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
-              ...(dateTo ? { lte: new Date(dateTo) } : {}),
-            },
-          }
-        : {}),
+      ...inMoments("createdAt", dayOrNull(dateFrom), dayOrNull(dateTo), PLATFORM_TIME_ZONE),
     };
 
     const count = await prisma.whatsAppMessage.count({ where });

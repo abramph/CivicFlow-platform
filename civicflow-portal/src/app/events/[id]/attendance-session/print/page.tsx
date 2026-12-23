@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getMobileAppWebBaseUrl } from "@/lib/env";
 import { signAttendanceToken } from "@/lib/attendance-token";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * A printed sheet is inherently static — paper can't rotate a QR code — so
@@ -14,6 +15,7 @@ import { formatDateTime } from "@/lib/formatting";
  */
 export default async function EventAttendancePrintPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId } = await requirePermission("attendance:write");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const [event, session, organization] = await Promise.all([
     prisma.event.findFirst({ where: { id, organizationId } }),
@@ -41,15 +43,15 @@ export default async function EventAttendancePrintPage({ params }: { params: Pro
     <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-white p-10 text-center print:p-0">
       <p className="text-sm font-semibold uppercase tracking-wide text-slate-500">{organization?.name}</p>
       <h1 className="text-3xl font-bold text-slate-950">{event.title}</h1>
-      <p className="text-slate-600">{formatDateTime(event.startAt)}</p>
+      <p className="text-slate-600">{formatDateTime(event.startAt, timeZone)}</p>
 
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={qrDataUrl} alt="Attendance check-in QR code" className="my-6 h-80 w-80" />
 
       <p className="text-lg text-slate-800">Scan with the Unestra app or your phone camera</p>
       <p className="text-sm text-slate-500">
-        Check-in window: {session.opensAt ? formatDateTime(session.opensAt) : "when displayed"}
-        {session.closesAt ? ` – ${formatDateTime(session.closesAt)}` : ""}
+        Check-in window: {session.opensAt ? formatDateTime(session.opensAt, timeZone) : "when displayed"}
+        {session.closesAt ? ` – ${formatDateTime(session.closesAt, timeZone)}` : ""}
       </p>
       <p className="max-w-md text-sm font-medium text-amber-700">
         You must sign in to your Unestra account for your scan to record attendance.

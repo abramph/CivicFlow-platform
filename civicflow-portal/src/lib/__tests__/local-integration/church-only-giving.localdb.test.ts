@@ -160,7 +160,7 @@ suite("Giving is for churches only — local database", () => {
     expect(await giving.hasGivingHistory(org.id)).toBe(true);
     await expect(giving.ensureGivingRecordsAccessible(org.id)).resolves.toBeUndefined();
     const { runGivingReport } = await import("@/lib/giving/reports");
-    const report = await runGivingReport(org.id, "summary", { from: new Date(Date.UTC(2026, 0, 1)), to: new Date(Date.UTC(2027, 0, 1)) });
+    const report = await runGivingReport(org.id, "summary", { from: "2026-01-01", to: "2027-01-01" });
     expect(JSON.stringify(report)).toContain("30");
     // Creating is still refused.
     await expect(giving.ensureContributionsEnabled(org.id)).rejects.toMatchObject({ status: 403 });

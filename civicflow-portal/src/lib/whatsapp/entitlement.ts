@@ -74,7 +74,7 @@ export async function getWhatsAppEntitlement(organizationId: string): Promise<Wh
   const now = new Date();
   if (settings.whatsappBillingPeriodEnd && now > settings.whatsappBillingPeriodEnd) {
     const newEnd = new Date(now);
-    newEnd.setMonth(newEnd.getMonth() + 1);
+    newEnd.setUTCMonth(newEnd.getUTCMonth() + 1);
     await prisma.organizationWhatsAppSettings.update({
       where: { organizationId },
       data: { whatsappUsedThisPeriod: 0, whatsappBillingPeriodStart: now, whatsappBillingPeriodEnd: newEnd },

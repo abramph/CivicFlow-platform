@@ -2,6 +2,8 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePermission } from "@/lib/auth-guards";
 import { INDIVIDUAL_REPORTS, REPORT_TYPES, reportToCsv, runGivingReport, type ReportType } from "@/lib/giving/reports";
 import { createAuditEvent } from "@/lib/audit";
+import { isDay, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** CORE-GIVE-K (§52/§53) — giving reports. Aggregates need summary:view;
  * individual-naming types also need individual:view; CSV additionally
@@ -19,12 +21,10 @@ export async function GET(request: Request) {
       return Response.json({ ok: false, error: "This report names individual contributors and needs additional permission." }, { status: 403 });
     }
 
-    const now = new Date();
-    const fromParam = searchParams.get("from");
-    const toParam = searchParams.get("to");
-    const from = fromParam ? new Date(`${fromParam}T00:00:00.000Z`) : new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
-    const to = toParam ? new Date(`${toParam}T00:00:00.000Z`) : new Date(Date.UTC(now.getUTCFullYear() + 1, 0, 1));
-    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from >= to) {
+    const year = Number(todayIn(await getOrganizationTimeZone(organizationId)).slice(0, 4));
+    const from = searchParams.get("from") || `${year}-01-01`;
+    const to = searchParams.get("to") || `${year + 1}-01-01`;
+    if (!isDay(from) || !isDay(to) || from >= to) {
       return Response.json({ ok: false, error: "Invalid date range." }, { status: 400 });
     }
 
@@ -41,12 +41,12 @@ export async function GET(request: Request) {
         action: "giving.report_exported",
         entityType: "giving_report",
         entityId: type,
-        metadata: { type, from: from.toISOString(), to: to.toISOString(), rows: report.rows.length },
+        metadata: { type, from, to, rows: report.rows.length },
       });
       return new Response(reportToCsv(report), {
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="giving-${type}-${from.toISOString().slice(0, 10)}.csv"`,
+          "Content-Disposition": `attachment; filename="giving-${type}-${from}.csv"`,
         },
       });
     }

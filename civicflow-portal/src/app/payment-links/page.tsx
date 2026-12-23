@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
-import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
+import { formatCurrency, formatEnumLabel, formatMomentDate } from "@/lib/formatting";
 import { getPaymentMethodCategory } from "@/lib/payment-method-links";
 import { prisma } from "@/lib/prisma";
 import { getServerEnv } from "@/lib/env";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const categoryBadgeClass: Record<ReturnType<typeof getPaymentMethodCategory>, string> = {
   native: "bg-emerald-100 text-emerald-800",
@@ -14,6 +15,7 @@ const categoryBadgeClass: Record<ReturnType<typeof getPaymentMethodCategory>, st
 
 export default async function PaymentLinksPage() {
   const { organizationId, can } = await requirePermission("contributions:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const env = getServerEnv();
   const baseUrl = env.NEXTAUTH_URL.replace(/\/$/, "");
 
@@ -136,7 +138,7 @@ export default async function PaymentLinksPage() {
                     </td>
                     <td className="px-4 py-3 text-slate-900">{link.useCount}</td>
                     <td className="px-4 py-3 text-slate-900">
-                      {link.expiresAt ? formatDate(link.expiresAt) : "—"}
+                      {link.expiresAt ? formatMomentDate(link.expiresAt, timeZone) : "—"}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-2">

@@ -14,6 +14,7 @@ import {
   getMeetingIntelligenceRecentActivity,
 } from "@/lib/platform-operations/meeting-intelligence";
 import { RunLiveDiagnosticsButton, RetryFailedJobButton } from "@/components/admin/MeetingIntelligenceOpsControls";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 const JOB_STAGE_ORDER = [
   "CREATED",
@@ -79,7 +80,7 @@ export default async function MeetingIntelligenceOpsPage() {
                       {row.organizationName} <span className="text-xs text-slate-500">({row.organizationSlug})</span>
                     </td>
                     <td className="px-4 py-3"><StatusPill status={row.status.toLowerCase()} label={row.status} /></td>
-                    <td className="px-4 py-3 text-slate-700">{row.enabledAt ? formatDateTime(row.enabledAt) : "—"}</td>
+                    <td className="px-4 py-3 text-slate-700">{row.enabledAt ? formatDateTime(row.enabledAt, PLATFORM_TIME_ZONE) : "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -131,8 +132,8 @@ export default async function MeetingIntelligenceOpsPage() {
                   <tr key={job.id} className="border-t border-slate-100">
                     <td className="px-4 py-3 text-slate-900">{job.organizationName}</td>
                     <td className="px-4 py-3"><StatusPill status={job.status.toLowerCase()} label={job.status} /></td>
-                    <td className="px-4 py-3 text-slate-700">{formatDateTime(job.claimedAt ?? job.pollClaimedAt ?? job.createdAt)}</td>
-                    <td className="px-4 py-3 text-slate-700">{formatDateTime(job.createdAt)}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatDateTime(job.claimedAt ?? job.pollClaimedAt ?? job.createdAt, PLATFORM_TIME_ZONE)}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatDateTime(job.createdAt, PLATFORM_TIME_ZONE)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -160,7 +161,7 @@ export default async function MeetingIntelligenceOpsPage() {
                   <tr key={job.id} className="border-t border-slate-100">
                     <td className="px-4 py-3 text-slate-900">{job.organizationName}</td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-900">{job.failureCode ?? "—"}</td>
-                    <td className="px-4 py-3 text-slate-700">{job.failedAt ? formatDateTime(job.failedAt) : "—"}</td>
+                    <td className="px-4 py-3 text-slate-700">{job.failedAt ? formatDateTime(job.failedAt, PLATFORM_TIME_ZONE) : "—"}</td>
                     <td className="px-4 py-3">
                       <RetryFailedJobButton jobId={job.id} retryable={job.retryable} />
                     </td>
@@ -174,7 +175,7 @@ export default async function MeetingIntelligenceOpsPage() {
 
       <SectionCard title="Retention" description={`Recordings are deleted ${30} days after a job reaches a settled stage (never the transcript or minutes).`}>
         <div className="grid gap-3 md:grid-cols-3">
-          <StatCard label="Last recording deletion" value={retention.lastRecordingDeletionAt ? formatDateTime(retention.lastRecordingDeletionAt) : "Never"} />
+          <StatCard label="Last recording deletion" value={retention.lastRecordingDeletionAt ? formatDateTime(retention.lastRecordingDeletionAt, PLATFORM_TIME_ZONE) : "Never"} />
           <StatCard label="Recordings still stored" value={retention.recordingsPendingDeletion} helper="Settled-stage jobs with a storage object still present." />
           <StatCard label="Due for deletion now" value={retention.recordingsDueForDeletion} helper="Past the 30-day retention window — will be removed on the next retention cron run." />
         </div>
@@ -212,7 +213,7 @@ export default async function MeetingIntelligenceOpsPage() {
                 <div key={row.id} className="rounded-lg border border-slate-200 px-4 py-3 text-sm">
                   <p className="font-semibold text-slate-900">Rating: {row.overallRating}/5 {row.issueCategory ? `· ${row.issueCategory}` : ""}</p>
                   {row.comments ? <p className="mt-1 text-slate-700">{row.comments}</p> : null}
-                  <p className="mt-1 text-xs text-slate-500">{formatDateTime(row.createdAt)}</p>
+                  <p className="mt-1 text-xs text-slate-500">{formatDateTime(row.createdAt, PLATFORM_TIME_ZONE)}</p>
                 </div>
               ))}
             </div>
@@ -238,7 +239,7 @@ export default async function MeetingIntelligenceOpsPage() {
                   <tr key={row.id} className="border-t border-slate-100">
                     <td className="px-4 py-3 font-mono text-xs text-slate-900">{row.action}</td>
                     <td className="px-4 py-3 text-slate-700">{row.actorEmail ?? "system"}</td>
-                    <td className="px-4 py-3 text-slate-700">{formatDateTime(row.createdAt)}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatDateTime(row.createdAt, PLATFORM_TIME_ZONE)}</td>
                   </tr>
                 ))}
               </tbody>

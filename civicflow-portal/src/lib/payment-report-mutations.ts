@@ -34,7 +34,8 @@ export async function approvePaymentReport(
   organizationId: string,
   actor: PaymentReportReviewActor,
   reportId: string,
-  note?: string | null
+  note?: string | null,
+  options: { confirmOverpayment?: boolean } = {}
 ): Promise<PaymentReportMutationResult<PaymentReport>> {
   const report = await prisma.paymentReport.findFirst({ where: { id: reportId, organizationId }, include: { member: true } });
   if (!report) return { ok: false, status: 404, error: "Payment report not found" };
@@ -54,10 +55,12 @@ export async function approvePaymentReport(
     }
 
     if (report.category === "MEMBERSHIP_DUES") {
-      const charge = await tx.duesCharge.findFirst({
+      const open = await tx.duesCharge.findMany({
         where: { organizationId, memberId: report.memberId, status: { in: ["PENDING", "PARTIAL"] } },
         orderBy: [{ dueDate: "asc" }],
       });
+      // The charge the member named, while something is still owed on it.
+      const charge = open.find((row) => row.id === report.duesChargeId) ?? open[0] ?? null;
       const createdPayment = await recordDuesPayment(
         {
           organizationId,
@@ -68,7 +71,9 @@ export async function approvePaymentReport(
           method: report.paymentMethod,
           reference: report.referenceNumber,
           notes: note ? `${note} (approved from member-reported payment)` : "Approved from member-reported payment",
+          createdByUserId: actor.userId,
           charge,
+          overpaymentConfirmed: options.confirmOverpayment === true,
         },
         tx
       );

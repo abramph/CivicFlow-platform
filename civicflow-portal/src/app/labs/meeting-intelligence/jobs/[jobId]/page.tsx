@@ -9,6 +9,7 @@ import { JobActions } from "@/components/labs/meeting-intelligence/JobActions";
 import { FeedbackForm } from "@/components/labs/meeting-intelligence/FeedbackForm";
 import { FAILURE_HANDLING, type MeetingIntelligenceStage } from "@/lib/labs/meeting-intelligence/state-machine";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const FEEDBACK_ELIGIBLE_STAGES = new Set(["DRAFT_READY", "IN_REVIEW", "APPROVED", "FAILED"]);
 
@@ -31,6 +32,7 @@ const STAGE_LABELS: Record<string, string> = {
 
 export default async function MeetingIntelligenceJobPage({ params }: { params: Promise<{ jobId: string }> }) {
   const { organizationId, access, can } = await getMeetingIntelligencePageGate("meetingIntelligence:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { jobId } = await params;
 
   if (!access.available) {
@@ -58,8 +60,8 @@ export default async function MeetingIntelligenceJobPage({ params }: { params: P
 
       <div className="grid gap-4 md:grid-cols-4">
         <StatCard label="Stage" value={STAGE_LABELS[job.status] ?? job.status} />
-        <StatCard label="Created" value={formatDateTime(job.createdAt)} />
-        <StatCard label="Last update" value={formatDateTime(job.updatedAt)} />
+        <StatCard label="Created" value={formatDateTime(job.createdAt, timeZone)} />
+        <StatCard label="Last update" value={formatDateTime(job.updatedAt, timeZone)} />
         <StatCard label="Duration" value={job.audioDurationSeconds ? `${Math.round(job.audioDurationSeconds / 60)} min` : "Unknown"} />
       </div>
 

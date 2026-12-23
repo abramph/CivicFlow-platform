@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const requireMobileMembership = vi.fn();
 const requireMobileOrgAccess = vi.fn();
+vi.mock("@/lib/card-dues", () => ({ cardDuesRefusal: async () => null, assertCardDuesAllowed: async () => undefined }));
 vi.mock("@/lib/mobile-auth", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/mobile-auth")>();
   return {

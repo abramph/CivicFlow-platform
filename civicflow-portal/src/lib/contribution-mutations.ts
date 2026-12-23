@@ -2,6 +2,7 @@ import type { Contribution } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
+import { entryLock, recentEntryCutoff, SAME_CONTRIBUTION_MESSAGE } from "@/lib/payments/duplicate-entry";
 import { z, ValidationError } from "@/lib/validation";
 
 /**
@@ -93,22 +94,24 @@ export async function createContribution(
     if (!event) return { ok: false, status: 404, error: "Event not found in organization" };
   }
 
-  const row = await prisma.contribution.create({
-    data: {
-      organizationId,
-      memberId,
-      campaignId,
-      eventId,
-      contributorName: memberId ? null : contributorName,
-      amount: input.amount,
-      contributionDate: new Date(input.contributionDate),
-      paymentMethod: input.paymentMethod ?? null,
-      source: input.source,
-      receiptRequested: input.receiptRequested ?? false,
-      notes,
-      createdByUserId: actor.userId,
-    },
+  const entry = {
+    organizationId,
+    memberId,
+    campaignId,
+    eventId,
+    contributorName: memberId ? null : contributorName,
+    amount: input.amount,
+    contributionDate: new Date(input.contributionDate),
+    paymentMethod: input.paymentMethod ?? null,
+    notes,
+  };
+  const row = await prisma.$transaction(async (tx) => {
+    await entryLock(tx, `contribution:${organizationId}:${memberId ?? contributorName ?? "-"}`);
+    const same = await tx.contribution.findFirst({ where: { ...entry, voidedAt: null, createdAt: { gte: recentEntryCutoff() } }, select: { id: true } });
+    if (same) return null;
+    return tx.contribution.create({ data: { ...entry, source: input.source, receiptRequested: input.receiptRequested ?? false, createdByUserId: actor.userId } });
   });
+  if (!row) return { ok: false, status: 409, error: SAME_CONTRIBUTION_MESSAGE };
 
   await createAuditEvent({
     organizationId,

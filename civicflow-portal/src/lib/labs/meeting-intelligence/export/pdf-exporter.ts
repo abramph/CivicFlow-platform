@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import type { MinutesExportInput } from "./types";
+import { formatDateTime } from "@/lib/calendar-dates";
 
 const PAGE_WIDTH = 612;
 const PAGE_HEIGHT = 792;
@@ -59,7 +60,7 @@ export async function exportMinutesToPdf(input: MinutesExportInput): Promise<Buf
 
   writeLine(input.organizationName, { size: 10, color: [0.28, 0.33, 0.41] });
   writeLine(input.meetingTitle, { size: 18, useBold: true });
-  writeLine(input.meetingDate ? new Date(input.meetingDate).toLocaleString() : "Date not recorded", { size: 10, color: [0.28, 0.33, 0.41] });
+  writeLine(input.meetingDate ? formatDateTime(input.meetingDate, input.timeZone) : "Date not recorded", { size: 10, color: [0.28, 0.33, 0.41] });
 
   if (!input.isApproved) {
     y -= 8;
@@ -68,7 +69,7 @@ export async function exportMinutesToPdf(input: MinutesExportInput): Promise<Buf
   } else {
     y -= 8;
     writeLine(
-      `Approved${input.approvedByName ? ` by ${input.approvedByName}` : ""}${input.approvedAt ? ` on ${new Date(input.approvedAt).toLocaleString()}` : ""}.`,
+      `Approved${input.approvedByName ? ` by ${input.approvedByName}` : ""}${input.approvedAt ? ` on ${formatDateTime(input.approvedAt, input.timeZone)}` : ""}.`,
       { size: 9, color: [0.28, 0.33, 0.41] }
     );
   }

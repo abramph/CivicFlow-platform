@@ -6,6 +6,8 @@ import { FormEvent, useState } from "react";
 import { fieldClassName, helperTextClassName } from "@/components/forms/formStyles";
 import { isValidE164Phone } from "@/lib/phone";
 import { WHATSAPP_CONSENT_TEXT } from "@/lib/whatsapp-consent-text";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type View = "status" | "optin";
 
@@ -24,6 +26,7 @@ export function MemberWhatsAppSettingsForm({
   whatsappOptedOutAt: string | null;
   whatsappEnabled: boolean;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const isOptedIn = whatsappOptInStatus === "OPTED_IN";
   const hardStopBlocked = Boolean(whatsappOptedOutAt) && whatsappOptInStatus === "OPTED_OUT";
@@ -120,7 +123,7 @@ export function MemberWhatsAppSettingsForm({
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
           <p className="text-sm font-semibold text-emerald-900">WhatsApp consent on file</p>
           <p className="mt-1 text-sm text-emerald-800">
-            Opted in {whatsappOptedInAt ? new Date(whatsappOptedInAt).toLocaleString() : ""}.
+            Opted in {whatsappOptedInAt ? formatDateTime(whatsappOptedInAt, timeZone) : ""}.
           </p>
           <p className="mt-1 text-sm text-emerald-800">Number on file: {whatsappPhoneNumber ?? "Not set"}</p>
         </div>

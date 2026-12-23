@@ -6,6 +6,8 @@ import { FinanceError } from "@/lib/finance-errors";
 import { logGivingEvent } from "./telemetry";
 import { stripeIntervalFor } from "./giving-stripe";
 import { quoteProcessingCostCoverage, getProcessingCostCoverageSettings } from "./processing-cost-coverage";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-D — member self-service on their OWN recurring schedules
@@ -320,7 +322,7 @@ export async function resumeSchedule(input: { organizationId: string; contributo
   });
   await notifyMember(input.contributorUserId, "Your recurring contribution has resumed", [
     `Your recurring contribution to ${schedule.fund.name} is active again.`,
-    nextDate ? `Next contribution: ${nextDate.toLocaleDateString("en-US", { dateStyle: "long" })}.` : "",
+    nextDate ? `Next contribution: ${formatMomentDate(nextDate, await getOrganizationTimeZone(input.organizationId), undefined, { dateStyle: "long" })}.` : "",
   ]);
   return updated;
 }

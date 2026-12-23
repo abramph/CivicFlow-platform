@@ -6,6 +6,8 @@ import { toWinAnsiSafe } from "@/lib/pdf-text";
 import { ensureContributionsEnabled } from "./module";
 import { type GiftMoney, disputeShown, giftMoneySelect, goneCents, netGift, netGiftCents, refundShown, sumNetGifts, toCents } from "./net-gift";
 import { logGivingEvent } from "./telemetry";
+import { calendarDay, inDays, yearDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-G — contribution statements (docs/core-contributions-giving.md
@@ -31,13 +33,14 @@ function subjectWhere(subject: StatementSubject) {
 export async function collectStatementData(organizationId: string, subject: StatementSubject, year: number) {
   const periodStart = new Date(Date.UTC(year, 0, 1));
   const periodEnd = new Date(Date.UTC(year + 1, 0, 1));
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const found = await prisma.contribution.findMany({
     where: {
       organizationId,
       ...subjectWhere(subject),
       voidedAt: null,
       statementEligible: true,
-      contributionDate: { gte: periodStart, lt: periodEnd },
+      ...inDays("contributionDate", ...yearDays(year), timeZone),
     },
     orderBy: { contributionDate: "asc" },
     select: {
@@ -55,7 +58,7 @@ export async function collectStatementData(organizationId: string, subject: Stat
   });
   // A gift that was returned in full is no contribution any more.
   const rows = found.filter((row) => netGiftCents(row) > 0);
-  return { periodStart, periodEnd, found, rows, total: sumNetGifts(rows) };
+  return { periodStart, periodEnd, timeZone, found, rows, total: sumNetGifts(rows) };
 }
 
 /** Shown under a gift, whose own line is what is left of it after refunds. */
@@ -87,6 +90,7 @@ async function buildStatementPdf(input: {
   rows: Awaited<ReturnType<typeof collectStatementData>>["rows"];
   total: number;
   version: number;
+  timeZone: string;
 }): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -120,7 +124,7 @@ async function buildStatementPdf(input: {
   line("Date          Fund / Designation                          Amount", { useBold: true });
   for (const row of input.rows) {
     const designation = row.fund?.name ?? row.campaign?.name ?? "General";
-    const date = row.contributionDate.toISOString().slice(0, 10);
+    const date = calendarDay(row.contributionDate, input.timeZone);
     line(`${date}    ${designation.padEnd(40).slice(0, 40)}  $${netGift(row).toFixed(2)}`);
     for (const note of giftNotes(row)) line(note, { gray: true, size: 8 });
     if (row.goodsServicesValue !== null && Number(row.goodsServicesValue) > 0) {
@@ -163,7 +167,7 @@ export interface GenerateStatementInput {
  * version (§94), audits. */
 export async function generateStatement(input: GenerateStatementInput) {
   await ensureContributionsEnabled(input.organizationId);
-  const { periodStart, periodEnd, found, rows, total } = await collectStatementData(input.organizationId, input.subject, input.year);
+  const { periodStart, periodEnd, timeZone, found, rows, total } = await collectStatementData(input.organizationId, input.subject, input.year);
 
   const prior = await prisma.contributionStatement.findFirst({
     where: {
@@ -193,6 +197,7 @@ export async function generateStatement(input: GenerateStatementInput) {
     rows,
     total,
     version: (prior?.version ?? 0) + 1,
+    timeZone,
   });
 
   const { buildSafeObjectKey, uploadBufferToSpaces } = await import("@/lib/storage");
@@ -300,9 +305,8 @@ async function statementsMadeWrong(organizationId: string, year: number, eligibl
 
 /** §96 pre-generation exception report — resolve these before bulk runs. */
 export async function statementExceptions(organizationId: string, year: number) {
-  const periodStart = new Date(Date.UTC(year, 0, 1));
-  const periodEnd = new Date(Date.UTC(year + 1, 0, 1));
-  const inYear = { organizationId, voidedAt: null as null, contributionDate: { gte: periodStart, lt: periodEnd } };
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const inYear = { organizationId, voidedAt: null as null, ...inDays("contributionDate", ...yearDays(year), timeZone) };
 
   const [unattributed, unassignedFund, duplicates, outdated] = await Promise.all([
     prisma.contribution.count({
@@ -374,13 +378,14 @@ export async function generateHouseholdStatement(input: {
 
   const periodStart = new Date(Date.UTC(input.year, 0, 1));
   const periodEnd = new Date(Date.UTC(input.year + 1, 0, 1));
+  const timeZone = await getOrganizationTimeZone(input.organizationId);
   const found = await prisma.contribution.findMany({
     where: {
       organizationId: input.organizationId,
       memberId: { in: memberIds },
       voidedAt: null,
       statementEligible: true,
-      contributionDate: { gte: periodStart, lt: periodEnd },
+      ...inDays("contributionDate", ...yearDays(input.year), timeZone),
     },
     orderBy: { contributionDate: "asc" },
     select: {
@@ -452,7 +457,7 @@ export async function generateHouseholdStatement(input: {
       const designation = row.fund?.name ?? row.campaign?.name ?? "General";
       const memberName = row.memberId ? (nameFor.get(row.memberId) ?? "Member") : "Member";
       line(
-        `${row.contributionDate.toISOString().slice(0, 10)}    ${memberName.padEnd(24).slice(0, 24)}  ${designation.padEnd(28).slice(0, 28)}  $${netGift(row).toFixed(2)}`
+        `${calendarDay(row.contributionDate, timeZone)}    ${memberName.padEnd(24).slice(0, 24)}  ${designation.padEnd(28).slice(0, 28)}  $${netGift(row).toFixed(2)}`
       );
       for (const note of giftNotes(row)) line(note, { gray: true, size: 8 });
     }

@@ -1,4 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { formatCurrency } from "@/lib/formatting";
@@ -163,7 +165,7 @@ export async function generateAndStoreReceiptPdf(params: {
       : undefined,
     amount: formatCurrency(receipt.contribution.amount),
     returned: returnedRows(receipt.contribution),
-    date: receipt.contribution.contributionDate.toISOString().slice(0, 10),
+    date: calendarDay(receipt.contribution.contributionDate, await getOrganizationTimeZone(params.organizationId)),
     receiptNumber: receipt.receiptNumber,
     paymentMethod: receipt.contribution.paymentMethod
       ? methodConfig?.label ??

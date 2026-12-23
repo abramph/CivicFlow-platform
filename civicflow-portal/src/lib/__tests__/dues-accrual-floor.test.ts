@@ -1,3 +1,4 @@
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const findFirstOrgMember = vi.fn();

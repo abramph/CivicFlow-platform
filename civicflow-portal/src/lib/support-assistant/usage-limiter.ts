@@ -52,7 +52,7 @@ export async function enforceAuthenticatedUsageLimits(request: Request, organiza
     throw new SupportAssistantError("SUPPORT_ASSISTANT_RATE_LIMITED", "Too many requests. Please wait a moment and try again.");
   }
   const since = new Date();
-  since.setHours(0, 0, 0, 0);
+  since.setUTCHours(0, 0, 0, 0);
   const todayCount = await prisma.labUsageEvent.count({
     where: { organizationId, featureKey: "supportAssistant", recordedAt: { gte: since } },
   });

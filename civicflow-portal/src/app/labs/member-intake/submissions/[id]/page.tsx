@@ -7,6 +7,7 @@ import { getSubmissionDetail, type FieldDiffEntry, type MemberSummary } from "@/
 import { MemberIntakeError } from "@/lib/member-intake/errors";
 import { MemberIntakeReviewActions } from "@/components/labs/member-intake/MemberIntakeReviewActions";
 import { PERMISSIONS } from "@/lib/rbac";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const SENSITIVITY_BADGE: Record<string, string> = {
   LOW: "bg-slate-100 text-slate-700",
@@ -70,6 +71,7 @@ function MemberCard({ member, diff }: { member: MemberSummary; diff: FieldDiffEn
 
 export default async function MemberIntakeSubmissionDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId, access, can } = await getMemberIntakePageGate(PERMISSIONS.MEMBER_INTAKE_VIEW);
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   if (!access.available) {
@@ -95,7 +97,7 @@ export default async function MemberIntakeSubmissionDetailPage({ params }: { par
     <main className="space-y-6">
       <PageHeader
         title="Submission Review"
-        description={`Submitted to "${submission.formName}" on ${formatDateTime(submission.submittedAt)}`}
+        description={`Submitted to "${submission.formName}" on ${formatDateTime(submission.submittedAt, timeZone)}`}
         actions={[{ href: "/labs/member-intake/submissions", label: "Back to Submissions" }]}
       />
 
@@ -151,7 +153,7 @@ export default async function MemberIntakeSubmissionDetailPage({ params }: { par
       ) : null}
 
       {submission.rejectionReason ? (
-        <SectionCard title="Rejected" description={formatDateTime(submission.rejectedAt)}>
+        <SectionCard title="Rejected" description={formatDateTime(submission.rejectedAt, timeZone)}>
           <p className="text-sm text-slate-900">{submission.rejectionReason}</p>
         </SectionCard>
       ) : null}

@@ -4,7 +4,7 @@ import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { recordDuesPayment } from "@/lib/dues-payments";
 import { z } from "@/lib/validation";
-import { entryLock, normalizeReference, recentEntryCutoff, SAME_ENTRY_MESSAGE, SAME_REFERENCE_MESSAGE } from "@/lib/payments/duplicate-entry";
+import { duesEntryRefusal, entryLock, normalizeReference } from "@/lib/payments/duplicate-entry";
 
 /**
  * Shared "staff records a dues payment" orchestration — member/charge/
@@ -30,17 +30,24 @@ const PAYMENT_METHOD_VALUES = [
   "OTHER",
 ] as const;
 
+/** Money as people type it: dollars, no fractions of a cent. */
+export const wholeCents = z.number().positive().max(9_999_999_999).refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, "Enter an amount in dollars and whole cents.");
+
 export const createDuesPaymentSchema = z.object({
   memberId: z.union([z.string().min(1), z.literal(""), z.null()]).optional(),
   duesChargeId: z.union([z.string().min(1), z.literal(""), z.null()]).optional(),
   duesAccountId: z.union([z.string().min(1), z.literal(""), z.null()]).optional(),
-  amount: z.number().positive(),
+  amount: wholeCents,
   paymentDate: z.string().datetime(),
   paymentMethodId: z.union([z.string().min(1), z.literal(""), z.null()]).optional(),
   method: z.enum(PAYMENT_METHOD_VALUES).optional(),
   reference: z.union([z.string().max(120), z.literal(""), z.null()]).optional(),
   referenceNumber: z.union([z.string().max(120), z.literal(""), z.null()]).optional(),
   notes: z.union([z.string().max(4000), z.literal(""), z.null()]).optional(),
+  /** The officer was told that this is more than the charge and where the rest goes. */
+  confirmOverpayment: z.boolean().optional(),
+  /** Make a receipt and e-mail it to the address on record. */
+  receipt: z.boolean().optional(),
 });
 export type CreateDuesPaymentInput = z.infer<typeof createDuesPaymentSchema>;
 
@@ -108,28 +115,10 @@ export async function resolveAndRecordDuesPayment(
   const paymentDate = new Date(input.paymentDate);
   const outcome = await prisma.$transaction(async (tx) => {
     await entryLock(tx, `dues-entry:${organizationId}:${resolvedMemberId}`);
-    if (normalizedReference) {
-      const sameReference = await tx.duesPayment.findFirst({
-        where: { organizationId, memberId: resolvedMemberId, method: resolvedMethod, reference: { equals: normalizedReference, mode: "insensitive" }, voidedAt: null },
-        select: { id: true },
-      });
-      if (sameReference) return { refused: true, message: SAME_REFERENCE_MESSAGE } as const;
-    }
-    const sameEntry = await tx.duesPayment.findFirst({
-      where: {
-        organizationId,
-        memberId: resolvedMemberId,
-        duesChargeId,
-        amount: input.amount,
-        method: resolvedMethod,
-        paymentDate,
-        reference: normalizedReference,
-        voidedAt: null,
-        createdAt: { gte: recentEntryCutoff() },
-      },
-      select: { id: true },
+    const refusal = await duesEntryRefusal(tx, {
+      organizationId, memberId: resolvedMemberId, duesChargeId, amount: input.amount, method: resolvedMethod, paymentDate, reference: normalizedReference,
     });
-    if (sameEntry) return { refused: true, message: SAME_ENTRY_MESSAGE } as const;
+    if (refusal) return { refused: true, message: refusal } as const;
     const created = await recordDuesPayment(
       {
         organizationId,
@@ -141,7 +130,9 @@ export async function resolveAndRecordDuesPayment(
         method: resolvedMethod,
         reference: normalizedReference,
         notes,
+        createdByUserId: actor.userId,
         charge,
+        overpaymentConfirmed: input.confirmOverpayment === true,
       },
       tx
     );

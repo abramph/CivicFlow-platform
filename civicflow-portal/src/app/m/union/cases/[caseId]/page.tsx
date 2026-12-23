@@ -5,7 +5,8 @@ import { requireUnionCaseMemberAccess } from "@/lib/union/cases-guard";
 import { toMemberSafeUnionCase } from "@/lib/union/cases";
 import { prisma } from "@/lib/prisma";
 import { UnionCaseMemberActions } from "@/components/union/UnionCaseMemberActions";
-import { formatDateTime } from "@/lib/formatting";
+import { formatDate, formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_LABELS: Record<string, string> = {
   NEW: "New",
@@ -35,6 +36,7 @@ export default async function MemberUnionCaseDetailPage({
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const { caseId } = await params;
   try {
@@ -74,8 +76,8 @@ export default async function MemberUnionCaseDetailPage({
 
       <div className="rounded-xl border border-slate-200 bg-white p-5">
         <p className="text-sm text-slate-800">{safe.description}</p>
-        <p className="mt-2 text-xs text-slate-500">Submitted {formatDateTime(safe.createdAt)}</p>
-        {safe.incidentDate ? <p className="text-xs text-slate-500">Date it happened: {formatDateTime(safe.incidentDate)}</p> : null}
+        <p className="mt-2 text-xs text-slate-500">Submitted {formatDateTime(safe.createdAt, timeZone)}</p>
+        {safe.incidentDate ? <p className="text-xs text-slate-500">Date it happened: {formatDate(safe.incidentDate, timeZone)}</p> : null}
       </div>
 
       {safe.resolutionSummary ? (
@@ -91,7 +93,7 @@ export default async function MemberUnionCaseDetailPage({
           <ul className="mt-3 space-y-2">
             {safe.upcomingDates.map((d) => (
               <li key={d.id} className="text-sm text-slate-800">
-                {formatDateTime(d.dueAt)}
+                {formatDateTime(d.dueAt, timeZone)}
                 {d.description ? ` — ${d.description}` : ""}
               </li>
             ))}
@@ -113,7 +115,7 @@ export default async function MemberUnionCaseDetailPage({
             {safe.comments.map((c) => (
               <li key={c.id} className="border-t border-slate-100 pt-3 first:border-t-0 first:pt-0">
                 <p className="text-sm text-slate-800">{c.body}</p>
-                <p className="mt-1 text-xs text-slate-500">{formatDateTime(c.createdAt)}</p>
+                <p className="mt-1 text-xs text-slate-500">{formatDateTime(c.createdAt, timeZone)}</p>
               </li>
             ))}
           </ul>

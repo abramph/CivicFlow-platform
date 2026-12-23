@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { formatMomentDate } from "@/lib/formatting";
 
 type ElectionType = "VOLUNTEER" | "FULL_BUYOUT" | "PARTIAL_BUYOUT";
 
@@ -40,6 +42,7 @@ function money(cents: number) {
  * up, per spec §6's phone/tablet/desktop requirement.
  */
 export function PtaVolunteerRequirementCard({ buyoutAvailable, reportsAvailable }: { buyoutAvailable: boolean; reportsAvailable: boolean }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [summary, setSummary] = useState<SummaryLike | null>(null);
   const [loading, setLoading] = useState(true);
@@ -250,7 +253,7 @@ export function PtaVolunteerRequirementCard({ buyoutAvailable, reportsAvailable 
       <div>
         <h3 className="text-sm font-semibold text-slate-900">{summary.period.name}</h3>
         {summary.period.volunteerDeadline ? (
-          <p className="text-xs text-slate-500">Volunteer completion deadline: {summary.period.volunteerDeadline.slice(0, 10)}</p>
+          <p className="text-xs text-slate-500">Volunteer completion deadline: {formatMomentDate(summary.period.volunteerDeadline, timeZone)}</p>
         ) : null}
         {summary.requirement.exempt ? <p className="mt-1 text-sm font-medium text-emerald-700">Your family is exempt this period.</p> : null}
       </div>

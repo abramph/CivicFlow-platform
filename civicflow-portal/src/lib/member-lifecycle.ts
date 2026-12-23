@@ -1,3 +1,5 @@
+import { PLATFORM_TIME_ZONE, calendarDay, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import type { OrgMember, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { AdminSeatLimitError, lockAndAssertAdminSeatAvailable } from "@/lib/admin-seats";
@@ -24,21 +26,12 @@ export type { TerminationReasonCode } from "@/lib/member-lifecycle-reasons";
 
 const EFFECTIVE_DATE_BOUND_MS = 5 * 365 * 24 * 60 * 60 * 1000;
 
-/** Today's calendar date in the organization's time zone, as YYYY-MM-DD. */
-async function organizationToday(organizationId: string): Promise<string> {
-  const settings = await prisma.orgSettings.findUnique({ where: { organizationId }, select: { timezone: true } });
-  try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: settings?.timezone ?? "America/New_York" }).format(new Date());
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
-
 /** Both actions take effect at once, so a later date would be untrue. */
 async function assertNotInFuture(organizationId: string, date: Date, action: "Termination" | "Reinstatement") {
-  const day = date.toISOString().slice(0, 10);
-  // Forms send the date in the browser's or in universal time; either "today" is accepted.
-  if (day > new Date().toISOString().slice(0, 10) && day > (await organizationToday(organizationId))) {
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const day = calendarDay(date, timeZone);
+  // Pages opened before an update send the date in universal time; either "today" is accepted.
+  if (day > todayIn(timeZone) && day > todayIn(PLATFORM_TIME_ZONE)) {
     throw new MemberLifecycleError(
       "INVALID_EFFECTIVE_DATE",
       `The effective date can't be in the future. ${action} takes effect at once, so come back on that day.`

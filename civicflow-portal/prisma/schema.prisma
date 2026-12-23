@@ -717,6 +717,9 @@ model Organization {
   duesAccounts                DuesAccount[]
   duesCharges                 DuesCharge[]
   duesPayments                DuesPayment[]
+  duesCorrections             DuesPaymentCorrection[]
+  duesAllocations             DuesPaymentAllocation[]
+  duesReceipts                DuesReceipt[]
   duesAdjustments             DuesAdjustment[]
   paymentMethodConfigs        PaymentMethodConfig[]
   pendingPayments             PendingPayment[]
@@ -1399,6 +1402,9 @@ model OrgMember {
   duesAccounts                   DuesAccount[]                   @relation("DuesAccountMember")
   duesCharges                    DuesCharge[]
   duesPayments                   DuesPayment[]
+  duesCorrections                DuesPaymentCorrection[]
+  duesAllocations                DuesPaymentAllocation[]
+  duesReceipts                   DuesReceipt[]
   duesAdjustments                DuesAdjustment[]
   contributions                  Contribution[]
   recurringSchedules             RecurringContributionSchedule[]
@@ -2594,6 +2600,7 @@ model DuesCharge {
   duesAccount        DuesAccount         @relation(fields: [duesAccountId], references: [id], onDelete: Cascade)
   payments           DuesPayment[]
   adjustments        DuesAdjustment[]
+  allocations        DuesPaymentAllocation[]
   paymentImportItems PaymentImportItem[]
   paymentReports     PaymentReport[]
   /// Set when this charge IS a violation fine (schema-ready per the
@@ -2653,20 +2660,153 @@ model DuesPayment {
   /// COST-POLICY v2 (§7): the server-side pending record persisted before
   /// redirect that this payment settled. Null for offline/legacy rows.
   pendingPaymentId             String?
+  /// The sum of this payment's corrections in effect (DuesPaymentCorrection).
+  /// `amount` never changes; what the organization still has is amount less
+  /// this. A database check keeps it between 0 and `amount`.
+  returnedAmount               Decimal                 @default(0) @db.Decimal(12, 2)
+  /// Card payments: finds the payment when Stripe reports a refund or dispute.
+  providerPaymentIntentId      String?
+  /// Stripe's state of a dispute, shown beside the payment.
+  providerDisputeStatus        String?
+  /// True when DuesPaymentAllocation says which charges this payment covers.
+  /// False on payments recorded before that table: they cover `duesCharge`
+  /// with their whole amount.
+  allocationsRecorded          Boolean                 @default(false)
   createdAt                    DateTime                @default(now())
   updatedAt                    DateTime                @updatedAt
 
-  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  member             OrgMember           @relation(fields: [memberId], references: [id], onDelete: Cascade)
-  duesCharge         DuesCharge?         @relation(fields: [duesChargeId], references: [id], onDelete: SetNull)
-  duesAccount        DuesAccount?        @relation(fields: [duesAccountId], references: [id], onDelete: SetNull)
+  organization       Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member             OrgMember               @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  /// The charge chosen when the payment was recorded.
+  duesCharge         DuesCharge?             @relation(fields: [duesChargeId], references: [id], onDelete: SetNull)
+  duesAccount        DuesAccount?            @relation(fields: [duesAccountId], references: [id], onDelete: SetNull)
   paymentImportItems PaymentImportItem[]
+  allocations        DuesPaymentAllocation[]
+  corrections        DuesPaymentCorrection[] @relation("CorrectedPayment")
+  replacementFor     DuesPaymentCorrection?  @relation("ReplacementPayment")
+  receipt            DuesReceipt?
 
+  @@index([providerPaymentIntentId])
   @@index([organizationId])
   @@index([memberId])
   @@index([duesAccountId])
   @@index([paymentDate])
   @@index([createdAt])
+}
+
+/// Why dues money is no longer the organization's.
+enum DuesCorrectionKind {
+  /// Entered wrongly, or a check that bounced: the money never stayed.
+  REVERSAL
+  /// Money given back, in cash, by check or through Stripe.
+  REFUND
+  /// The payer's bank took a card payment back.
+  DISPUTE
+}
+
+/// A reversal, refund or lost dispute of a dues payment, in full or in part.
+/// The payment itself is never changed or removed. A correction isn't deleted
+/// either: a refund the bank refused later is marked withdrawn.
+model DuesPaymentCorrection {
+  id                   String             @id @default(cuid())
+  organizationId       String
+  memberId             String
+  duesPaymentId        String
+  kind                 DuesCorrectionKind
+  amount               Decimal            @db.Decimal(12, 2)
+  reason               String
+  /// The day the money went back, or the mistake was corrected.
+  effectiveDate        DateTime
+  /// How a refund was paid out.
+  method               DuesPaymentMethod?
+  reference            String?
+  createdByUserId      String?
+  createdByEmail       String?
+  /// Sent by the form, so that a double click records one correction.
+  requestKey           String?            @unique
+  /// Stripe's refund or dispute id: each is recorded once.
+  providerObjectId     String?            @unique
+  /// The payment entered in the same step to put a mistake right.
+  replacementPaymentId String?            @unique
+  withdrawnAt          DateTime?
+  withdrawnReason      String?
+  createdAt            DateTime           @default(now())
+
+  organization       Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member             OrgMember               @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  duesPayment        DuesPayment             @relation("CorrectedPayment", fields: [duesPaymentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  replacementPayment DuesPayment?            @relation("ReplacementPayment", fields: [replacementPaymentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  allocations        DuesPaymentAllocation[]
+
+  @@index([organizationId, createdAt])
+  @@index([memberId])
+  @@index([duesPaymentId])
+}
+
+enum DuesAllocationKind {
+  /// Applied when the payment was recorded.
+  PAYMENT
+  /// An officer applied the account's credit to a charge.
+  CREDIT_APPLIED
+  /// Taken off a charge that was overpaid, back to the account's credit.
+  EXCESS_RELEASED
+  /// Taken off because the payment was reversed or refunded.
+  CORRECTION
+  /// Put back because a refund or dispute didn't stand.
+  CORRECTION_WITHDRAWN
+}
+
+/// Which charges a dues payment covers. Rows are only ever added; the sum per
+/// payment and charge is what counts. What a payment has left after its
+/// corrections and these rows is the account's credit. All of it goes through
+/// src/lib/dues-ledger.ts.
+model DuesPaymentAllocation {
+  id              String             @id @default(cuid())
+  organizationId  String
+  memberId        String
+  duesPaymentId   String
+  duesChargeId    String
+  kind            DuesAllocationKind
+  /// Negative when money is taken off a charge.
+  amount          Decimal            @db.Decimal(12, 2)
+  correctionId    String?
+  createdByUserId String?
+  createdAt       DateTime           @default(now())
+
+  organization Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member       OrgMember              @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  duesPayment  DuesPayment            @relation(fields: [duesPaymentId], references: [id], onDelete: Cascade)
+  duesCharge   DuesCharge             @relation(fields: [duesChargeId], references: [id], onDelete: Cascade)
+  correction   DuesPaymentCorrection? @relation(fields: [correctionId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([memberId])
+  @@index([duesPaymentId])
+  @@index([duesChargeId])
+  @@index([correctionId])
+}
+
+/// A receipt for a dues payment, one per payment. What it shows about refunds
+/// is read from the payment each time, so it is never out of date.
+model DuesReceipt {
+  id              String                @id @default(cuid())
+  organizationId  String
+  memberId        String
+  duesPaymentId   String                @unique
+  receiptNumber   String
+  deliveryStatus  ReceiptDeliveryStatus @default(NOT_SENT)
+  deliveredAt     DateTime?
+  errorMessage    String?
+  createdByUserId String?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member       OrgMember    @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  duesPayment  DuesPayment  @relation(fields: [duesPaymentId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, receiptNumber])
+  @@index([memberId])
 }
 
 model DuesAdjustment {

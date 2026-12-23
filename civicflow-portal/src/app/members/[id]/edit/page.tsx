@@ -2,7 +2,9 @@ import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { MemberEditForm } from "@/components/forms/MemberEditForm";
 import { prisma } from "@/lib/prisma";
-import { formatDate, formatDateInputValue } from "@/lib/formatting";
+import { formatMomentDate } from "@/lib/formatting";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EditMemberPage({
   params,
@@ -10,6 +12,7 @@ export default async function EditMemberPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId } = await requirePermission("members:write");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   const [member, membershipCategories] = await Promise.all([
@@ -73,7 +76,7 @@ export default async function EditMemberPage({
   }
 
   const { smsOptedOutAt, ...memberWithoutRawOptOut } = member;
-  const smsOptedOutAtLabel = smsOptedOutAt ? formatDate(smsOptedOutAt) : null;
+  const smsOptedOutAtLabel = smsOptedOutAt ? formatMomentDate(smsOptedOutAt, timeZone) : null;
 
   return (
     <main className="space-y-6">
@@ -91,8 +94,8 @@ export default async function EditMemberPage({
         <MemberEditForm
           member={{
             ...memberWithoutRawOptOut,
-            joinDate: formatDateInputValue(member.joinDate),
-            dateOfBirth: formatDateInputValue(member.dateOfBirth),
+            joinDate: calendarDay(member.joinDate, timeZone),
+            dateOfBirth: calendarDay(member.dateOfBirth, timeZone),
             smsOptedOutAtLabel,
           }}
           membershipCategories={membershipCategories}

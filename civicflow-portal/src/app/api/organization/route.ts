@@ -3,6 +3,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, z } from "@/lib/validation";
+import { isTimeZone } from "@/lib/calendar-dates";
 
 const optionalTextField = (maxLength: number) =>
   z.union([z.string().trim().max(maxLength), z.literal(""), z.null()]).optional();
@@ -28,7 +29,10 @@ const updateOrganizationSchema = z.object({
   state: optionalTextField(120),
   zipCode: optionalTextField(30),
   country: optionalTextField(120),
-  timezone: optionalTextField(80),
+  timezone: optionalTextField(80).refine(
+    (value) => !value?.trim() || isTimeZone(value.trim()),
+    "Unknown time zone. Use a name such as America/New_York."
+  ),
   currency: optionalTextField(12),
   fiscalYearStart: z.number().int().min(1).max(12).optional(),
   emailFrom: z.union([z.string().trim().email(), z.literal(""), z.null()]).optional(),

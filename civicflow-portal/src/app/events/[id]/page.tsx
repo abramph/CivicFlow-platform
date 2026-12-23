@@ -8,12 +8,8 @@ import { totalNetGiftsBy } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import { getRsvpMode } from "@/lib/event-rsvp";
 import { EVENT_STATUS_LABELS, isCancelledEventStatus, normalizeEventStatus } from "@/lib/event-status";
-import {
-  formatCurrency,
-  formatDateTime,
-  formatEnumLabel,
-  formatText,
-} from "@/lib/formatting";
+import { formatCurrency, formatDate, formatDateTime, formatEnumLabel, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EventDetailPage({
   params,
@@ -21,6 +17,7 @@ export default async function EventDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId, can } = await requirePermission("events:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   const [event, contributionTotals, contributions, attendance, volunteerOpportunities, organization] = await Promise.all([
@@ -124,8 +121,8 @@ export default async function EventDetailPage({
             ) : undefined
           }
         />
-        <StatCard label="Start" value={formatDateTime(event.startAt)} />
-        <StatCard label="End" value={formatDateTime(event.endAt)} />
+        <StatCard label="Start" value={formatDateTime(event.startAt, timeZone)} />
+        <StatCard label="End" value={formatDateTime(event.endAt, timeZone)} />
         <StatCard
           label="Contributions"
           value={formatCurrency(contributionSummary.amount)}
@@ -203,7 +200,7 @@ export default async function EventDetailPage({
                     <td className="px-4 py-3 text-slate-900">{rsvp.household.displayName}</td>
                     <td className="px-4 py-3 text-slate-900">{rsvp.attendeeCount}</td>
                     <td className="px-4 py-3 text-slate-900">{formatEnumLabel(rsvp.status)}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -235,7 +232,7 @@ export default async function EventDetailPage({
                       </Link>
                     </td>
                     <td className="px-4 py-3 text-slate-900">{formatEnumLabel(rsvp.status)}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -259,7 +256,7 @@ export default async function EventDetailPage({
                 <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-600">No attendance has been recorded for this event.</td></tr>
               ) : attendance.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.meetingDate)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.meetingDate, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900">{row.member.lastName}, {row.member.firstName}</td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.attendanceStatus)}</td>
                 </tr>
@@ -291,7 +288,7 @@ export default async function EventDetailPage({
               ) : (
                 contributions.map((contribution) => (
                   <tr key={contribution.id} className="border-t border-slate-100">
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(contribution.contributionDate)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDate(contribution.contributionDate, timeZone)}</td>
                     <td className="px-4 py-3 text-slate-900">
                       {contribution.member
                         ? `${contribution.member.lastName}, ${contribution.member.firstName}`

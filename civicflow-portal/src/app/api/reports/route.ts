@@ -2,7 +2,10 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
+import { inDays, inMoments } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
+import { validateReportDateRange } from "@/lib/reports/report-builder";
 import type { Prisma } from "@prisma/client";
 import { requireRateLimit } from "@/lib/rate-limit";
 
@@ -34,51 +37,54 @@ export async function GET(request: Request) {
     const reportType = url.searchParams.get("reportType");
 
     if (reportType) {
-      const { start, end } = parseRange(url.searchParams.get("startDate"), url.searchParams.get("endDate"));
-      const dateFilter = start || end ? { gte: start ?? undefined, lte: end ?? undefined } : undefined;
+      const range = validateReportDateRange(url.searchParams.get("startDate"), url.searchParams.get("endDate"));
+      if (range.error) throw new ValidationError(range.error);
+      const timeZone = await getOrganizationTimeZone(organizationId);
+      const days = <F extends string>(field: F) => inDays(field, range.start, range.end, timeZone);
+      const moments = <F extends string>(field: F) => inMoments(field, range.start, range.end, timeZone);
       const take = 100;
       let rows: unknown[] = [];
 
       if (reportType === "members") {
         rows = await prisma.orgMember.findMany({ where: { organizationId }, orderBy: [{ lastName: "asc" }, { firstName: "asc" }], take });
       } else if (reportType === "expenditures") {
-        rows = await prisma.expenditure.findMany({ where: { organizationId, ...(dateFilter ? { date: dateFilter } : {}) }, orderBy: { date: "desc" }, take });
+        rows = await prisma.expenditure.findMany({ where: { organizationId, ...days("date") }, orderBy: { date: "desc" }, take });
       } else if (reportType === "communications" || reportType === "follow-ups") {
-        rows = await prisma.communicationLog.findMany({ where: { organizationId, ...(reportType === "follow-ups" ? { followUpRequired: true } : {}), ...(dateFilter ? { communicationDate: dateFilter } : {}) }, orderBy: { communicationDate: "desc" }, take });
+        rows = await prisma.communicationLog.findMany({ where: { organizationId, ...(reportType === "follow-ups" ? { followUpRequired: true } : {}), ...moments("communicationDate") }, orderBy: { communicationDate: "desc" }, take });
       } else if (reportType === "communication-campaigns") {
-        rows = await prisma.communicationCampaign.findMany({ where: { organizationId, ...(dateFilter ? { createdAt: dateFilter } : {}) }, orderBy: { createdAt: "desc" }, take });
+        rows = await prisma.communicationCampaign.findMany({ where: { organizationId, ...moments("createdAt") }, orderBy: { createdAt: "desc" }, take });
       } else if (reportType === "communication-delivery" || reportType === "failed-communications") {
-        rows = await prisma.communicationRecipient.findMany({ where: { organizationId, ...(reportType === "failed-communications" ? { deliveryStatus: "FAILED" } : {}), ...(dateFilter ? { createdAt: dateFilter } : {}) }, orderBy: { createdAt: "desc" }, take });
+        rows = await prisma.communicationRecipient.findMany({ where: { organizationId, ...(reportType === "failed-communications" ? { deliveryStatus: "FAILED" } : {}), ...moments("createdAt") }, orderBy: { createdAt: "desc" }, take });
       } else if (reportType === "electronic-payment-imports") {
-        rows = await prisma.paymentImportBatch.findMany({ where: { organizationId, ...(dateFilter ? { uploadedAt: dateFilter } : {}) }, orderBy: { uploadedAt: "desc" }, take });
+        rows = await prisma.paymentImportBatch.findMany({ where: { organizationId, ...moments("uploadedAt") }, orderBy: { uploadedAt: "desc" }, take });
       } else if (reportType === "reconciliation-pending" || reportType === "posted-electronic-payments") {
-        rows = await prisma.paymentImportItem.findMany({ where: { organizationId, ...(reportType === "reconciliation-pending" ? { verificationStatus: "PENDING_REVIEW" } : { verificationStatus: "POSTED" }), ...(dateFilter ? { transactionDate: dateFilter } : {}) }, orderBy: { transactionDate: "desc" }, take });
+        rows = await prisma.paymentImportItem.findMany({ where: { organizationId, ...(reportType === "reconciliation-pending" ? { verificationStatus: "PENDING_REVIEW" } : { verificationStatus: "POSTED" }), ...days("transactionDate") }, orderBy: { transactionDate: "desc" }, take });
       } else if (reportType === "attendance" || reportType === "meeting-attendance" || reportType === "event-attendance") {
-        rows = await prisma.attendanceRecord.findMany({ where: { organizationId, ...(dateFilter ? { meetingDate: dateFilter } : {}) }, orderBy: { meetingDate: "desc" }, take });
+        rows = await prisma.attendanceRecord.findMany({ where: { organizationId, ...moments("meetingDate") }, orderBy: { meetingDate: "desc" }, take });
       } else if (reportType === "member-transitions" || reportType === "status-transitions") {
-        rows = await prisma.memberTimelineEvent.findMany({ where: { organizationId, ...(dateFilter ? { occurredAt: dateFilter } : {}) }, orderBy: { occurredAt: "desc" }, take });
+        rows = await prisma.memberTimelineEvent.findMany({ where: { organizationId, ...moments("occurredAt") }, orderBy: { occurredAt: "desc" }, take });
       } else if (reportType === "delinquent-members") {
         rows = await prisma.orgMember.findMany({ where: { organizationId, isDelinquent: true }, orderBy: [{ lastName: "asc" }, { firstName: "asc" }], take });
       } else if (reportType === "inactive-members") {
         rows = await prisma.orgMember.findMany({ where: { organizationId, membershipStatus: { in: ["inactive", "deactivated", "terminated"] } }, orderBy: [{ updatedAt: "desc" }], take });
       } else if (reportType === "dues-aging") {
-        rows = await prisma.duesCharge.findMany({ where: { organizationId, status: { in: ["PENDING", "PARTIAL"] }, ...(dateFilter ? { dueDate: dateFilter } : {}) }, orderBy: { dueDate: "asc" }, take });
+        rows = await prisma.duesCharge.findMany({ where: { organizationId, status: { in: ["PENDING", "PARTIAL"] }, ...days("dueDate") }, orderBy: { dueDate: "asc" }, take });
       } else if (reportType === "dues-adjustments") {
-        rows = await prisma.duesAdjustment.findMany({ where: { organizationId, ...(dateFilter ? { createdAt: dateFilter } : {}) }, orderBy: { createdAt: "desc" }, take });
+        rows = await prisma.duesAdjustment.findMany({ where: { organizationId, ...moments("createdAt") }, orderBy: { createdAt: "desc" }, take });
       } else if (reportType === "financial-edits") {
-        rows = await prisma.auditEvent.findMany({ where: { organizationId, resource: { in: ["expenditure", "dues_charge", "dues_payment", "contribution", "contribution_receipt"] }, action: { in: ["update", "void", "correction"] }, ...(dateFilter ? { createdAt: dateFilter } : {}) }, orderBy: { createdAt: "desc" }, take });
+        rows = await prisma.auditEvent.findMany({ where: { organizationId, resource: { in: ["expenditure", "dues_charge", "dues_payment", "contribution", "contribution_receipt"] }, action: { in: ["update", "void", "correction"] }, ...moments("createdAt") }, orderBy: { createdAt: "desc" }, take });
       } else if (reportType === "voided-corrected-transactions") {
         rows = await prisma.expenditure.findMany({ where: { organizationId, OR: [{ voidedAt: { not: null } }, { correctionOfId: { not: null } }, { correctedById: { not: null } }] }, orderBy: { updatedAt: "desc" }, take });
       } else if (reportType.includes("contribution")) {
-        rows = await prisma.contribution.findMany({ where: { organizationId, ...(dateFilter ? { contributionDate: dateFilter } : {}) }, orderBy: { contributionDate: "desc" }, take });
+        rows = await prisma.contribution.findMany({ where: { organizationId, ...days("contributionDate") }, orderBy: { contributionDate: "desc" }, take });
       } else if (reportType.includes("dues-payment")) {
-        rows = await prisma.duesPayment.findMany({ where: { organizationId, ...(dateFilter ? { paymentDate: dateFilter } : {}) }, orderBy: { paymentDate: "desc" }, take });
+        rows = await prisma.duesPayment.findMany({ where: { organizationId, ...days("paymentDate") }, orderBy: { paymentDate: "desc" }, take });
       } else if (reportType.includes("dues")) {
-        rows = await prisma.duesCharge.findMany({ where: { organizationId, ...(dateFilter ? { dueDate: dateFilter } : {}) }, orderBy: { dueDate: "desc" }, take });
+        rows = await prisma.duesCharge.findMany({ where: { organizationId, ...days("dueDate") }, orderBy: { dueDate: "desc" }, take });
       } else if (reportType.includes("campaign")) {
         rows = await prisma.campaign.findMany({ where: { organizationId }, orderBy: { name: "asc" }, take });
       } else if (reportType.includes("event")) {
-        rows = await prisma.event.findMany({ where: { organizationId, ...(dateFilter ? { startAt: dateFilter } : {}) }, orderBy: { startAt: "desc" }, take });
+        rows = await prisma.event.findMany({ where: { organizationId, ...moments("startAt") }, orderBy: { startAt: "desc" }, take });
       }
 
       await createAuditEvent({ organizationId, actorUserId: session.userId, actorEmail: session.userEmail, action: "list", entityType: "report_preview", metadata: { reportType, count: rows.length } });

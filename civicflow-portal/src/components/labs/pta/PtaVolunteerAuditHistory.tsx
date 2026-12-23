@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface AuditRow {
   id: string;
@@ -20,6 +22,7 @@ interface AuditRow {
  * exists.
  */
 export function PtaVolunteerAuditHistory() {
+  const timeZone = useTimeZone();
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,7 +74,7 @@ export function PtaVolunteerAuditHistory() {
         <tbody className="divide-y divide-slate-100">
           {rows.map((row) => (
             <tr key={row.id}>
-              <td className="py-2 pr-4 whitespace-nowrap">{new Date(row.createdAt).toLocaleString()}</td>
+              <td className="py-2 pr-4 whitespace-nowrap">{formatDateTime(row.createdAt, timeZone)}</td>
               <td className="py-2 pr-4 font-mono text-xs">{row.action}</td>
               <td className="py-2 pr-4">
                 {row.resource}

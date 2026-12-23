@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { formatCurrency, formatDate } from "@/lib/formatting";
+import { formatCurrency, formatDate, formatMomentDate } from "@/lib/formatting";
 import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MemberMakePaymentPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
@@ -15,6 +16,7 @@ export default async function MemberMakePaymentPage({ searchParams }: { searchPa
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const orgSuffix = org ? `?org=${encodeURIComponent(org)}` : "";
 
@@ -62,7 +64,7 @@ export default async function MemberMakePaymentPage({ searchParams }: { searchPa
             >
               <p className="font-semibold text-slate-900">{campaign.name}</p>
               {campaign.goal ? <p className="mt-1 text-sm text-slate-600">Goal: {formatCurrency(campaign.goal)}</p> : null}
-              {campaign.endDate ? <p className="text-xs text-slate-500">Ends {formatDate(campaign.endDate)}</p> : null}
+              {campaign.endDate ? <p className="text-xs text-slate-500">Ends {formatDate(campaign.endDate, timeZone)}</p> : null}
             </Link>
           ))
         )}
@@ -83,7 +85,7 @@ export default async function MemberMakePaymentPage({ searchParams }: { searchPa
             >
               <p className="font-semibold text-slate-900">{event.title}</p>
               <p className="mt-1 text-xs text-slate-500">
-                {event.startAt ? formatDate(event.startAt) : "Date TBD"}
+                {event.startAt ? formatMomentDate(event.startAt, timeZone) : "Date TBD"}
                 {event.location ? ` · ${event.location}` : ""}
               </p>
             </Link>

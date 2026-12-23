@@ -5,6 +5,7 @@ import { formatDateTime } from "@/lib/formatting";
 import { Breadcrumbs, EmptyState, Pagination, StatusPill } from "@/components/admin/OperationsUI";
 import { StripeEventActions } from "@/components/admin/StripeEventActions";
 import { getStripeEventSummary, listStripeEvents, type StripeEventFilter } from "@/lib/stripe-webhooks/review";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 const FILTERS: { key: StripeEventFilter; label: string }[] = [
   { key: "open", label: "All open" },
@@ -44,7 +45,7 @@ export default async function StripeEventsPage({ searchParams }: { searchParams:
           <StatCard label="Failed" value={summary.failed} />
           <StatCard label="Needs review" value={summary.needsReview} />
           <StatCard label="Stopped while processing" value={summary.stuck} />
-          <StatCard label="Oldest open" value={summary.oldestOpenAt ? formatDateTime(summary.oldestOpenAt) : "None"} />
+          <StatCard label="Oldest open" value={summary.oldestOpenAt ? formatDateTime(summary.oldestOpenAt, PLATFORM_TIME_ZONE) : "None"} />
         </div>
       </SectionCard>
 
@@ -84,7 +85,7 @@ export default async function StripeEventsPage({ searchParams }: { searchParams:
               <tbody className="divide-y divide-slate-100">
                 {list.rows.map((row) => (
                   <tr key={row.id} className="align-top">
-                    <td className="px-4 py-3 text-slate-800">{formatDateTime(row.eventCreatedAt ?? row.updatedAt)}</td>
+                    <td className="px-4 py-3 text-slate-800">{formatDateTime(row.eventCreatedAt ?? row.updatedAt, PLATFORM_TIME_ZONE)}</td>
                     <td className="px-4 py-3">
                       <div className="font-medium text-slate-950">{row.type}</div>
                       <div className="font-mono text-xs text-slate-600">{row.stripeEventId}</div>
@@ -108,7 +109,7 @@ export default async function StripeEventsPage({ searchParams }: { searchParams:
                       {row.lastError ?? "—"}
                       {row.resolvedAt ? (
                         <p className="mt-1 text-xs text-slate-700">
-                          Resolved {formatDateTime(row.resolvedAt)}: {row.resolutionNote}
+                          Resolved {formatDateTime(row.resolvedAt, PLATFORM_TIME_ZONE)}: {row.resolutionNote}
                         </p>
                       ) : null}
                     </td>

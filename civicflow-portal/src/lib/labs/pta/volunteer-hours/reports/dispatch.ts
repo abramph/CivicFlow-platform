@@ -68,7 +68,7 @@ export async function buildVolunteerReportExportFile(
    * permissions — see reports.ts. */
   includeFinancials = false
 ): Promise<{ buffer: Buffer; filename: string }> {
-  const info = { data: undefined as { organizationName: string; reportTitle: string; requirementPeriodName: string } | undefined };
+  const info = { data: undefined as { organizationName: string; reportTitle: string; requirementPeriodName: string; organizationTimezone: string } | undefined };
   let buffer: Buffer;
 
   switch (reportType) {
@@ -127,6 +127,6 @@ export async function buildVolunteerReportExportFile(
     }
   }
 
-  const filename = buildReportFilename(info.data!.organizationName, info.data!.reportTitle, info.data!.requirementPeriodName);
+  const filename = buildReportFilename(info.data!.organizationName, info.data!.reportTitle, info.data!.requirementPeriodName, info.data!.organizationTimezone);
   return { buffer, filename };
 }

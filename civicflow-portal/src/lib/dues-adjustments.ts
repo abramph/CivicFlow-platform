@@ -1,5 +1,6 @@
-import { Prisma, type DuesAdjustment } from "@prisma/client";
-import { lockDuesCharge } from "@/lib/dues-payments";
+import type { DuesAdjustment } from "@prisma/client";
+import { lockDuesAccount } from "@/lib/dues-ledger";
+import { owedCents } from "@/lib/dues-money";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
@@ -46,10 +47,8 @@ export async function createDuesAdjustment(
   }
 
   const adjustment = await prisma.$transaction(async (tx) => {
-    // Fault 7: lock the charge first (before the adjustment refers to it), so a
-    // payment or another adjustment saved at the same time is counted below.
-    const current = charge ? await lockDuesCharge(tx, organizationId, charge.id) : null;
-    if (charge && !current) throw new Error("Dues charge not found in organization");
+    // Fault 7: a payment or another adjustment saved at the same time is counted below.
+    await lockDuesAccount(tx, { organizationId, memberId: member.id });
     const row = await tx.duesAdjustment.create({
       data: {
         organizationId,
@@ -63,16 +62,11 @@ export async function createDuesAdjustment(
       },
     });
 
-    if (charge && current) {
-      const adjustments = await tx.duesAdjustment.findMany({ where: { duesChargeId: charge.id, id: { not: row.id } }, select: { amount: true } });
-      const existingAdjustmentTotal = adjustments.reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0));
-      const nextBalance = new Prisma.Decimal(current.amountDue).minus(current.amountPaid).minus(existingAdjustmentTotal).minus(input.amount);
-      await tx.duesCharge.update({
-        where: { id: charge.id },
-        data: {
-          status: nextBalance.lte(0) && input.adjustmentType === "WAIVER" ? "WAIVED" : nextBalance.lte(0) ? "PAID" : current.status,
-        },
-      });
+    if (charge) {
+      const current = await tx.duesCharge.findFirstOrThrow({ where: { id: charge.id, organizationId }, include: { adjustments: { select: { amount: true } } } });
+      if (owedCents({ ...current, status: "PENDING" }) === 0) {
+        await tx.duesCharge.update({ where: { id: charge.id }, data: { status: input.adjustmentType === "WAIVER" ? "WAIVED" : "PAID" } });
+      }
     }
 
     return row;

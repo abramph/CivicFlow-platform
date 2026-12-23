@@ -2,6 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface QueueMessage {
   id: string;
@@ -25,6 +27,7 @@ const STATUS_STYLES: Record<string, string> = {
 };
 
 function QueueRow({ message }: { message: QueueMessage }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState<"retry" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +52,7 @@ function QueueRow({ message }: { message: QueueMessage }) {
 
   return (
     <tr className="border-t border-slate-100">
-      <td className="px-4 py-3 text-slate-900">{new Date(message.createdAt).toLocaleString()}</td>
+      <td className="px-4 py-3 text-slate-900">{formatDateTime(message.createdAt, timeZone)}</td>
       <td className="px-4 py-3 text-slate-900">{message.organizationName}</td>
       <td className="px-4 py-3 font-mono text-slate-900">{message.phone}</td>
       <td className="px-4 py-3">

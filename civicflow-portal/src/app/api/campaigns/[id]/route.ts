@@ -3,12 +3,14 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
-import { parseJsonBody, ValidationError, z } from "@/lib/validation";
+import { dayText, parseJsonBody, ValidationError, z } from "@/lib/validation";
+import { storedDayFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const optionalTextField = (maxLength: number) =>
   z.union([z.string().trim().max(maxLength), z.literal(""), z.null()]).optional();
 
-const optionalDateTimeField = z.union([z.string().datetime(), z.literal(""), z.null()]).optional();
+const optionalDateTimeField = z.union([dayText, z.literal(""), z.null()]).optional();
 
 function normalizeOptionalText(value: string | null | undefined) {
   if (value === undefined) return undefined;
@@ -17,10 +19,10 @@ function normalizeOptionalText(value: string | null | undefined) {
   return trimmed ? trimmed : null;
 }
 
-function normalizeOptionalDateTime(value: string | null | undefined) {
+function normalizeOptionalDay(value: string | null | undefined, timeZone: string) {
   if (value === undefined) return undefined;
   if (!value) return null;
-  return new Date(value);
+  return storedDayFromInput(value, timeZone);
 }
 
 const updateCampaignSchema = z.object({
@@ -79,6 +81,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const { session, organizationId } = await requirePermission("campaigns:write", "throw");
     const { id } = await params;
     const input = await parseJsonBody(request, updateCampaignSchema);
+    const timeZone = await getOrganizationTimeZone(organizationId);
 
     const existing = await prisma.campaign.findFirst({ where: { id, organizationId } });
     if (!existing) {
@@ -86,9 +89,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
 
     const startDate =
-      input.startDate !== undefined ? normalizeOptionalDateTime(input.startDate) : existing.startDate;
+      input.startDate !== undefined ? normalizeOptionalDay(input.startDate, timeZone) : existing.startDate;
     const endDate =
-      input.endDate !== undefined ? normalizeOptionalDateTime(input.endDate) : existing.endDate;
+      input.endDate !== undefined ? normalizeOptionalDay(input.endDate, timeZone) : existing.endDate;
 
     if (startDate && endDate && endDate < startDate) {
       throw new ValidationError("Campaign end date must be on or after the start date.");
@@ -100,8 +103,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         ...(input.name !== undefined ? { name: input.name.trim() } : {}),
         ...(input.description !== undefined ? { description: normalizeOptionalText(input.description) } : {}),
         ...(input.goal !== undefined ? { goal: input.goal } : {}),
-        ...(input.startDate !== undefined ? { startDate: normalizeOptionalDateTime(input.startDate) } : {}),
-        ...(input.endDate !== undefined ? { endDate: normalizeOptionalDateTime(input.endDate) } : {}),
+        ...(input.startDate !== undefined ? { startDate: normalizeOptionalDay(input.startDate, timeZone) } : {}),
+        ...(input.endDate !== undefined ? { endDate: normalizeOptionalDay(input.endDate, timeZone) } : {}),
         ...(input.status !== undefined ? { status: input.status.trim() } : {}),
         ...(input.notes !== undefined ? { notes: normalizeOptionalText(input.notes) } : {}),
       },

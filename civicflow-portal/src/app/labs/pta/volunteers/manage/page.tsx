@@ -14,6 +14,7 @@ import { StatusPill, EmptyState } from "@/components/admin/OperationsUI";
 import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
 import { CreateOpportunityForm } from "@/components/labs/pta/CreateOpportunityForm";
 import { VolunteerRequirementForm } from "@/components/labs/pta/VolunteerRequirementForm";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const OPPORTUNITY_STATUS_TONE: Record<string, string> = {
   DRAFT: "unknown",
@@ -26,6 +27,7 @@ const OPPORTUNITY_STATUS_TONE: Record<string, string> = {
 
 export default async function PtaManageVolunteersPage() {
   const { organizationId, access, can } = await getPtaPageGate("pta:volunteers:manage");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -122,7 +124,7 @@ export default async function PtaManageVolunteersPage() {
                     <p className="text-sm text-slate-600">
                       {opp.slots.length} shift(s) · {confirmed}/{capacity} filled
                       {opp.committee ? ` · ${opp.committee.name}` : ""}
-                      {opp.event ? ` · ${opp.event.title}${opp.event.startAt ? ` (${formatDateTime(opp.event.startAt)})` : ""}` : ""}
+                      {opp.event ? ` · ${opp.event.title}${opp.event.startAt ? ` (${formatDateTime(opp.event.startAt, timeZone)})` : ""}` : ""}
                     </p>
                   </div>
                   <StatusPill status={OPPORTUNITY_STATUS_TONE[opp.status] ?? "unknown"} label={opp.status} />

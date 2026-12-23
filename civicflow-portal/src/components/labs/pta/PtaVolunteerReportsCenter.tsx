@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDateTime, formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type ReportType =
   | "family-summary"
@@ -196,7 +198,7 @@ const COLUMNS: Record<ReportType, DisplayColumn[]> = {
   ],
 };
 
-function formatCell(kind: ColumnKind, value: unknown): string {
+function formatCell(kind: ColumnKind, value: unknown, timeZone: string): string {
   if (value === null || value === undefined || value === "") return "—";
   switch (kind) {
     case "hours":
@@ -208,9 +210,9 @@ function formatCell(kind: ColumnKind, value: unknown): string {
     case "integer":
       return typeof value === "number" ? value.toLocaleString() : "—";
     case "date":
-      return typeof value === "string" ? new Date(value).toLocaleDateString() : "—";
+      return typeof value === "string" ? formatMomentDate(value, timeZone) : "—";
     case "datetime":
-      return typeof value === "string" ? new Date(value).toLocaleString() : "—";
+      return typeof value === "string" ? formatDateTime(value, timeZone) : "—";
     case "bool":
       return value ? "Yes" : "No";
     default:
@@ -230,6 +232,7 @@ export function PtaVolunteerReportsCenter({
   canExport: boolean;
   canViewFinancial: boolean;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [reportType, setReportType] = useState<ReportType>("family-summary");
   const [dateRangeStart, setDateRangeStart] = useState("");
@@ -292,8 +295,8 @@ export function PtaVolunteerReportsCenter({
     setError(null);
     try {
       const body: Record<string, string> = { reportType: REPORT_TYPE_TO_EXPORT_TYPE[reportType] };
-      if (dateRangeStart) body.dateRangeStart = new Date(dateRangeStart).toISOString();
-      if (dateRangeEnd) body.dateRangeEnd = new Date(dateRangeEnd).toISOString();
+      if (dateRangeStart) body.dateRangeStart = dateRangeStart;
+      if (dateRangeEnd) body.dateRangeEnd = dateRangeEnd;
       if (householdId) body.householdId = householdId;
       if (eventId) body.eventId = eventId;
       if (volunteerCategory) body.volunteerCategory = volunteerCategory;
@@ -425,7 +428,7 @@ export function PtaVolunteerReportsCenter({
         <>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
             {data.info.organizationName} · {data.info.requirementPeriodName} · {data.info.coveredDateRange} · Generated{" "}
-            {new Date(data.info.generatedAt).toLocaleString()} by {data.info.generatedByName}
+            {formatDateTime(data.info.generatedAt, timeZone)} by {data.info.generatedByName}
           </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -465,7 +468,7 @@ export function PtaVolunteerReportsCenter({
                     <tr key={i}>
                       {columns.map((col) => (
                         <td key={col.key} className="py-2 pr-4">
-                          {formatCell(col.kind, row[col.key])}
+                          {formatCell(col.kind, row[col.key], timeZone)}
                         </td>
                       ))}
                     </tr>

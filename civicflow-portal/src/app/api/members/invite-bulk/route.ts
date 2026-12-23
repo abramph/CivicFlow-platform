@@ -7,6 +7,7 @@ import { inviteRefusals } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { parseJsonBody, z } from "@/lib/validation";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 // Matches the campaign-sending scaling fix: bound how many invites one
 // request will actually send, and process them with concurrency instead of
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
     const { session, organizationId } = await requirePermission("members:write", "throw");
     const input = await parseJsonBody(request, bodySchema);
     const filters = parseMemberFilters(input.filters ?? {});
-    const where = buildMemberWhere(organizationId, filters);
+    const where = buildMemberWhere(organizationId, filters, await getOrganizationTimeZone(organizationId));
 
     const matching = await prisma.orgMember.findMany({
       where,

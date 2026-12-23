@@ -2,10 +2,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
-import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
+import { formatCurrency, formatEnumLabel, formatMomentDate } from "@/lib/formatting";
 import { getPaymentMethodCategory } from "@/lib/payment-method-links";
 import { prisma } from "@/lib/prisma";
 import { getServerEnv } from "@/lib/env";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const categoryLabels: Record<ReturnType<typeof getPaymentMethodCategory>, string> = {
   native: "Online card payment",
@@ -19,6 +20,7 @@ export default async function PaymentLinkDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId } = await requirePermission("contributions:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const env = getServerEnv();
   const baseUrl = env.NEXTAUTH_URL.replace(/\/$/, "");
@@ -124,11 +126,11 @@ export default async function PaymentLinkDetailPage({
           {link.expiresAt && (
             <>
               <dt className="text-sm font-medium text-slate-700">Expires</dt>
-              <dd className="text-sm text-slate-900">{formatDate(link.expiresAt)}</dd>
+              <dd className="text-sm text-slate-900">{formatMomentDate(link.expiresAt, timeZone)}</dd>
             </>
           )}
           <dt className="text-sm font-medium text-slate-700">Created</dt>
-          <dd className="text-sm text-slate-900">{formatDate(link.createdAt)}</dd>
+          <dd className="text-sm text-slate-900">{formatMomentDate(link.createdAt, timeZone)}</dd>
         </dl>
       </SectionCard>
     </main>

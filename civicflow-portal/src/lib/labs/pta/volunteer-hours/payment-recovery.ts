@@ -10,6 +10,8 @@ import { postLedgerEntry } from "./ledger";
 import { closePaymentPage, isAccountLost, paidAmounts, StripeAccountLost, stripeForAccount, tryAgain } from "./payment-pages";
 import { dollars, STRIPE_CONFIRMED, supersedePendingResolutions, UNCHECKED } from "./payment-review";
 import { recordVolunteerBuyoutPurchase } from "./purchases";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Settling payments and refunds whose outcome isn't known here.
@@ -52,7 +54,6 @@ const BANK_WAIT = 14 * DAY;
 const REFUND_WAIT = 10 * 60_000;
 
 const invalid = (message: string) => new PtaError("PTA_VALIDATION_ERROR", message);
-const date = (time: number) => new Date(time).toISOString().slice(0, 10);
 
 async function assertNotOwnFamily(organizationId: string, householdId: string, actor: Actor) {
   const own = await prisma.ptaHouseholdAdult.findFirst({ where: { organizationId, householdId, userId: actor.userId }, select: { id: true } });
@@ -60,10 +61,10 @@ async function assertNotOwnFamily(organizationId: string, householdId: string, a
 }
 
 /** Says no while a bank payment may still arrive, so that nobody answers for the bank. */
-function refuseWhileBankProcessing(record: { status: string } | null, startedAt: Date) {
+function refuseWhileBankProcessing(record: { status: string } | null, startedAt: Date, timeZone: string) {
   const ready = startedAt.getTime() + BANK_WAIT;
   if (record?.status === "PROCESSING" && Date.now() < ready) {
-    throw tryAgain(`A bank payment for this is still processing. It can't be settled by hand until ${date(ready)}; if Stripe answers first, it settles by itself.`);
+    throw tryAgain(`A bank payment for this is still processing. It can't be settled by hand until ${formatMomentDate(new Date(ready), timeZone)}; if Stripe answers first, it settles by itself.`);
   }
 }
 
@@ -342,7 +343,7 @@ async function settlePaymentAs(organizationId: string, input: SettlePaymentInput
   }
 
   // Only an officer can answer from here on: never while a bank payment may still arrive.
-  refuseWhileBankProcessing(record, startedAt);
+  refuseWhileBankProcessing(record, startedAt, await getOrganizationTimeZone(organizationId));
   if (input.outcome === "NOT_PAID") {
     if (Date.now() < startedAt.getTime() + CARD_WAIT) throw tryAgain("This payment page may still be open. Please wait two hours after the family started.");
     if (!approval) return propose(row, { action: "PAYMENT", targetKind: input.kind, outcome: "NOT_PAID", details: {}, evidence, explanation: input.explanation }, actor);

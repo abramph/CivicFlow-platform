@@ -7,9 +7,11 @@ import { getMeetingIntelligencePageGate } from "@/lib/labs/meeting-intelligence/
 import { InternalPilotBanner } from "@/components/labs/meeting-intelligence/InternalPilotBanner";
 import { UploadRecordingForm } from "@/components/labs/meeting-intelligence/UploadRecordingForm";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MeetingIntelligenceForMeetingPage({ params }: { params: Promise<{ meetingId: string }> }) {
   const { organizationId, can, access } = await getMeetingIntelligencePageGate("meetingIntelligence:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { meetingId } = await params;
 
   const meeting = await prisma.meeting.findFirst({ where: { id: meetingId, organizationId } });
@@ -58,7 +60,7 @@ export default async function MeetingIntelligenceForMeetingPage({ params }: { pa
               <li key={job.id} className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
                 <div>
                   <p className="text-sm font-medium text-slate-900">{job.originalFilename}</p>
-                  <p className="text-xs text-slate-600">{job.provider} · {formatDateTime(job.createdAt)}</p>
+                  <p className="text-xs text-slate-600">{job.provider} · {formatDateTime(job.createdAt, timeZone)}</p>
                 </div>
                 <div className="flex items-center gap-3">
                   <StatusPill status={job.status.toLowerCase()} label={job.status.replace(/_/g, " ")} />

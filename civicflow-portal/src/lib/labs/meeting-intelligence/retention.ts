@@ -24,7 +24,7 @@ export const SETTLED_STAGES = ["DRAFT_READY", "IN_REVIEW", "APPROVED", "FAILED",
 
 export async function runMeetingIntelligenceRetentionCleanup(limit = 100): Promise<{ scanned: number; deleted: number; failed: number }> {
   const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - RECORDING_RETENTION_DAYS);
+  cutoff.setUTCDate(cutoff.getUTCDate() - RECORDING_RETENTION_DAYS);
 
   const jobs = await prisma.meetingIntelligenceJob.findMany({
     where: {

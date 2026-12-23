@@ -8,6 +8,8 @@ import {
   fieldErrorClassName,
   helperTextClassName,
 } from "@/components/forms/formStyles";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 
 type MemberOption = {
   id: string;
@@ -75,12 +77,13 @@ export function ContributionCreateForm({
   paymentMethods,
   defaults,
 }: ContributionCreateFormProps) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [form, setForm] = useState({
     memberId: defaults?.memberId ?? "",
     campaignId: defaults?.campaignId ?? "",
     eventId: defaults?.eventId ?? "",
-    contributionDate: new Date().toISOString().slice(0, 10),
+    contributionDate: todayIn(timeZone),
     amount: "",
     paymentMethod: "",
     source: resolveDefaultSource(defaults),

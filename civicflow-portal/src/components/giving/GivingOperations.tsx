@@ -3,6 +3,8 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { GiftAmount } from "@/components/giving/GiftAmount";
+import { formatDate, todayIn } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const METHOD_LABELS: Record<string, string> = {
   CASH: "Cash",
@@ -76,6 +78,7 @@ export function GivingOperations({
     fundName: string;
   }[];
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +87,7 @@ export function GivingOperations({
   const [fundId, setFundId] = useState(funds[0]?.id ?? "");
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("CHECK");
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(todayIn(timeZone));
   const [memberId, setMemberId] = useState("");
   const [contributorName, setContributorName] = useState("");
   const [anonymous, setAnonymous] = useState(false);
@@ -96,7 +99,7 @@ export function GivingOperations({
   const [correctAmount, setCorrectAmount] = useState("");
 
   const [recon, setRecon] = useState<ReconItem[] | null>(null);
-  const [stmtYear, setStmtYear] = useState(new Date().getFullYear());
+  const [stmtYear, setStmtYear] = useState(Number(todayIn(timeZone).slice(0, 4)));
   const [stmtData, setStmtData] = useState<{
     year: number;
     exceptions: { kind: string; description: string; count: number }[];
@@ -532,7 +535,7 @@ export function GivingOperations({
               <li key={row.id} className="py-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className={row.voided ? "text-slate-400 line-through" : "text-slate-800"}>
-                    {new Date(row.date).toLocaleDateString()} — {row.attribution} — {row.fundName} —{" "}
+                    {formatDate(row.date, timeZone)} — {row.attribution} — {row.fundName} —{" "}
                     {METHOD_LABELS[row.method] ?? row.method}
                     {row.contributionNumber ? <span className="ml-2 font-mono text-xs text-slate-400">{row.contributionNumber}</span> : null}
                     {row.voided ? <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs">voided</span> : null}
@@ -711,8 +714,8 @@ export function GivingOperations({
             <ul className="mt-1 list-disc pl-5">
               {failedRefunds.map((refund) => (
                 <li key={refund.id}>
-                  {money(refund.amount)}, refunded {new Date(refund.refundDate).toLocaleDateString()}, for contribution {refund.contribution} of{" "}
-                  {new Date(refund.contributionDate).toLocaleDateString()}
+                  {money(refund.amount)}, refunded {formatDate(refund.refundDate, timeZone)}, for contribution {refund.contribution} of{" "}
+                  {formatDate(refund.contributionDate, timeZone)}
                 </li>
               ))}
             </ul>
@@ -734,7 +737,7 @@ export function GivingOperations({
               <li key={row.id} className="py-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-slate-800">
-                    {row.contributionNumber ?? "-"} - {new Date(row.date).toLocaleDateString()} - {row.attribution} -{" "}
+                    {row.contributionNumber ?? "-"} - {formatDate(row.date, timeZone)} - {row.attribution} -{" "}
                     {row.fundName} - <span className="font-medium">{money(row.amount)}</span>
                     {row.totalChargedAmount && row.totalChargedAmount !== row.amount ? (
                       <span className="ml-1 text-slate-500">({money(row.totalChargedAmount)} charged incl. coverage)</span>
@@ -869,7 +872,7 @@ export function GivingOperations({
                 <li key={guest.id} className="py-2 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-slate-800">
-                      {new Date(guest.date).toLocaleDateString()} · {guest.guestName || "(no name)"}
+                      {formatDate(guest.date, timeZone)} · {guest.guestName || "(no name)"}
                       {guest.guestEmail ? ` · ${guest.guestEmail}` : ""} · {guest.fundName} —{" "}
                       <span className="font-medium"><GiftAmount gift={guest} /></span>
                     </span>

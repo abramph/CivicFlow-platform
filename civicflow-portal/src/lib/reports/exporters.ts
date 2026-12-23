@@ -1,7 +1,8 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import ExcelJS from "exceljs";
-import type { ReportData, ReportRow, ReportType } from "@/lib/reports/report-builder";
-import { formatCurrency, formatDate } from "@/lib/formatting";
+import { reportRangeText, type ReportData, type ReportRow, type ReportType } from "@/lib/reports/report-builder";
+import { DEFAULT_TIME_ZONE, todayIn } from "@/lib/calendar-dates";
+import { formatCurrency, formatMomentDate } from "@/lib/formatting";
 import { csvCell, sanitizeFormulaCell } from "@/lib/csv-safety";
 
 export type ReportExportFormat = "csv" | "xlsx" | "pdf";
@@ -10,12 +11,10 @@ function cell(value: unknown) {
   return String(value ?? "");
 }
 
-function fileDate() {
-  return new Date().toISOString().slice(0, 10);
-}
+const generatedText = (report: ReportData) => formatMomentDate(report.metadata.generatedAt, report.metadata.timeZone);
 
-export function reportFileName(reportType: ReportType, format: ReportExportFormat) {
-  return `unestra-${reportType.toLowerCase().replace(/_/g, "-")}-${fileDate()}.${format}`;
+export function reportFileName(reportType: ReportType, format: ReportExportFormat, timeZone = DEFAULT_TIME_ZONE) {
+  return `unestra-${reportType.toLowerCase().replace(/_/g, "-")}-${todayIn(timeZone)}.${format}`;
 }
 
 export function reportContentType(format: ReportExportFormat) {
@@ -27,10 +26,8 @@ export function reportContentType(format: ReportExportFormat) {
 export function exportReportCsv(report: ReportData) {
   const lines: string[] = [];
   lines.push(csvCell(report.title));
-  lines.push(`Generated,${csvCell(formatDate(report.metadata.generatedAt))}`);
-  if (report.metadata.startDate || report.metadata.endDate) {
-    lines.push(`Date range,${csvCell(formatDate(report.metadata.startDate))} - ${csvCell(formatDate(report.metadata.endDate))}`);
-  }
+  lines.push(`Generated,${csvCell(generatedText(report))}`);
+  lines.push(`Date range,${csvCell(reportRangeText(report))}`);
   for (const item of report.summary) lines.push(`${csvCell(item.label)},${csvCell(item.value)}`);
   lines.push("");
   lines.push(report.columns.map(csvCell).join(","));
@@ -46,8 +43,8 @@ export async function exportReportXlsx(report: ReportData): Promise<Buffer> {
 
   const summaryRows: (string | number)[][] = [
     [report.title],
-    ["Generated", formatDate(report.metadata.generatedAt)],
-    ["Date range", `${formatDate(report.metadata.startDate)} - ${formatDate(report.metadata.endDate)}`],
+    ["Generated", generatedText(report)],
+    ["Date range", reportRangeText(report)],
     [],
     ...report.summary.map((item) => [sanitizeFormulaCell(item.label), sanitizeFormulaCell(item.value)]),
     [],
@@ -57,7 +54,7 @@ export async function exportReportXlsx(report: ReportData): Promise<Buffer> {
   for (const row of summaryRows) worksheet.addRow(row);
 
   worksheet.columns = report.columns.map((column) => ({ width: Math.max(14, column.length + 4) }));
-  worksheet.views = [{ state: "frozen", ySplit: 7 }];
+  worksheet.views = [{ state: "frozen", ySplit: summaryRows.length - report.rows.length }];
 
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
@@ -77,7 +74,7 @@ export async function exportReportPdf(report: ReportData, organizationName: stri
   const pageWidth = 792;
   const pageHeight = 612;
   const margin = 32;
-  const headerHeight = 112;
+  const headerHeight = 124;
   const footerHeight = 26;
   const rowHeight = 18;
   const tableTop = pageHeight - headerHeight;
@@ -93,11 +90,15 @@ export async function exportReportPdf(report: ReportData, organizationName: stri
     const page = pdf.addPage([pageWidth, pageHeight]);
     page.drawText(organizationName, { x: margin, y: pageHeight - 34, size: 11, font: bold, color: rgb(0.07, 0.13, 0.22) });
     page.drawText(report.title, { x: margin, y: pageHeight - 54, size: 16, font: bold, color: rgb(0.02, 0.09, 0.18) });
-    page.drawText(`Generated ${formatDate(report.metadata.generatedAt)}`, { x: margin, y: pageHeight - 72, size: 9, font: regular, color: rgb(0.28, 0.33, 0.41) });
-    page.drawText(`Date range: ${formatDate(report.metadata.startDate)} - ${formatDate(report.metadata.endDate)}`, { x: margin, y: pageHeight - 88, size: 9, font: regular, color: rgb(0.28, 0.33, 0.41) });
+    page.drawText(`Generated ${generatedText(report)}`, { x: margin, y: pageHeight - 72, size: 9, font: regular, color: rgb(0.28, 0.33, 0.41) });
+    page.drawText(`Date range: ${reportRangeText(report)}`, { x: margin, y: pageHeight - 88, size: 9, font: regular, color: rgb(0.28, 0.33, 0.41) });
 
-    const summaryText = report.summary.map((item) => `${item.label}: ${item.value}`).join("   ");
-    if (summaryText) page.drawText(truncate(summaryText, 150), { x: margin, y: pageHeight - 104, size: 8, font: regular, color: rgb(0.18, 0.25, 0.35) });
+    // Two lines, so that no total is cut off.
+    const half = report.summary.length > 4 ? Math.ceil(report.summary.length / 2) : report.summary.length;
+    [report.summary.slice(0, half), report.summary.slice(half)].forEach((items, line) => {
+      const text = items.map((item) => `${item.label}: ${item.value}`).join("   ");
+      if (text) page.drawText(truncate(text, 170), { x: margin, y: pageHeight - 102 - line * 11, size: 8, font: regular, color: rgb(0.18, 0.25, 0.35) });
+    });
 
     let y = tableTop;
     page.drawRectangle({ x: margin, y: y - 4, width: pageWidth - margin * 2, height: rowHeight, color: rgb(0.94, 0.96, 0.98) });

@@ -40,6 +40,7 @@ const transaction = vi.fn((fn: (tx: typeof txClient) => unknown) => fn(txClient)
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     $transaction: (...a: Parameters<typeof transaction>) => transaction(...a),
     property: { findFirst: (...a: unknown[]) => findFirstProperty(...a) },
     violation: {

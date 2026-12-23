@@ -5,6 +5,7 @@ import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guar
 import { buildFamilySummaryReportData, getFamilySummaryColumns } from "@/lib/labs/pta/volunteer-hours/reports/family-summary";
 import { parseVolunteerReportFilters, resolveGeneratedByName } from "@/lib/labs/pta/volunteer-hours/reports/shared";
 import { buildReportFilename, buildVolunteerReportWorkbook } from "@/lib/labs/pta/volunteer-hours/reports/xlsx-builder";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** GET — Report A: Family Volunteer Summary, real .xlsx download. Calls the
  * exact same build*Data function the JSON route uses (spec §14) — the
@@ -15,12 +16,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ peri
     const { organizationId, session, can } = await requireVolunteerHoursAccess("pta:volunteer-reports:export", "reports");
     const { periodId } = await params;
     const url = new URL(request.url);
-    const filters = parseVolunteerReportFilters(url, periodId);
+    const filters = parseVolunteerReportFilters(url, periodId, await getOrganizationTimeZone(organizationId));
     const generatedByName = await resolveGeneratedByName(session.userId);
     const includeFinancials = can(PERMISSIONS.PTA_VOLUNTEER_FINANCIAL_REPORTS_VIEW);
     const data = await buildFamilySummaryReportData(organizationId, filters, generatedByName, includeFinancials);
     const buffer = await buildVolunteerReportWorkbook(data, getFamilySummaryColumns(includeFinancials));
-    const filename = buildReportFilename(data.info.organizationName, data.info.reportTitle, data.info.requirementPeriodName);
+    const filename = buildReportFilename(data.info.organizationName, data.info.reportTitle, data.info.requirementPeriodName, data.info.organizationTimezone);
 
     await createAuditEvent({
       organizationId,

@@ -3,6 +3,9 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { isOverpayment, OverpaymentNotice } from "@/components/forms/OverpaymentNotice";
+import { todayIn } from "@/lib/calendar-dates";
 import {
   classNames,
   fieldClassName,
@@ -28,8 +31,7 @@ type DuesChargeOption = {
   memberId: string;
   dueDate: string;
   status: string;
-  amountDue: string;
-  amountPaid: string;
+  owed: string;
   accountName: string;
 };
 
@@ -50,6 +52,8 @@ type DuesPaymentRow = {
   amount: string;
   reference: string | null;
   notes: string | null;
+  state: string;
+  corrected: boolean;
 };
 
 type PaymentMethodOption = {
@@ -79,17 +83,21 @@ export function DuesPaymentsManager({
   canWrite: boolean;
 }) {
   const router = useRouter();
+  const timeZone = useTimeZone();
   const [form, setForm] = useState({
     memberId: "",
     duesChargeId: "",
     amount: "",
-    paymentDate: new Date().toISOString().slice(0, 10),
+    paymentDate: todayIn(timeZone),
     method: paymentMethods[0]?.method ?? "CASH",
     reference: "",
     notes: "",
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [overpayment, setOverpayment] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const filteredCharges = charges.filter(
@@ -98,6 +106,7 @@ export function DuesPaymentsManager({
 
   function setFieldValue<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
     setForm((current) => ({ ...current, [key]: value }));
+    setOverpayment(null);
     setFieldErrors((current) => {
       if (!current[key]) return current;
       const next = { ...current };
@@ -106,8 +115,12 @@ export function DuesPaymentsManager({
     });
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    void save(false);
+  }
+
+  async function save(confirmOverpayment: boolean) {
     const nextErrors: Record<string, string> = {};
 
     if (!form.memberId) {
@@ -129,6 +142,7 @@ export function DuesPaymentsManager({
 
     setSaving(true);
     setError(null);
+    setNotice(null);
 
     try {
       const response = await fetch("/api/dues/payments", {
@@ -144,24 +158,32 @@ export function DuesPaymentsManager({
           method: form.method,
           reference: form.reference.trim() || null,
           notes: form.notes.trim() || null,
+          confirmOverpayment,
+          receipt,
         }),
       });
 
       const payload = (await response.json().catch(() => null)) as
-        | { ok?: boolean; error?: string }
+        | { ok?: boolean; error?: string; receipt?: { message: string } }
         | null;
 
       if (!response.ok || !payload?.ok) {
+        if (isOverpayment(payload)) {
+          setOverpayment(payload?.error ?? "");
+          return;
+        }
         setError(payload?.error || "Failed to create the dues payment.");
         return;
       }
 
+      setOverpayment(null);
+      setNotice(payload.receipt?.message ?? null);
       router.refresh();
       setForm({
         memberId: "",
         duesChargeId: "",
         amount: "",
-        paymentDate: new Date().toISOString().slice(0, 10),
+        paymentDate: todayIn(timeZone),
         method: paymentMethods[0]?.method ?? "CASH",
         reference: "",
         notes: "",
@@ -206,10 +228,10 @@ export function DuesPaymentsManager({
               onChange={(event) => setFieldValue("duesChargeId", event.target.value)}
               className={fieldClassName}
             >
-              <option value="">Unapplied payment</option>
+              <option value="">No charge: keep as credit</option>
               {filteredCharges.map((charge) => (
                 <option key={charge.id} value={charge.id}>
-                  {charge.accountName} · {formatDate(charge.dueDate)} · {formatEnumLabel(charge.status)}
+                  {charge.accountName} · {formatDate(charge.dueDate, timeZone)} · {formatEnumLabel(charge.status)}
                 </option>
               ))}
             </select>
@@ -286,9 +308,16 @@ export function DuesPaymentsManager({
           </div>
         ) : null}
 
+        <label className="flex items-center gap-2 text-sm text-slate-900">
+          <input type="checkbox" checked={receipt} onChange={(event) => setReceipt(event.target.checked)} />
+          Give a receipt (sent by e-mail when there is an address)
+        </label>
+        {notice ? <p role="status" className="text-sm text-slate-800">{notice}</p> : null}
+        {overpayment !== null ? <OverpaymentNotice message={overpayment} busy={saving} onConfirm={() => save(true)} onCancel={() => setOverpayment(null)} /> : null}
+
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || overpayment !== null}
           className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-400"
         >
           {saving ? "Recording..." : "Record Dues Payment"}
@@ -326,21 +355,26 @@ export function DuesPaymentsManager({
                       {formatPersonName(payment.member)}
                     </Link>
                   </td>
-                  <td className="px-4 py-3 text-slate-900">{formatDate(payment.paymentDate)}</td>
+                  <td className="px-4 py-3 text-slate-900">
+                    <Link href={`/dues/payments/${payment.id}`} className="text-emerald-700 hover:underline">{formatDate(payment.paymentDate, timeZone)}</Link>
+                  </td>
                   <td className="px-4 py-3 text-slate-900">{paymentMethodLabels[payment.method] ?? formatEnumLabel(payment.method)}</td>
                   <td className="px-4 py-3 text-slate-900">
                     {payment.duesCharge ? (
                       <Link href={`/dues/payments/${payment.id}`} className="text-emerald-700 hover:underline">
-                        {formatDate(payment.duesCharge.dueDate)} · {formatEnumLabel(payment.duesCharge.status)}
+                        {formatDate(payment.duesCharge.dueDate, timeZone)} · {formatEnumLabel(payment.duesCharge.status)}
                       </Link>
                     ) : (
-                      "Unapplied"
+                      "No charge"
                     )}
                     {payment.notes ? <p className="mt-1 text-xs text-slate-700">{payment.notes}</p> : null}
                   </td>
                   <td className="px-4 py-3 text-slate-900">{payment.duesAccount?.name ?? "No account"}</td>
                   <td className="px-4 py-3 text-slate-900">{payment.reference || "—"}</td>
-                  <td className="px-4 py-3 text-slate-900">{formatCurrency(payment.amount)}</td>
+                  <td className="px-4 py-3 text-slate-900">
+                    {formatCurrency(payment.amount)}
+                    {payment.corrected ? <p className="text-xs text-amber-800">{payment.state}</p> : null}
+                  </td>
                 </tr>
               ))
             )}

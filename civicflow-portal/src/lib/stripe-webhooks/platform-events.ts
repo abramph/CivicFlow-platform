@@ -4,6 +4,7 @@ import { createAuditEvent } from "@/lib/audit";
 import { recordDuesPayment } from "@/lib/dues-payments";
 import { invoiceSubscriptionId } from "./invoice";
 import { currentContributionTargets, currentMemberId, lockOldestOpenCharge, recordOnce, waitForRelatedEvent, type StripeEventContext } from "./ledger";
+import { duesDispute, duesPaymentOfIntent, duesRefund, paymentDayOf } from "./dues-payments";
 import { readSubscription, syncSubscription } from "./sync-subscription";
 
 /** Event types handled here; the recovery job looks for missed ones of these. */
@@ -59,6 +60,7 @@ async function syncAndAudit(
  */
 export async function processPlatformEvent(context: StripeEventContext, stripe: Stripe): Promise<void> {
   const { event } = context;
+  const duesPaymentPaidBy = (paymentIntentId: string) => duesPaymentOfIntent({ account: null, paymentIntentId, stripe: async () => stripe });
   switch (event.type) {
     case "checkout.session.completed": {
       const session = event.data.object as Stripe.Checkout.Session;
@@ -151,6 +153,7 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
           break;
         }
 
+        const paidOn = await paymentDayOf(event, orgId);
         // The payment and the link's use count are recorded together, once
         // per checkout, however often this event is processed.
         await recordOnce(`payment-link:${session.id}`, event.id, async (tx) => {
@@ -166,11 +169,13 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
                 memberId: payingMemberId,
                 duesChargeId: charge?.id ?? null,
                 amount: amountDollars,
-                paymentDate: new Date(),
+                paymentDate: paidOn,
                 method: "STRIPE",
                 reference: session.id,
+                providerPaymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? null),
                 notes: `Paid by card via payment link ${paymentLinkId}`,
                 charge,
+                overpaymentConfirmed: true,
               },
               tx
             );
@@ -182,7 +187,7 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
               data: {
                 organizationId: orgId,
                 amount: amountDollars,
-                contributionDate: new Date(),
+                contributionDate: paidOn,
                 paymentMethod: "STRIPE",
                 source: campaignId ? "CAMPAIGN_PAGE" : eventId ? "EVENT_PAGE" : "MANUAL",
                 campaignId: campaignId || null,
@@ -291,6 +296,7 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
         // unique providerSubscriptionId, never by trusting metadata.
         const { recordRecurringInvoicePaid } = await import("@/lib/giving/recurring");
         const givingResult = await recordRecurringInvoicePaid({
+          paidAt: new Date(event.created * 1000),
           providerSubscriptionId: subId,
           providerInvoiceId: invoice.id,
           amountPaidCents: invoice.amount_paid ?? 0,
@@ -351,6 +357,13 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
               failureReason: refund.failure_reason,
             });
           }
+        } else {
+          const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);
+          if (duesPaymentId) {
+            const fullCharge = await stripe.charges.retrieve(charge.id, { expand: ["refunds"] });
+            const { applyProviderDuesRefund } = await import("@/lib/dues-corrections");
+            for (const refund of fullCharge.refunds?.data ?? []) await applyProviderDuesRefund(duesPaymentId, duesRefund(refund));
+          }
         }
       }
       break;
@@ -376,6 +389,12 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
           refundKey: refund.metadata?.refundKey,
           failureReason: refund.failure_reason,
         });
+      } else if (paymentIntentId) {
+        const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);
+        if (duesPaymentId) {
+          const { applyProviderDuesRefund } = await import("@/lib/dues-corrections");
+          await applyProviderDuesRefund(duesPaymentId, duesRefund(refund));
+        }
       }
       break;
     }
@@ -398,6 +417,12 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
             providerPaymentIntentId: paymentIntentId,
             disputeStatus: dispute.status ?? "unknown",
           });
+        } else {
+          const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);
+          if (duesPaymentId) {
+            const { applyProviderDuesDispute } = await import("@/lib/dues-corrections");
+            await applyProviderDuesDispute(duesPaymentId, duesDispute(event, dispute));
+          }
         }
       }
       break;

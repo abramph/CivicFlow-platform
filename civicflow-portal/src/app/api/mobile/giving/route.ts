@@ -8,6 +8,8 @@ import { pendingCancellations } from "@/lib/giving/recurring-cancellation";
 import { listMyPledges } from "@/lib/giving/pledges";
 import { prisma } from "@/lib/prisma";
 import { ValidationError } from "@/lib/validation";
+import { inDays, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * GET /api/mobile/giving?organizationId=...
@@ -27,7 +29,8 @@ export async function GET(request: Request) {
       return Response.json({ ok: true, data: { enabled: false } });
     }
 
-    const yearStart = new Date(Date.UTC(new Date().getUTCFullYear(), 0, 1));
+    const timeZone = await getOrganizationTimeZone(verifiedOrgId);
+    const yearStart = `${todayIn(timeZone).slice(0, 4)}-01-01`;
     const [coverageSettings, funds, history, schedules, pledges, statements, yearRows] = await Promise.all([
       getProcessingCostCoverageSettings(verifiedOrgId),
       prisma.fund.findMany({
@@ -77,7 +80,7 @@ export async function GET(request: Request) {
         where: {
           organizationId: verifiedOrgId,
           voidedAt: null,
-          contributionDate: { gte: yearStart },
+          ...inDays("contributionDate", yearStart, null, timeZone),
           OR: [{ memberId }, { contributorUserId: session.userId }],
         },
         select: giftMoneySelect,

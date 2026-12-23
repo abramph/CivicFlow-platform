@@ -1,27 +1,17 @@
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
-
-export function calculateAge(dateOfBirth: Date | string, asOfDate: Date | string = new Date()) {
-  const birthDate = dateOfBirth instanceof Date ? dateOfBirth : new Date(dateOfBirth);
-  const asOf = asOfDate instanceof Date ? asOfDate : new Date(asOfDate);
-
-  let age = asOf.getFullYear() - birthDate.getFullYear();
-  const birthdayPassed =
-    asOf.getMonth() > birthDate.getMonth() ||
-    (asOf.getMonth() === birthDate.getMonth() && asOf.getDate() >= birthDate.getDate());
-
-  if (!birthdayPassed) age -= 1;
-  return age;
-}
+import { calendarDay, inDays, yearsBetween } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export async function findMatchingMembershipCategory(
   organizationId: string,
   dateOfBirth: Date | string,
   asOfDate: Date | string = new Date()
 ) {
-  const age = calculateAge(dateOfBirth, asOfDate);
-  const asOf = asOfDate instanceof Date ? asOfDate : new Date(asOfDate);
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const asOf = calendarDay(asOfDate, timeZone);
+  const age = yearsBetween(calendarDay(dateOfBirth, timeZone), asOf);
 
   return prisma.category.findFirst({
     where: {
@@ -29,7 +19,7 @@ export async function findMatchingMembershipCategory(
       type: "MEMBERSHIP",
       isActive: true,
       autoAssignByAge: true,
-      OR: [{ effectiveDate: null }, { effectiveDate: { lte: asOf } }],
+      OR: [{ effectiveDate: null }, inDays("effectiveDate", null, asOf, timeZone)],
       AND: [
         { OR: [{ minAge: null }, { minAge: { lte: age } }] },
         { OR: [{ maxAge: null }, { maxAge: { gte: age } }] },

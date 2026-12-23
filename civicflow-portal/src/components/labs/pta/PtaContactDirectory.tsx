@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDate, formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const CATEGORY_SUGGESTIONS = [
   "School administration",
@@ -48,6 +50,7 @@ function money(value: number): string {
 /** PTA-I — §23 directory + §24 vendor history. Vendor spend loads on demand
  * from the ledger (name-matched); ratings are internal officer assessments. */
 export function PtaContactDirectory({ contacts, canWrite }: { contacts: ContactView[]; canWrite: boolean }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -243,7 +246,7 @@ export function PtaContactDirectory({ contacts, canWrite }: { contacts: ContactV
                       disabled={pending}
                       onClick={() => patchContact(contact.id, { markReviewed: true })}
                       className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                      title={contact.lastReviewedAt ? `Last reviewed ${new Date(contact.lastReviewedAt).toLocaleDateString()}` : "Never reviewed"}
+                      title={contact.lastReviewedAt ? `Last reviewed ${formatMomentDate(contact.lastReviewedAt, timeZone)}` : "Never reviewed"}
                     >
                       Mark reviewed
                     </button>
@@ -271,7 +274,7 @@ export function PtaContactDirectory({ contacts, canWrite }: { contacts: ContactV
                         <ul className="mt-1 space-y-0.5 text-xs text-slate-600">
                           {history.recent.map((row) => (
                             <li key={row.id}>
-                              {new Date(row.date).toLocaleDateString()} — {money(row.amount)} — {row.description}
+                              {formatDate(row.date, timeZone)} — {money(row.amount)} — {row.description}
                               {row.eventTitle ? ` (${row.eventTitle})` : ""}
                             </li>
                           ))}

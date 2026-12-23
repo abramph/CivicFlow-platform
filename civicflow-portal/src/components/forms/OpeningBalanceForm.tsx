@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 
 interface Props {
   initialAmountCents: number;
@@ -14,7 +16,8 @@ function centsToDisplay(cents: number): string {
 }
 
 export function OpeningBalanceForm({ initialAmountCents, initialDate, canWrite }: Props) {
-  const today = new Date().toISOString().slice(0, 10);
+  const timeZone = useTimeZone();
+  const today = todayIn(timeZone);
   const [amount, setAmount] = useState(centsToDisplay(initialAmountCents));
   const [date, setDate] = useState(initialDate ?? today);
   const [saving, setSaving] = useState(false);

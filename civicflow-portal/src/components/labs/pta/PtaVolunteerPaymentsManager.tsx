@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { formatMomentDate } from "@/lib/formatting";
 
 type Confirmation = "STRIPE" | "OFFLINE" | "MANUALLY_VERIFIED" | "MANUALLY_VERIFIED_ONE_OFFICER";
 export type Display =
@@ -82,7 +84,6 @@ export interface VolunteerPayments {
 
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const hours = (minutes: number) => `${minutes / 60}h`;
-const day = (iso: string) => iso.slice(0, 10);
 
 const STATE = {
   ACCOUNT_LOST: "Can't be checked: the Stripe account it used is no longer connected. The family can't pay again until you settle this.",
@@ -112,6 +113,8 @@ const button = "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs 
 /** Payment history for a period, plus payments and refunds whose outcome an officer has to settle. */
 export function PtaVolunteerPaymentsManager({ periodId, payments, canRefund }: { periodId: string; payments: VolunteerPayments; canRefund: boolean }) {
   const router = useRouter();
+  const timeZone = useTimeZone();
+  const day = (iso: string) => formatMomentDate(iso, timeZone);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});

@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 export type InboxConversation = {
   id: string;
@@ -15,6 +17,7 @@ export type InboxConversation = {
 const POLL_INTERVAL_MS = 20_000;
 
 export function InboxList({ initialConversations }: { initialConversations: InboxConversation[] }) {
+  const timeZone = useTimeZone();
   const [conversations, setConversations] = useState(initialConversations);
 
   useEffect(() => {
@@ -68,7 +71,7 @@ export function InboxList({ initialConversations }: { initialConversations: Inbo
               <div className="flex shrink-0 items-center gap-2">
                 {conversation.hasUnread ? <span className="h-2 w-2 rounded-full bg-emerald-600" aria-label="Unread" /> : null}
                 <span className="text-xs text-slate-500">
-                  {conversation.lastMessageAt ? new Date(conversation.lastMessageAt).toLocaleString() : ""}
+                  {conversation.lastMessageAt ? formatDateTime(conversation.lastMessageAt, timeZone) : ""}
                 </span>
               </div>
             </Link>

@@ -6,12 +6,14 @@ import { permissionForVolunteerReportType, VOLUNTEER_REPORT_TYPES } from "@/lib/
 import { volunteerReportFiltersToJson } from "@/lib/labs/pta/volunteer-hours/reports/shared";
 import { PERMISSIONS } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody, z } from "@/lib/validation";
+import { dayText, parseJsonBody, z } from "@/lib/validation";
+import { expiryFromInput, momentFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const queueBodySchema = z.object({
   reportType: z.enum(VOLUNTEER_REPORT_TYPES),
-  dateRangeStart: z.string().datetime().optional(),
-  dateRangeEnd: z.string().datetime().optional(),
+  dateRangeStart: dayText.optional(),
+  dateRangeEnd: dayText.optional(),
   householdId: z.string().min(1).optional(),
   householdAdultId: z.string().min(1).optional(),
   gradeId: z.string().min(1).optional(),
@@ -53,10 +55,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ per
     // no-op for every other type.
     const includeFinancialsAtEnqueue = can(PERMISSIONS.PTA_VOLUNTEER_FINANCIAL_REPORTS_VIEW);
 
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const filters = volunteerReportFiltersToJson({
       requirementPeriodId: periodId,
-      dateRangeStart: input.dateRangeStart ? new Date(input.dateRangeStart) : undefined,
-      dateRangeEnd: input.dateRangeEnd ? new Date(input.dateRangeEnd) : undefined,
+      dateRangeStart: input.dateRangeStart ? momentFromInput(input.dateRangeStart, timeZone) : undefined,
+      dateRangeEnd: input.dateRangeEnd ? expiryFromInput(input.dateRangeEnd, timeZone) : undefined,
       householdId: input.householdId,
       householdAdultId: input.householdAdultId,
       gradeId: input.gradeId,

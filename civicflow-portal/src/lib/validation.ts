@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BodyError, readJson } from "@/lib/uploads/bounded-body";
+import { isDay, isMomentInput, momentFromInput } from "@/lib/calendar-dates";
 
 export class ValidationError extends Error {
   constructor(message: string, readonly details?: unknown, readonly status: number = 400) {
@@ -41,6 +42,20 @@ export function jsonError(message: string, status = 400, details?: unknown, refe
     },
     { status }
   );
+}
+
+/** A moment as it comes in: an exact instant (phone apps) or what was typed on
+ *  the organization's clock. Read it with momentFromInput() or readMoments(). */
+export const momentText = z.string().refine(isMomentInput, "Invalid date and time");
+/** A day ("2026-12-31"), or an instant from an older form. */
+export const dayText = z.string().refine((value) => isDay(value) || isMomentInput(value), "Invalid date");
+
+/** The named fields as moments, on the organization's clock. */
+export function readMoments<T extends object, K extends keyof T>(input: T, fields: readonly K[], timeZone: string) {
+  const read = Object.fromEntries(
+    fields.filter((field) => input[field] !== undefined).map((field) => [field, input[field] ? momentFromInput(input[field] as string, timeZone) : null])
+  );
+  return { ...input, ...read } as { [P in keyof T]: P extends K ? Exclude<T[P], string> | Date : T[P] };
 }
 
 export { z };

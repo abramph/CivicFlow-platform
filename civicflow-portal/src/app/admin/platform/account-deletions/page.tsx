@@ -4,6 +4,7 @@ import { formatDateTime } from "@/lib/formatting";
 import { Breadcrumbs, EmptyState } from "@/components/admin/OperationsUI";
 import { AccountDeletionReviewActions } from "@/components/admin/AccountDeletionReviewActions";
 import { HOLD_EXPLANATION, listDeletionReviews, type DeletionHoldIssue } from "@/lib/account-deletion-review";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 /** Account deletions on hold because a recurring gift's state at Stripe could not be confirmed. */
 export default async function AccountDeletionReviewsPage() {
@@ -25,7 +26,7 @@ export default async function AccountDeletionReviewsPage() {
             {pending.map((review) => (
               <li key={review.id} className="space-y-1 py-3 text-sm">
                 <p className="text-slate-500">
-                  Person {review.userId} · first asked {formatDateTime(review.firstRequestedAt)} · last attempt {formatDateTime(review.lastAttemptAt)} · attempts {review.attempts}
+                  Person {review.userId} · first asked {formatDateTime(review.firstRequestedAt, PLATFORM_TIME_ZONE)} · last attempt {formatDateTime(review.lastAttemptAt, PLATFORM_TIME_ZONE)} · attempts {review.attempts}
                 </p>
                 <ul className="list-disc pl-5">
                   {((review.issues as DeletionHoldIssue[] | null) ?? []).map((issue) => (
@@ -48,7 +49,7 @@ export default async function AccountDeletionReviewsPage() {
           <ul className="divide-y divide-slate-200 text-sm">
             {resolved.map((review) => (
               <li key={review.id} className="py-2">
-                {review.resolvedAt ? formatDateTime(review.resolvedAt) : ""} · {review.resolutionNote}
+                {review.resolvedAt ? formatDateTime(review.resolvedAt, PLATFORM_TIME_ZONE) : ""} · {review.resolutionNote}
               </li>
             ))}
           </ul>

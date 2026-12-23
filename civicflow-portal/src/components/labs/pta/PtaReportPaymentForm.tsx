@@ -2,14 +2,17 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 
 const METHODS = ["CASH", "CHECK", "ZELLE", "CASH_APP", "VENMO", "PAYPAL", "OTHER"] as const;
 
 export function PtaReportPaymentForm({ duesChargeId }: { duesChargeId: string }) {
   const router = useRouter();
+  const timeZone = useTimeZone();
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<(typeof METHODS)[number]>("CASH");
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentDate, setPaymentDate] = useState(todayIn(timeZone));
   const [note, setNote] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);

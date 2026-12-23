@@ -6,6 +6,7 @@ import { PERMISSIONS } from "@/lib/rbac";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { StatusPill, EmptyState } from "@/components/admin/OperationsUI";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUSES = ["NEW", "TRIAGE", "ASSIGNED", "ACTIVE", "PENDING", "RESOLVED", "CLOSED", "WITHDRAWN"] as const;
 type StatusValue = (typeof STATUSES)[number];
@@ -64,6 +65,7 @@ function memberLabel(m: { firstName: string; lastName: string } | null) {
  * deliberately not an analytics project. */
 export default async function UnionCasesPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { organizationId, session, access } = await getUnionCasesPageGate(PERMISSIONS.UNION_CASES_READ);
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -191,8 +193,8 @@ export default async function UnionCasesPage({ searchParams }: { searchParams: P
                     <td className="px-4 py-3">
                       <StatusPill status={STATUS_PILL[c.status as StatusValue]} label={STATUS_LABELS[c.status as StatusValue]} />
                     </td>
-                    <td className="px-4 py-3 text-slate-700">{c.deadlines[0] ? formatDateTime(c.deadlines[0].dueAt) : "—"}</td>
-                    <td className="px-4 py-3 text-slate-700">{formatDateTime(c.openedAt)}</td>
+                    <td className="px-4 py-3 text-slate-700">{c.deadlines[0] ? formatDateTime(c.deadlines[0].dueAt, timeZone) : "—"}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatDateTime(c.openedAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>

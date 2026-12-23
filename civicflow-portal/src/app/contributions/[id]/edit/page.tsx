@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { defaultPaymentMethods } from "@/lib/payment-methods";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { ContributionEditForm } from "@/components/forms/ContributionEditForm";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function ContributionEditPage({
   params,
@@ -29,9 +31,7 @@ export default async function ContributionEditPage({
 
   const isLocked = !!contribution.lockedAt;
 
-  const contributionDate = contribution.contributionDate
-    ? new Date(contribution.contributionDate).toISOString().slice(0, 10)
-    : "";
+  const contributionDate = calendarDay(contribution.contributionDate, await getOrganizationTimeZone(organizationId));
 
   const paymentMethods =
     paymentMethodConfigs.length > 0

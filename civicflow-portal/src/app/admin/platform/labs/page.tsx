@@ -8,6 +8,7 @@ import {
   listLabFeatureDefinitions,
   listLabEnrollments,
 } from "@/lib/platform-operations/labs";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 function getValue(value: string | string[] | undefined) {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
@@ -120,7 +121,7 @@ export default async function PlatformLabsPage({
                     <td className="px-4 py-3 font-mono text-xs text-slate-900">{row.featureKey}</td>
                     <td className="px-4 py-3"><StatusPill status={row.status.toLowerCase()} label={row.status} /></td>
                     <td className="px-4 py-3 text-slate-700">{row.enrollmentSource}</td>
-                    <td className="px-4 py-3 text-slate-700">{formatDateTime(row.updatedAt)}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatDateTime(row.updatedAt, PLATFORM_TIME_ZONE)}</td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-2">
                         <LabEnrollmentStatusButton organizationId={row.organizationId} featureKey={row.featureKey} currentStatus={row.status} targetStatus="ENABLED" label="Enable" />

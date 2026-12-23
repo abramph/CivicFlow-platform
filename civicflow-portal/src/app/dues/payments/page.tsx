@@ -2,6 +2,8 @@ import { requirePermission } from "@/lib/auth-guards";
 import { ensureDefaultPaymentMethods, paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
+import { duesPaymentStateText } from "@/components/app/DuesPaymentHistory";
+import { owedCents, paymentState } from "@/lib/dues-money";
 import { DuesPaymentsManager } from "@/components/forms/DuesPaymentsManager";
 
 export default async function DuesPaymentsPage() {
@@ -25,6 +27,7 @@ export default async function DuesPaymentsPage() {
       orderBy: [{ dueDate: "asc" }],
       include: {
         duesAccount: true,
+        adjustments: { select: { amount: true } },
       },
       take: 200,
     }),
@@ -77,12 +80,17 @@ export default async function DuesPaymentsPage() {
             memberId: charge.memberId,
             dueDate: charge.dueDate.toISOString(),
             status: charge.status,
-            amountDue: charge.amountDue.toString(),
-            amountPaid: charge.amountPaid.toString(),
+            owed: (owedCents(charge) / 100).toFixed(2),
             accountName: charge.duesAccount.name,
           }))}
           payments={payments.map((payment) => ({
-            ...payment,
+            id: payment.id,
+            member: { id: payment.member.id, firstName: payment.member.firstName, lastName: payment.member.lastName, preferredName: payment.member.preferredName },
+            method: payment.method,
+            reference: payment.reference,
+            notes: payment.notes,
+            state: duesPaymentStateText(payment),
+            corrected: paymentState(payment) !== "RECORDED",
             paymentDate: payment.paymentDate.toISOString(),
             amount: payment.amount.toString(),
             duesCharge: payment.duesCharge

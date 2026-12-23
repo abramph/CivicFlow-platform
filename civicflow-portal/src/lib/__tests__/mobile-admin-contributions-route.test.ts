@@ -42,6 +42,8 @@ const findFirstCampaign = vi.fn();
 const findFirstEvent = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({ $executeRaw: async () => 0, contribution: { findFirst: async () => null, create: (...a: unknown[]) => createContributionPrisma(...a) } }),
     contribution: {
       findMany: (...a: unknown[]) => findManyContribution(...a),
       findFirst: (...a: unknown[]) => findFirstContribution(...a),

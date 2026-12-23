@@ -96,7 +96,7 @@ export async function applySmsAdminOrgSettings(params: ApplySmsAdminSettingsPara
     if (input.smsAddOnActive === true) {
       const periodStart = new Date();
       const periodEnd = new Date(periodStart);
-      periodEnd.setMonth(periodEnd.getMonth() + 1);
+      periodEnd.setUTCMonth(periodEnd.getUTCMonth() + 1);
 
       // Atomic inactive→active claim + fresh period. Postgres row-locks the
       // matching row, so of N concurrent activations exactly ONE sees

@@ -121,7 +121,7 @@ export async function getSmsEntitlement(organizationId: string): Promise<SmsEnti
   const now = new Date();
   if (settings.smsBillingPeriodEnd && now > settings.smsBillingPeriodEnd) {
     const newEnd = new Date(now);
-    newEnd.setMonth(newEnd.getMonth() + 1);
+    newEnd.setUTCMonth(newEnd.getUTCMonth() + 1);
     const rolled = await prisma.organizationSmsSettings.updateMany({
       where: { organizationId, smsBillingPeriodEnd: settings.smsBillingPeriodEnd },
       data: { smsUsedThisPeriod: 0, smsBillingPeriodStart: now, smsBillingPeriodEnd: newEnd },

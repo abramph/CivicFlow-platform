@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type MinutesStatus = "DRAFT" | "IN_REVIEW" | "CHANGES_REQUESTED" | "APPROVED" | "SUPERSEDED";
 
@@ -47,6 +49,7 @@ export function MeetingMinutesPanel({
   canReview: boolean;
   canApprove: boolean;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const latest = versions[0] ?? null;
   const isDraftable = !latest || latest.status === "APPROVED" || latest.status === "SUPERSEDED";
@@ -111,7 +114,7 @@ export function MeetingMinutesPanel({
           </span>
           <span className="text-slate-600">Version {latest.version}</span>
           {latest.status === "APPROVED" && latest.approvedAt ? (
-            <span className="text-slate-600">· Approved {new Date(latest.approvedAt).toLocaleDateString()}</span>
+            <span className="text-slate-600">· Approved {formatMomentDate(latest.approvedAt, timeZone)}</span>
           ) : null}
           {latest.status === "APPROVED" || latest.status === "SUPERSEDED" ? (
             <a
@@ -218,7 +221,7 @@ export function MeetingMinutesPanel({
               <li key={v.id} className="flex items-center gap-2 text-slate-700">
                 <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_STYLES[v.status]}`}>{STATUS_LABELS[v.status]}</span>
                 <span>Version {v.version}</span>
-                {v.approvedAt ? <span className="text-slate-500">· Approved {new Date(v.approvedAt).toLocaleDateString()}</span> : null}
+                {v.approvedAt ? <span className="text-slate-500">· Approved {formatMomentDate(v.approvedAt, timeZone)}</span> : null}
               </li>
             ))}
           </ul>

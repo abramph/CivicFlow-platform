@@ -1,7 +1,8 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePtaAccess } from "@/lib/labs/pta/guard";
 import { getPtaVolunteerOpportunity, updatePtaVolunteerOpportunity } from "@/lib/labs/pta/volunteers";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, readMoments, z } from "@/lib/validation";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ opportunityId: string }> }) {
   return withApiErrorHandling(async () => {
@@ -19,10 +20,10 @@ const bodySchema = z.object({
   instructions: z.string().nullable().optional(),
   coordinatorUserId: z.string().nullable().optional(),
   committeeId: z.string().nullable().optional(),
-  startAt: z.coerce.date().nullable().optional(),
-  endAt: z.coerce.date().nullable().optional(),
-  signupDeadline: z.coerce.date().nullable().optional(),
-  cancellationDeadline: z.coerce.date().nullable().optional(),
+  startAt: momentText.nullable().optional(),
+  endAt: momentText.nullable().optional(),
+  signupDeadline: momentText.nullable().optional(),
+  cancellationDeadline: momentText.nullable().optional(),
   supplyRequest: z.string().nullable().optional(),
 });
 
@@ -30,7 +31,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ op
   return withApiErrorHandling(async () => {
     const { organizationId, session } = await requirePtaAccess("pta:volunteers:manage");
     const { opportunityId } = await params;
-    const input = await parseJsonBody(request, bodySchema);
+    const typed = await parseJsonBody(request, bodySchema);
+    const input = readMoments(typed, ["startAt", "endAt", "signupDeadline", "cancellationDeadline"], await getOrganizationTimeZone(organizationId));
     const opportunity = await updatePtaVolunteerOpportunity(organizationId, opportunityId, input, session.userId, session.userEmail);
     return Response.json({ ok: true, data: opportunity });
   });

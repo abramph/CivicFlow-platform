@@ -4,10 +4,11 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { formatCurrency, formatDate, formatDateTime, formatEnumLabel } from "@/lib/formatting";
+import { formatCurrency, formatDateTime, formatEnumLabel, formatMomentDate } from "@/lib/formatting";
 import { getUserOrgMemberships } from "@/lib/org-context";
 import { prisma } from "@/lib/prisma";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 function OrgBadge({ name }: { name: string }) {
   return (
@@ -41,7 +42,10 @@ export default async function AllOrganizationsPage() {
     redirect("/m/dues");
   }
 
-  const orgs = memberships.map((m) => ({
+  // Each organization's dates in its own time zone.
+  const zones = await Promise.all(memberships.map((m) => getOrganizationTimeZone(m.organizationId)));
+  const orgs = memberships.map((m, i) => ({
+    timeZone: zones[i],
     organizationId: m.organizationId,
     organizationName: m.organizationName,
     memberId: m.memberId,
@@ -57,7 +61,7 @@ export default async function AllOrganizationsPage() {
             orderBy: { startAt: "asc" },
             take: 10,
           })
-          .then((rows) => rows.map((row) => ({ ...row, organizationName: o.organizationName })))
+          .then((rows) => rows.map((row) => ({ ...row, organizationName: o.organizationName, timeZone: o.timeZone })))
       )
     ),
     Promise.all(
@@ -84,7 +88,7 @@ export default async function AllOrganizationsPage() {
             include: { campaign: { select: { id: true, subject: true, title: true, body: true, sentAt: true } } },
             take: 5,
           })
-          .then((rows) => rows.map((row) => ({ ...row, organizationName: o.organizationName })))
+          .then((rows) => rows.map((row) => ({ ...row, organizationName: o.organizationName, timeZone: o.timeZone })))
       )
     ),
     Promise.all(
@@ -96,7 +100,7 @@ export default async function AllOrganizationsPage() {
             include: { event: { select: { title: true } }, meeting: { select: { title: true } } },
             take: 10,
           })
-          .then((rows) => rows.map((row) => ({ ...row, organizationName: o.organizationName })))
+          .then((rows) => rows.map((row) => ({ ...row, organizationName: o.organizationName, timeZone: o.timeZone })))
       )
     ),
   ]);
@@ -151,7 +155,7 @@ export default async function AllOrganizationsPage() {
                 <OrgBadge name={event.organizationName} />
                 <p className="mt-1 font-semibold text-slate-900">{event.title}</p>
                 <p className="text-slate-600">
-                  {event.startAt ? formatDateTime(event.startAt) : "Date TBD"}
+                  {event.startAt ? formatDateTime(event.startAt, event.timeZone) : "Date TBD"}
                   {event.location ? ` · ${event.location}` : ""}
                 </p>
               </div>
@@ -173,7 +177,7 @@ export default async function AllOrganizationsPage() {
                 <OrgBadge name={recipient.organizationName} />
                 <p className="mt-1 font-semibold text-slate-900">{recipient.campaign.subject || recipient.campaign.title}</p>
                 {recipient.campaign.sentAt ? (
-                  <p className="text-xs text-slate-500">{formatDateTime(recipient.campaign.sentAt)}</p>
+                  <p className="text-xs text-slate-500">{formatDateTime(recipient.campaign.sentAt, recipient.timeZone)}</p>
                 ) : null}
               </div>
             ))
@@ -196,7 +200,7 @@ export default async function AllOrganizationsPage() {
                   {record.event?.title ?? record.meeting?.title ?? record.meetingTitle ?? "Assignment"}
                 </p>
                 <p className="text-slate-600">
-                  {formatDate(record.meetingDate)} · {formatEnumLabel(record.attendanceStatus)}
+                  {formatMomentDate(record.meetingDate, record.timeZone)} · {formatEnumLabel(record.attendanceStatus)}
                 </p>
               </div>
             ))

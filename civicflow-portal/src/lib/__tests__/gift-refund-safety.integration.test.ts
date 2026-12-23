@@ -265,7 +265,7 @@ describe.skipIf(!RUN)("gift refunds — real database", () => {
     it("no longer counts, is audited once and can be refunded again; repeated and late notices change nothing", async () => {
       const g = await gift({ contributionNumber: `CTR-${tag}-rejected` });
       const { runGivingReport } = await import("@/lib/giving/reports");
-      const range = { from: new Date(Date.now() - 86_400_000), to: new Date(Date.now() + 86_400_000) };
+      const range = { from: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), to: new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10) };
       const inReport = async () => JSON.stringify((await runGivingReport(org, "refunds", range)).rows).includes(`CTR-${tag}-rejected`);
       await press(g, { amount: 100, requestKey: requestKey() });
       expect(await inReport()).toBe(true);

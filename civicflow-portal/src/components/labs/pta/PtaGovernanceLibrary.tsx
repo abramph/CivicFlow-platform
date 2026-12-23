@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface GovernanceVersion {
   id: string;
@@ -49,6 +51,7 @@ const STATUS_BADGES: Record<GovernanceVersion["status"], string> = {
  * browse the full amendment history.
  */
 export function PtaGovernanceLibrary({ groups, canWrite }: { groups: GovernanceGroup[]; canWrite: boolean }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +134,7 @@ export function PtaGovernanceLibrary({ groups, canWrite }: { groups: GovernanceG
                   <p className="text-xs text-slate-600">
                     {DOC_TYPE_LABELS[group.docType] ?? group.docType}
                     {group.current
-                      ? ` · current: v${group.current.version}${group.current.effectiveDate ? ` (effective ${new Date(group.current.effectiveDate).toLocaleDateString()})` : ""}`
+                      ? ` · current: v${group.current.version}${group.current.effectiveDate ? ` (effective ${formatDate(group.current.effectiveDate, timeZone)})` : ""}`
                       : " · no current version"}
                   </p>
                 </div>

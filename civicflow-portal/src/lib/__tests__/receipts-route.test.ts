@@ -28,8 +28,10 @@ const findFirstOrgMember = vi.fn();
 const findFirstContributionReceipt = vi.fn();
 const createContributionReceipt = vi.fn();
 const findManyContributionReceipt = vi.fn();
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    duesReceipt: { findFirst: async () => null },
     contribution: { findFirst: (...args: unknown[]) => findFirstContribution(...args) },
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },
     contributionReceipt: {

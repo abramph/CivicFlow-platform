@@ -4,6 +4,7 @@ import { createAuditEvent } from "@/lib/audit";
 import { parseJsonBody } from "@/lib/validation";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
+import { receiptForNewPayment } from "@/lib/dues-receipts";
 import { resolveAndRecordDuesPayment, createDuesPaymentSchema } from "@/lib/dues-payment-creation";
 
 export async function GET() {
@@ -48,6 +49,7 @@ export async function POST(request: Request) {
       return Response.json({ ok: false, error: result.error }, { status: result.status });
     }
 
-    return Response.json({ ok: true, data: result.data }, { status: 201 });
+    const receipt = input.receipt ? await receiptForNewPayment(organizationId, { userId: session.userId, userEmail: session.userEmail }, result.data.id) : undefined;
+    return Response.json({ ok: true, data: result.data, receipt }, { status: 201 });
   });
 }

@@ -14,6 +14,7 @@ const stripeTruth = new Map<string, Record<string, unknown>>();
 let retrieveFails = 0;
 const checkoutSessions = new Map<string, Record<string, unknown>>(); // by payment intent
 let stripeEvents: Record<string, unknown>[] = [];
+const charges = new Map<string, Record<string, unknown>>();
 vi.mock("stripe", async () => {
   const actual = await vi.importActual<typeof import("stripe")>("stripe");
   class FakeStripe {
@@ -38,6 +39,7 @@ vi.mock("stripe", async () => {
         list: async ({ payment_intent }: { payment_intent: string }) => ({ data: checkoutSessions.has(payment_intent) ? [checkoutSessions.get(payment_intent)] : [] }),
       },
     };
+    charges = { retrieve: async (id: string) => structuredClone(charges.get(id)) };
     subscriptions = {
       retrieve: async (id: string) => {
         if (retrieveFails > 0) {
@@ -370,7 +372,7 @@ describe.skipIf(!RUN)("stage 1 Stripe event ledger — real database", () => {
       expect((await prisma.contribution.findUniqueOrThrow({ where: { id: gift.id } })).providerDisputeStatus).toBe("won");
     });
 
-    it("a refund we have no record of is flagged; a gift's is waited for", async () => {
+    it("a refund we have no record of is flagged; that of a gift or of dues is waited for", async () => {
       const c = await connected();
       const dues = c.on("charge.refunded", { id: "ch_1", payment_intent: `pi_${tag}_r1`, metadata: { paymentType: "pta-volunteer-buyout" } });
       await deliver(dues, "stripe-connect");
@@ -379,13 +381,56 @@ describe.skipIf(!RUN)("stage 1 Stripe event ledger — real database", () => {
       const pi = `pi_${tag}_r3`;
       checkoutSessions.set(pi, { metadata: { paymentType: "dues", paymentLinkId: "link" } });
       const labelled = c.on("charge.refunded", { id: "ch_3", payment_intent: pi, metadata: {} });
-      await deliver(labelled, "stripe-connect");
-      expect(await row(labelled.id)).toMatchObject({ status: "NEEDS_REVIEW" });
+      expect((await deliver(labelled, "stripe-connect")).status).toBe(500);
       const theirs = c.on("charge.refunded", { id: "ch_4", payment_intent: `pi_${tag}_r4`, metadata: {} });
       await deliver(theirs, "stripe-connect");
       expect(await row(theirs.id)).toMatchObject({ status: "PROCESSED" });
       const gift = c.on("charge.refunded", { id: "ch_2", payment_intent: `pi_${tag}_r2`, metadata: { paymentType: "giving" } });
       expect((await deliver(gift, "stripe-connect")).status).toBe(500);
+    });
+
+    it("dues paid, refunded, refunded again and disputed in Stripe change the charge, once each", async () => {
+      const c = await connected();
+      const member = await prisma.orgMember.create({ data: { organizationId: c.org.id, firstName: "Sam", lastName: "Example" } });
+      const account = await prisma.duesAccount.create({ data: { organizationId: c.org.id, memberId: member.id, name: "Dues", frequency: "annual" } });
+      const due = await prisma.duesCharge.create({ data: { organizationId: c.org.id, memberId: member.id, duesAccountId: account.id, amountDue: 60, dueDate: new Date("2026-02-01T12:00:00Z") } });
+      const link = await prisma.paymentLink.create({ data: { organizationId: c.org.id, slug: `dues-${tag}`, title: "Dues", linkType: "DUES" } });
+      const pi = `pi_${tag}_dues`;
+      const paid = async () => { const now = await prisma.duesCharge.findUniqueOrThrow({ where: { id: due.id } }); return [now.status, Number(now.amountPaid)]; };
+
+      // The refund arrives before the payment: it waits, and nothing is lost.
+      // The checkout began before card dues were switched off for a PTA.
+      checkoutSessions.set(pi, { id: `cs_${tag}_dues`, metadata: { paymentType: "dues", paymentLinkId: link.id } });
+      charges.set("ch_dues", { id: "ch_dues", refunds: { data: [{ id: `re_${tag}_a`, amount: 1500, status: "succeeded", created: HOUR_AGO }] } });
+      const refunded = c.on("charge.refunded", { id: "ch_dues", payment_intent: pi, amount_refunded: 1500, metadata: {} });
+      expect((await deliver(refunded, "stripe-connect")).status).toBe(500);
+      const checkout = c.on("checkout.session.completed", {
+        id: `cs_${tag}_dues`, mode: "payment", payment_status: "paid", amount_total: 6000, currency: "usd", payment_intent: pi,
+        metadata: { organizationId: c.org.id, paymentType: "dues", paymentLinkId: link.id, memberId: member.id },
+      }, { created: Date.parse("2026-01-01T00:00:00Z") / 1000 });
+      expect((await deliver(checkout, "stripe-connect")).status).toBe(200);
+      expect(await paid()).toEqual(["PAID", 60]);
+      const payment = await prisma.duesPayment.findFirstOrThrow({ where: { memberId: member.id } });
+      // 00:00 UTC is 7 pm on 31 December for an organization in New Jersey.
+      expect(payment.paymentDate.toISOString()).toBe("2025-12-31T12:00:00.000Z");
+      expect((await deliver(refunded, "stripe-connect")).status).toBe(200);
+      expect(await paid()).toEqual(["PARTIAL", 45]);
+
+      // The bank refuses the refund afterwards: the family doesn't have the money.
+      const refund = { id: `re_${tag}_a`, amount: 1500, payment_intent: pi, created: HOUR_AGO };
+      await deliver(c.on("refund.failed", { ...refund, status: "failed", failure_reason: "expired_or_canceled_card" }), "stripe-connect");
+      expect(await paid()).toEqual(["PAID", 60]);
+      await deliver(c.on("refund.updated", { id: `re_${tag}_b`, amount: 1000, payment_intent: pi, created: HOUR_AGO, status: "succeeded" }), "stripe-connect");
+      expect(await paid()).toEqual(["PARTIAL", 50]);
+      await deliver(c.on("charge.dispute.created", { id: `dp_${tag}`, amount: 6000, payment_intent: pi, status: "needs_response" }), "stripe-connect");
+      expect(await paid()).toEqual(["PARTIAL", 50]);
+      const lost = c.on("charge.dispute.closed", { id: `dp_${tag}`, amount: 6000, payment_intent: pi, status: "lost" });
+      await deliver(lost, "stripe-connect");
+      await deliver({ ...lost, id: `evt_${tag}_again` }, "stripe-connect");
+      expect(await paid()).toEqual(["PENDING", 0]);
+      const after = await prisma.duesPayment.findUniqueOrThrow({ where: { id: payment.id }, include: { corrections: { orderBy: { createdAt: "asc" } } } });
+      expect(Number(after.amount)).toBe(60);
+      expect(after.corrections.map((row) => [row.kind, Number(row.amount), Boolean(row.withdrawnAt)])).toEqual([["REFUND", 15, true], ["REFUND", 10, false], ["DISPUTE", 50, false]]);
     });
 
     it("recovery keeps trying after many failures, at growing intervals", async () => {

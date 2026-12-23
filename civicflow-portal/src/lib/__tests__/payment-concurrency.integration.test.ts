@@ -121,9 +121,9 @@ describe.skipIf(!RUN)("payment concurrency (fault 7)", () => {
       const { recordDuesPayment } = await import("@/lib/dues-payments");
       const c = await charge(a, 50);
       const stale = { id: c.id, amountPaid: c.amountPaid, amountDue: c.amountDue };
-      await recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 20, paymentDate: new Date(), method: "CASH", charge: stale });
+      await recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 20, paymentDate: new Date(), method: "CASH", charge: stale, overpaymentConfirmed: true });
       // This is how a Stripe notice and a payment report pass the charge: as read earlier.
-      await recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 30, paymentDate: new Date(), method: "STRIPE", charge: stale });
+      await recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 30, paymentDate: new Date(), method: "STRIPE", charge: stale, overpaymentConfirmed: true });
       const after = await reload(c.id);
       expect(Number(after.amountPaid)).toBe(50);
       expect(after.status).toBe("PAID");
@@ -132,8 +132,8 @@ describe.skipIf(!RUN)("payment concurrency (fault 7)", () => {
     it("cents add up exactly (0.10 + 0.20 is 0.30, not 0.30000000000000004)", async () => {
       const { recordDuesPayment } = await import("@/lib/dues-payments");
       const c = await charge(a, 0.3);
-      await recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 0.1, paymentDate: new Date(), method: "CASH", charge: c });
-      await recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 0.2, paymentDate: new Date(), method: "CASH", charge: c });
+      await recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 0.1, paymentDate: new Date(), method: "CASH", charge: c, overpaymentConfirmed: true });
+      await recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 0.2, paymentDate: new Date(), method: "CASH", charge: c, overpaymentConfirmed: true });
       const after = await reload(c.id);
       expect(after.amountPaid.toString()).toBe("0.3");
       expect(after.status).toBe("PAID");
@@ -170,7 +170,7 @@ describe.skipIf(!RUN)("payment concurrency (fault 7)", () => {
       const { recordDuesPayment } = await import("@/lib/dues-payments");
       const c = await charge(a, 100);
       await Promise.all([
-        recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 60, paymentDate: new Date(), method: "CASH", charge: c }),
+        recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: c.id, amount: 60, paymentDate: new Date(), method: "CASH", charge: c, overpaymentConfirmed: true }),
         createDuesAdjustment(a.id, { userId: a.admin }, { memberId: a.memberId, duesChargeId: c.id, adjustmentType: "CREDIT", amount: 40, reason: "Volunteer credit" }),
       ]);
       const after = await reload(c.id);
@@ -183,7 +183,7 @@ describe.skipIf(!RUN)("payment concurrency (fault 7)", () => {
       const { recordDuesPayment } = await import("@/lib/dues-payments");
       const foreign = await charge(b, 30);
       await expect(
-        recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: foreign.id, amount: 30, paymentDate: new Date(), method: "CASH", charge: foreign })
+        recordDuesPayment({ organizationId: a.id, memberId: a.memberId, duesChargeId: foreign.id, amount: 30, paymentDate: new Date(), method: "CASH", charge: foreign, overpaymentConfirmed: true })
       ).rejects.toThrow("not found in organization");
       expect(Number((await reload(foreign.id)).amountPaid)).toBe(0);
       expect(await prisma.duesPayment.count({ where: { organizationId: a.id, duesChargeId: foreign.id } })).toBe(0);

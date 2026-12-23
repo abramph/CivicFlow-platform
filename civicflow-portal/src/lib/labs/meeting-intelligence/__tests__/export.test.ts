@@ -8,6 +8,7 @@ function baseInput(overrides: Partial<MinutesExportInput> = {}): MinutesExportIn
     organizationName: "APH Technologies, LLC",
     meetingTitle: "Monthly Board Meeting",
     meetingDate: "2026-01-01T18:00:00Z",
+    timeZone: "America/New_York",
     isApproved: false,
     content: {
       meetingTitle: "Monthly Board Meeting",
@@ -60,12 +61,12 @@ describe("minutesExportContentType", () => {
 
 describe("minutesExportFileName", () => {
   it("slugifies the meeting title and appends the format", () => {
-    const name = minutesExportFileName("Monthly Board Meeting!", "pdf");
+    const name = minutesExportFileName("Monthly Board Meeting!", "pdf", "America/New_York");
     expect(name).toMatch(/^monthly-board-meeting-minutes-\d{4}-\d{2}-\d{2}\.pdf$/);
   });
 
   it("falls back to a generic name for an empty/unusable title", () => {
-    const name = minutesExportFileName("???", "docx");
+    const name = minutesExportFileName("???", "docx", "America/New_York");
     expect(name).toMatch(/^meeting-minutes-minutes-\d{4}-\d{2}-\d{2}\.docx$/);
   });
 });

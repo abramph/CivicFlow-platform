@@ -1,3 +1,4 @@
+import { owedCents } from "@/lib/dues-money";
 import { ensureDefaultPaymentMethods } from "@/lib/payment-methods";
 import { prisma } from "@/lib/prisma";
 
@@ -14,7 +15,7 @@ export async function getDuesPaymentFormOptions(organizationId: string) {
     prisma.duesCharge.findMany({
       where: { organizationId, status: { in: ["PENDING", "PARTIAL"] } },
       orderBy: [{ dueDate: "asc" }],
-      include: { duesAccount: true },
+      include: { duesAccount: true, adjustments: { select: { amount: true } } },
       take: 300,
     }),
     prisma.duesAccount.findMany({
@@ -38,8 +39,7 @@ export async function getDuesPaymentFormOptions(organizationId: string) {
       duesAccountId: charge.duesAccountId,
       dueDate: charge.dueDate.toISOString(),
       status: charge.status,
-      amountDue: charge.amountDue.toString(),
-      amountPaid: charge.amountPaid.toString(),
+      owed: (owedCents(charge) / 100).toFixed(2),
       accountName: charge.duesAccount.name,
     })),
     accounts: accounts.map((account) => ({

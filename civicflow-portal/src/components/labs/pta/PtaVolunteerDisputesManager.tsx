@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { formatMomentDate } from "@/lib/formatting";
 
 export interface DisputeLike {
   id: string;
@@ -23,6 +25,7 @@ const STATUS_BADGE: Record<DisputeLike["status"], string> = {
  * only changes the report's status; any actual hour correction goes
  * through the existing approve/reject/adjust tools. */
 export function PtaVolunteerDisputesManager({ periodId, disputes }: { periodId: string; disputes: DisputeLike[] }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +63,7 @@ export function PtaVolunteerDisputesManager({ periodId, disputes }: { periodId: 
         <div key={d.id} className="rounded-lg border border-slate-200 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_BADGE[d.status]}`}>{d.status}</span>
-            <span className="text-xs text-slate-500">{d.createdAt.slice(0, 10)}</span>
+            <span className="text-xs text-slate-500">{formatMomentDate(d.createdAt, timeZone)}</span>
           </div>
           <p className="mt-2 text-sm text-slate-900">{d.description}</p>
           {d.adminNotes ? <p className="mt-1 text-xs text-slate-500">Notes: {d.adminNotes}</p> : null}

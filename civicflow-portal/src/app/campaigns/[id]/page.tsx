@@ -5,12 +5,8 @@ import { AttachmentManager } from "@/components/forms/AttachmentManager";
 import { GiftAmount } from "@/components/giving/GiftAmount";
 import { totalNetGiftsBy } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
-import {
-  formatCurrency,
-  formatDate,
-  formatEnumLabel,
-  formatText,
-} from "@/lib/formatting";
+import { formatCurrency, formatDate, formatEnumLabel, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function CampaignDetailPage({
   params,
@@ -18,6 +14,7 @@ export default async function CampaignDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId, can } = await requirePermission("campaigns:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   const [campaign, contributionTotals, contributions] = await Promise.all([
@@ -79,8 +76,8 @@ export default async function CampaignDetailPage({
 
       <SectionCard title="Campaign Overview" description="Core campaign metadata and purpose.">
         <div className="grid gap-4 md:grid-cols-2">
-          <StatCard label="Start Date" value={formatDate(campaign.startDate)} />
-          <StatCard label="End Date" value={formatDate(campaign.endDate)} />
+          <StatCard label="Start Date" value={formatDate(campaign.startDate, timeZone)} />
+          <StatCard label="End Date" value={formatDate(campaign.endDate, timeZone)} />
         </div>
         <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
           <p className="text-sm font-medium text-slate-900">Description</p>
@@ -122,7 +119,7 @@ export default async function CampaignDetailPage({
               ) : (
                 contributions.map((contribution) => (
                   <tr key={contribution.id} className="border-t border-slate-100">
-                    <td className="px-4 py-3 text-slate-900">{formatDate(contribution.contributionDate)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDate(contribution.contributionDate, timeZone)}</td>
                     <td className="px-4 py-3 text-slate-900">
                       {contribution.member
                         ? `${contribution.member.lastName}, ${contribution.member.firstName}`

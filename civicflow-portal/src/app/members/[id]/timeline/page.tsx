@@ -4,9 +4,12 @@ import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { Timeline } from "@/components/app/Timeline";
 import { ManualTimelineEventForm } from "@/components/forms/ManualTimelineEventForm";
 import { formatDateTime, formatEnumLabel, formatPersonName } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { isDayEvent } from "@/lib/member-timeline";
 
 export default async function MemberTimelinePage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId, can } = await requirePermission("members:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const [member, rows] = await Promise.all([
     prisma.orgMember.findFirst({ where: { id, organizationId } }),
@@ -18,7 +21,7 @@ export default async function MemberTimelinePage({ params }: { params: Promise<{
       <PageHeader title={`${formatPersonName(member)} Timeline`} description="Member transitions, payments, communications, attendance, and manual notes." actions={[{ href: `/members/${member.id}`, label: "Back to Member" }, { href: "/members", label: "Back to Members" }]} />
       <div className="grid gap-4 md:grid-cols-3">
         <StatCard label="Timeline Events" value={rows.length} />
-        <StatCard label="Latest Event" value={formatDateTime(rows[0]?.occurredAt)} />
+        <StatCard label="Latest Event" value={formatDateTime(rows[0]?.occurredAt, timeZone)} />
         <StatCard label="Manual Notes" value={rows.filter((row) => row.eventType === "MANUAL").length} />
       </div>
       <SectionCard title="Add Manual Note" description="Manual timeline notes are audited and scoped to this member.">
@@ -32,6 +35,7 @@ export default async function MemberTimelinePage({ params }: { params: Promise<{
             description: row.description,
             occurredAt: row.occurredAt,
             eventTypeLabel: formatEnumLabel(row.eventType),
+            isDay: isDayEvent(row.eventType),
           }))}
         />
       </SectionCard>

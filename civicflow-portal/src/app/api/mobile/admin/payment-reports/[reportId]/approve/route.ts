@@ -8,6 +8,7 @@ import { approvePaymentReport } from "@/lib/payment-report-mutations";
 const bodySchema = z.object({
   organizationId: z.string().min(1),
   note: z.union([z.string().trim().max(2000), z.literal(""), z.null()]).optional(),
+  confirmOverpayment: z.boolean().optional(),
 });
 
 /** POST /api/mobile/admin/payment-reports/[reportId]/approve
@@ -23,11 +24,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ rep
     });
     if (rateLimited) return rateLimited;
 
-    const { organizationId, note } = await parseJsonBody(request, bodySchema);
+    const { organizationId, note, confirmOverpayment } = await parseJsonBody(request, bodySchema);
     const { userId, email } = await requireMobilePaymentsPermission(request, organizationId, "managePayments", PERMISSIONS.DUES_WRITE);
     const { reportId } = await params;
 
-    const result = await approvePaymentReport(organizationId, { userId, userEmail: email }, reportId, note);
+    const result = await approvePaymentReport(organizationId, { userId, userEmail: email }, reportId, note, { confirmOverpayment });
     if (!result.ok) {
       return Response.json({ ok: false, error: result.error }, { status: result.status });
     }

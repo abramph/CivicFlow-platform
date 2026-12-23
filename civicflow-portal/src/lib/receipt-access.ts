@@ -3,7 +3,8 @@ import { currentEmailAddresses, sendToAll } from "@/lib/household-recipients";
 import { prisma } from "@/lib/prisma";
 import { getServerEnv } from "@/lib/env";
 import { sendReceiptEmail } from "@/lib/mail";
-import { formatCurrency } from "@/lib/formatting";
+import { formatCurrency, formatDate } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { giftMoneySelect, refundShown } from "@/lib/giving/net-gift";
 
 /**
@@ -125,7 +126,7 @@ export async function sendReceiptToOwner(input: {
       organizationContact: receipt.organization.email || receipt.organization.phone,
       memberName: `${member.firstName} ${member.lastName}`,
       receiptNumber: receipt.receiptNumber,
-      date: receipt.contribution.contributionDate.toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" }),
+      date: formatDate(receipt.contribution.contributionDate, await getOrganizationTimeZone(input.organizationId), "", { dateStyle: "long" }),
       reminder: input.reminder,
       ...(canSignIn
         ? { downloadUrl: `${getServerEnv().NEXTAUTH_URL.replace(/\/+$/, "")}/api/member-portal/receipts/${receipt.id}/download` }

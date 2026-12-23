@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { owedCents, type ChargeMoney } from "@/lib/dues-money";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -7,22 +8,13 @@ import { prisma } from "@/lib/prisma";
  * overpaid charge doesn't hide what is owed on another. Paid, waived and void
  * charges are not owed.
  */
-export type ChargeBalance = { amountDue: unknown; amountPaid: unknown; adjustments: { amount: unknown }[] };
-
-const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
-
-export const sumOutstandingDuesCents = (openCharges: ChargeBalance[]) =>
-  openCharges.reduce(
-    (sum, charge) =>
-      sum + Math.max(0, cents(charge.amountDue) - cents(charge.amountPaid) - charge.adjustments.reduce((total, row) => total + cents(row.amount), 0)),
-    0
-  );
+export const sumOutstandingDuesCents = (openCharges: ChargeMoney[]) => openCharges.reduce((sum, charge) => sum + owedCents(charge), 0);
 
 export async function outstandingDuesCents(where: Prisma.DuesChargeWhereInput): Promise<number> {
   return sumOutstandingDuesCents(
     await prisma.duesCharge.findMany({
       where: { ...where, status: { in: ["PENDING", "PARTIAL"] } },
-      select: { amountDue: true, amountPaid: true, adjustments: { select: { amount: true } } },
+      select: { amountDue: true, amountPaid: true, status: true, adjustments: { select: { amount: true } } },
     })
   );
 }

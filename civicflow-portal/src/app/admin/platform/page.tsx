@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
-import { formatDateTime, formatCurrency } from "@/lib/formatting";
+import { formatCurrency, formatDateTime } from "@/lib/formatting";
 import { getPlatformOverview } from "@/lib/platform-operations/overview";
 import { getOperationalRisks } from "@/lib/platform-operations/risks";
 import { MetricValue, StatusPill, EmptyState } from "@/components/admin/OperationsUI";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 export default async function PlatformOverviewPage() {
   await requireSuperAdmin();
@@ -15,7 +16,7 @@ export default async function PlatformOverviewPage() {
     <main className="space-y-6">
       <PageHeader
         title="Overview"
-        description={`Platform-wide operational summary. Generated ${formatDateTime(overview.generatedAt)}.`}
+        description={`Platform-wide operational summary. Generated ${formatDateTime(overview.generatedAt, PLATFORM_TIME_ZONE)}.`}
       />
 
       {risks.length > 0 ? (
@@ -138,7 +139,7 @@ export default async function PlatformOverviewPage() {
                   <p className="font-semibold text-slate-900">{item.label}</p>
                   <p className="text-slate-600">{item.detail}</p>
                 </div>
-                <p className="shrink-0 text-slate-500">{formatDateTime(item.occurredAt)}</p>
+                <p className="shrink-0 text-slate-500">{formatDateTime(item.occurredAt, PLATFORM_TIME_ZONE)}</p>
               </li>
             ))}
           </ul>

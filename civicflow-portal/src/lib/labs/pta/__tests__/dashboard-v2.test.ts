@@ -15,6 +15,7 @@ const countConcerns = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     ptaHousehold: { count: (...a: unknown[]) => countHouseholds(...a) },
     ptaHouseholdAdult: { count: (...a: unknown[]) => countAdults(...a) },
     event: { findMany: (...a: unknown[]) => findManyEvents(...a) },

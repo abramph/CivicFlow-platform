@@ -26,6 +26,7 @@ const duesPaymentCreate = vi.fn().mockResolvedValue({ id: "dues-payment-1" });
 const duesChargeUpdate = vi.fn().mockResolvedValue({});
 
 let lastCharge: unknown = null;
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     stripeWebhookEvent: {
@@ -65,13 +66,18 @@ vi.mock("@/lib/prisma", () => ({
         event: { findFirst: async ({ where }: { where: { id: string } }) => ({ id: where.id }) },
         contribution: { create: (...args: unknown[]) => contributionCreate(...args) },
         paymentLink: { updateMany: (...args: unknown[]) => paymentLinkUpdate(...args) },
+        duesPaymentAllocation: { create: vi.fn().mockResolvedValue({}) },
         duesPayment: {
           create: (...args: unknown[]) => duesPaymentCreate(...args),
           findFirst: vi.fn().mockResolvedValue(null),
         },
         duesCharge: {
           // Fault 7: the charge is read again after it is locked.
-          findFirst: async (...args: unknown[]) => (lastCharge = (await duesChargeFindFirst(...args)) ?? lastCharge),
+          findFirst: async (...args: unknown[]) => {
+            lastCharge = (await duesChargeFindFirst(...args)) ?? lastCharge;
+            return lastCharge && { status: "PENDING", adjustments: [], ...(lastCharge as object) };
+          },
+          findMany: async () => (lastCharge ? [{ status: "PENDING", adjustments: [], dueDate: new Date("2026-07-31T12:00:00Z"), ...(lastCharge as object) }] : []),
           update: (...args: unknown[]) => duesChargeUpdate(...args),
         },
       }),
@@ -103,7 +109,7 @@ vi.mock("stripe", async () => {
 import { POST } from "@/app/api/webhooks/stripe/route";
 
 function buildSignedRequest(payload: object) {
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify({ created: 1_767_225_600, ...payload });
   const header = Stripe.webhooks.generateTestHeaderString({
     payload: body,
     secret: WEBHOOK_SECRET,

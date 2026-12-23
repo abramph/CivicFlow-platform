@@ -3,6 +3,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guard";
 import { buildComplianceReportData, type ComplianceFilter } from "@/lib/labs/pta/volunteer-hours/reports/compliance";
 import { parseVolunteerReportFilters, resolveGeneratedByName } from "@/lib/labs/pta/volunteer-hours/reports/shared";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const COMPLIANCE_FILTERS = new Set<ComplianceFilter>([
   "MET",
@@ -26,7 +27,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ peri
     const { organizationId, session, can } = await requireVolunteerHoursAccess("pta:volunteer-reports:view", "reports");
     const { periodId } = await params;
     const url = new URL(request.url);
-    const filters = parseVolunteerReportFilters(url, periodId);
+    const filters = parseVolunteerReportFilters(url, periodId, await getOrganizationTimeZone(organizationId));
     const complianceFilterParam = url.searchParams.get("complianceFilter");
     const complianceFilter =
       complianceFilterParam && COMPLIANCE_FILTERS.has(complianceFilterParam as ComplianceFilter) ? (complianceFilterParam as ComplianceFilter) : undefined;

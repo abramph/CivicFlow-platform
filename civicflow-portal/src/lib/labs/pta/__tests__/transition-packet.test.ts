@@ -14,6 +14,7 @@ const findManyContacts = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     ptaBoardTransition: { findFirst: (...a: unknown[]) => findFirstTransition(...a) },
     organization: { findUnique: (...a: unknown[]) => findUniqueOrg(...a) },
     ptaCommittee: { findMany: (...a: unknown[]) => findManyCommittees(...a) },

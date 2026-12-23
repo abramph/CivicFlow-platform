@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface ReportView {
   schoolYear: string | null;
@@ -35,6 +37,7 @@ function downloadCsv(fileName: string, header: string[], rows: (string | number)
  * reminder "send now" control. Server enforces permissions; CSVs are built
  * client-side from the same data already on screen. */
 export function PtaVolunteerReports({ report }: { report: ReportView }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -170,7 +173,7 @@ export function PtaVolunteerReports({ report }: { report: ReportView }) {
         <div>
           <div className="flex items-center justify-between">
             <h3 className={sectionTitle}>Unfilled opportunities</h3>
-            <button type="button" className={csvButton} onClick={() => downloadCsv("unfilled-opportunities.csv", ["Opportunity", "Starts", "Open spots", "Capacity"], report.unfilledOpportunities.map((row) => [row.title, row.startAt ? new Date(row.startAt).toLocaleDateString() : "", row.openSpots, row.totalCapacity]))}>
+            <button type="button" className={csvButton} onClick={() => downloadCsv("unfilled-opportunities.csv", ["Opportunity", "Starts", "Open spots", "Capacity"], report.unfilledOpportunities.map((row) => [row.title, row.startAt ? formatMomentDate(row.startAt, timeZone) : "", row.openSpots, row.totalCapacity]))}>
               CSV
             </button>
           </div>
@@ -183,7 +186,7 @@ export function PtaVolunteerReports({ report }: { report: ReportView }) {
                 {report.unfilledOpportunities.map((row) => (
                   <tr key={`${row.title}-${row.startAt}`}>
                     <td className={td}>{row.title}</td>
-                    <td className={td}>{row.startAt ? new Date(row.startAt).toLocaleDateString() : "—"}</td>
+                    <td className={td}>{row.startAt ? formatMomentDate(row.startAt, timeZone) : "—"}</td>
                     <td className={td}>
                       {row.openSpots} of {row.totalCapacity}
                     </td>

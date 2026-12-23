@@ -3,12 +3,13 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatEnumLabel, formatPersonName, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { momentFromWallClock, todayIn } from "@/lib/calendar-dates";
 
 export default async function AttendancePage() {
   const { organizationId } = await requirePermission("attendance:read");
-  const monthStart = new Date();
-  monthStart.setDate(1);
-  monthStart.setHours(0, 0, 0, 0);
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const monthStart = momentFromWallClock(`${todayIn(timeZone).slice(0, 7)}-01`, timeZone);
 
   const rows = await prisma.attendanceRecord.findMany({
     where: { organizationId },
@@ -41,7 +42,7 @@ export default async function AttendancePage() {
             <tbody>
               {rows.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-600">No attendance has been recorded yet.</td></tr> : rows.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.meetingDate)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.meetingDate, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900"><Link href={`/members/${row.member.id}`} className="font-semibold text-emerald-700 hover:underline">{formatPersonName(row.member)}</Link></td>
                   <td className="px-4 py-3 text-slate-900"><Link href={`/attendance/${row.id}`} className="text-emerald-700 hover:underline">{row.event?.title ?? formatText(row.meetingTitle, "General meeting")}</Link></td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.attendanceStatus)}</td>

@@ -19,6 +19,7 @@ const findFirstSession = vi.fn();
 const createSession = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     event: { findFirst: (...args: unknown[]) => findFirstEvent(...args) },
     meetingAttendanceSession: {
       findFirst: (...args: unknown[]) => findFirstSession(...args),

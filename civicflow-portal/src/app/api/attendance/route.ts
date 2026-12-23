@@ -2,20 +2,22 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, z } from "@/lib/validation";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
+import { momentFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const optionalId = z.union([z.string().min(1), z.literal(""), z.null()]).optional();
 const optionalText = (max: number) =>
   z.union([z.string().trim().max(max), z.literal(""), z.null()]).optional();
-const optionalDate = z.union([z.string().datetime(), z.literal(""), z.null()]).optional();
+const optionalDate = z.union([momentText, z.literal(""), z.null()]).optional();
 
 const attendanceSchema = z.object({
   memberId: z.string().min(1),
   eventId: optionalId,
   meetingId: optionalId,
   meetingTitle: optionalText(255),
-  meetingDate: z.string().datetime(),
+  meetingDate: momentText,
   attendanceStatus: z.enum(["PRESENT", "ABSENT", "EXCUSED", "LATE", "VIRTUAL"]),
   checkInTime: optionalDate,
   checkOutTime: optionalDate,
@@ -56,6 +58,7 @@ export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const { session, organizationId } = await requirePermission("attendance:write", "throw");
     const input = await parseJsonBody(request, attendanceSchema);
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const eventId = text(input.eventId);
     const meetingId = text(input.meetingId);
 
@@ -88,10 +91,10 @@ export async function POST(request: Request) {
         eventId,
         meetingId,
         meetingTitle: text(input.meetingTitle),
-        meetingDate: new Date(input.meetingDate),
+        meetingDate: momentFromInput(input.meetingDate, timeZone),
         attendanceStatus: input.attendanceStatus,
-        checkInTime: input.checkInTime ? new Date(input.checkInTime) : null,
-        checkOutTime: input.checkOutTime ? new Date(input.checkOutTime) : null,
+        checkInTime: input.checkInTime ? momentFromInput(input.checkInTime, timeZone) : null,
+        checkOutTime: input.checkOutTime ? momentFromInput(input.checkOutTime, timeZone) : null,
         notes: text(input.notes),
         recordedByUserId: session.userId,
       },

@@ -5,7 +5,8 @@ import { requireArchitecturalRequestResidentAccess } from "@/lib/hoa/architectur
 import { toResidentSafeArchitecturalRequest } from "@/lib/hoa/architectural-requests";
 import { prisma } from "@/lib/prisma";
 import { ResidentArchitecturalRequestActions } from "@/components/hoa/ResidentArchitecturalRequestActions";
-import { formatDateTime } from "@/lib/formatting";
+import { formatDate, formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: "Draft",
@@ -37,6 +38,7 @@ export default async function MemberArchitecturalRequestDetailPage({
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const { requestId } = await params;
   try {
@@ -70,8 +72,8 @@ export default async function MemberArchitecturalRequestDetailPage({
 
       <div className="rounded-xl border border-slate-200 bg-white p-5">
         <p className="text-sm text-slate-800">{safe.projectDescription}</p>
-        {safe.proposedStartDate ? <p className="mt-2 text-xs text-slate-500">Proposed start: {formatDateTime(safe.proposedStartDate)}</p> : null}
-        {safe.proposedCompletionDate ? <p className="mt-1 text-xs text-slate-500">Proposed completion: {formatDateTime(safe.proposedCompletionDate)}</p> : null}
+        {safe.proposedStartDate ? <p className="mt-2 text-xs text-slate-500">Proposed start: {formatDate(safe.proposedStartDate, timeZone)}</p> : null}
+        {safe.proposedCompletionDate ? <p className="mt-1 text-xs text-slate-500">Proposed completion: {formatDate(safe.proposedCompletionDate, timeZone)}</p> : null}
       </div>
 
       {safe.decisionSummary ? (
@@ -101,7 +103,7 @@ export default async function MemberArchitecturalRequestDetailPage({
             {safe.comments.map((c) => (
               <li key={c.id} className="border-t border-slate-100 pt-3 first:border-t-0 first:pt-0">
                 <p className="text-sm text-slate-800">{c.body}</p>
-                <p className="mt-1 text-xs text-slate-500">{formatDateTime(c.createdAt)}</p>
+                <p className="mt-1 text-xs text-slate-500">{formatDateTime(c.createdAt, timeZone)}</p>
               </li>
             ))}
           </ul>

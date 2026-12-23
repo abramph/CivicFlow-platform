@@ -3,6 +3,8 @@ import { FinanceError } from "@/lib/finance-errors";
 import { giftMoneySelect, netGift, sumNetGifts } from "./net-gift";
 import { ensureGivingRecordsAccessible } from "./module";
 import { monthlyRunRate } from "./finance-dashboard";
+import { addDays, calendarDay, inDays, inMoments, momentDay, yearDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-K (§52/§53) — giving reports as uniform { columns, rows }.
@@ -36,9 +38,10 @@ export interface ReportResult {
   rows: (string | number)[][];
 }
 
+/** Days ("2026-01-01"), the last one not included. */
 interface Range {
-  from: Date;
-  to: Date;
+  from: string;
+  to: string;
 }
 
 function money(value: number): string {
@@ -52,10 +55,12 @@ export async function runGivingReport(
   options: { fundId?: string | null } = {}
 ): Promise<ReportResult> {
   await ensureGivingRecordsAccessible(organizationId);
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const lastDay = addDays(range.to, -1);
   const baseWhere = {
     organizationId,
     voidedAt: null,
-    contributionDate: { gte: range.from, lt: range.to },
+    ...inDays("contributionDate", range.from, lastDay, timeZone),
     ...(options.fundId ? { fundId: options.fundId } : {}),
   };
 
@@ -67,7 +72,7 @@ export async function runGivingReport(
       });
       const byMonth = new Map<string, { total: number; count: number }>();
       for (const row of rows) {
-        const key = row.contributionDate.toISOString().slice(0, 7);
+        const key = calendarDay(row.contributionDate, timeZone).slice(0, 7);
         const bucket = byMonth.get(key) ?? { total: 0, count: 0 };
         bucket.total += netGift(row);
         bucket.count += 1;
@@ -153,7 +158,7 @@ export async function runGivingReport(
           schedule.frequency,
           money(monthlyRunRate(Number(schedule.amount), schedule.frequency)),
           schedule.status,
-          schedule.nextContributionDate?.toISOString().slice(0, 10) ?? "—",
+          schedule.nextContributionDate ? momentDay(schedule.nextContributionDate, timeZone) : "—",
         ]),
       };
     }
@@ -189,7 +194,7 @@ export async function runGivingReport(
           schedule.fund.name,
           money(Number(schedule.amount)),
           schedule.status,
-          schedule.updatedAt.toISOString().slice(0, 10),
+          momentDay(schedule.updatedAt, timeZone),
         ]),
       };
     }
@@ -197,7 +202,7 @@ export async function runGivingReport(
       const rows = await prisma.contribution.findMany({
         where: {
           organizationId,
-          refundedAt: { gte: range.from, lt: range.to },
+          ...inMoments("refundedAt", range.from, lastDay, timeZone),
           ...(options.fundId ? { fundId: options.fundId } : {}),
         },
         include: { fund: { select: { name: true } }, member: { select: { firstName: true, lastName: true } } },
@@ -209,7 +214,7 @@ export async function runGivingReport(
         columns: ["Number", "Date refunded", "Attribution", "Fund", "Original", "Refunded", "Reason"],
         rows: rows.map((row) => [
           row.contributionNumber ?? "—",
-          row.refundedAt?.toISOString().slice(0, 10) ?? "—",
+          row.refundedAt ? momentDay(row.refundedAt, timeZone) : "—",
           row.member ? `${row.member.firstName} ${row.member.lastName}`.trim() : (row.contributorName ?? "—"),
           row.fund?.name ?? "—",
           money(Number(row.amount)),
@@ -230,7 +235,7 @@ export async function runGivingReport(
         columns: ["Number", "Date", "Attribution", "Fund", "Method", "Amount"],
         rows: rows.map((row) => [
           row.contributionNumber ?? "—",
-          row.contributionDate.toISOString().slice(0, 10),
+          calendarDay(row.contributionDate, timeZone),
           row.anonymityMode === "PUBLICLY_ANONYMOUS" ? "(anonymous)" : row.member ? `${row.member.firstName} ${row.member.lastName}`.trim() : (row.contributorName ?? "—"),
           row.fund?.name ?? "—",
           row.paymentMethod ?? "—",
@@ -239,7 +244,8 @@ export async function runGivingReport(
       };
     }
     case "year-over-year": {
-      const thisYear = range.to.getUTCFullYear() - 1 >= range.from.getUTCFullYear() ? range.to.getUTCFullYear() : range.from.getUTCFullYear();
+      const [firstYear, toYear] = [range.from, range.to].map((day) => Number(day.slice(0, 4)));
+      const thisYear = toYear - 1 >= firstYear ? toYear : firstYear;
       const years = [thisYear - 2, thisYear - 1, thisYear];
       const rows: (string | number)[][] = [];
       for (const year of years) {
@@ -247,7 +253,7 @@ export async function runGivingReport(
           where: {
             organizationId,
             voidedAt: null,
-            contributionDate: { gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) },
+            ...inDays("contributionDate", ...yearDays(year), timeZone),
             ...(options.fundId ? { fundId: options.fundId } : {}),
           },
           select: { ...giftMoneySelect },

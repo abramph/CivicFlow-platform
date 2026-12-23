@@ -211,7 +211,7 @@ export async function buildFamilyAgreementStatusReportData(
   // buildReportInfo doesn't know about this report's own extra filter surface
   // beyond what VolunteerReportFilters already covers; nothing additional to
   // merge in today since this report adds no report-specific filter fields.
-  info.appliedFilters = describeAppliedFilters(filters);
+  info.appliedFilters = describeAppliedFilters(filters, info.organizationTimezone);
 
   return { info, summary, rows };
 }

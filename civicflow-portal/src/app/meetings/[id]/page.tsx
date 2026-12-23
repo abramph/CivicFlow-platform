@@ -9,9 +9,11 @@ import { formatDateTime, formatEnumLabel, formatText } from "@/lib/formatting";
 import { getOrganizationLabAccess } from "@/lib/labs/access";
 import { getMeetingMinutesVersions } from "@/lib/meeting-minutes";
 import { getRsvpMode } from "@/lib/event-rsvp";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MeetingDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId, can } = await requirePermission("meetings:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const meeting = await prisma.meeting.findFirst({
     where: { id, organizationId },
@@ -73,7 +75,7 @@ export default async function MeetingDetailPage({ params }: { params: Promise<{ 
     <main className="space-y-6">
       <PageHeader title={meeting.title} description="Meeting details and attendance summary." actions={actions} />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Date" value={formatDateTime(meeting.meetingDate)} />
+        <StatCard label="Date" value={formatDateTime(meeting.meetingDate, timeZone)} />
         <StatCard label="Status" value={formatEnumLabel(meeting.status)} />
         <StatCard label="Type" value={formatText(meeting.meetingType, "Not set")} />
         <StatCard label="Location" value={formatText(meeting.location, "No location")} />
@@ -147,7 +149,7 @@ export default async function MeetingDetailPage({ params }: { params: Promise<{ 
                       </Link>
                     </td>
                     <td className="px-4 py-3 text-slate-900">{formatEnumLabel(rsvp.status)}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -170,7 +172,7 @@ export default async function MeetingDetailPage({ params }: { params: Promise<{ 
                     <td className="px-4 py-3 text-slate-900">{rsvp.household.displayName}</td>
                     <td className="px-4 py-3 text-slate-900">{rsvp.attendeeCount}</td>
                     <td className="px-4 py-3 text-slate-900">{formatEnumLabel(rsvp.status)}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>

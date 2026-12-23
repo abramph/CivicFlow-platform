@@ -2,10 +2,11 @@ import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { activePlans, planLabel } from "@/lib/plans";
-import { formatDate, formatEnumLabel } from "@/lib/formatting";
+import { formatEnumLabel, formatMomentDate } from "@/lib/formatting";
 import { listOrganizations, type OrganizationSortField } from "@/lib/platform-operations/organizations";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
 import { Breadcrumbs, Pagination, StatusPill, EmptyState } from "@/components/admin/OperationsUI";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200";
@@ -159,7 +160,7 @@ export default async function PlatformOrganizationsPage({
                     <td className="px-4 py-3 text-slate-900">{org.activeMemberCount}</td>
                     <td className="px-4 py-3 text-slate-900">{org.smsAddOnActive ? "Enabled" : "—"}</td>
                     <td className="px-4 py-3"><StatusPill status={org.health} /></td>
-                    <td className="px-4 py-3 text-slate-700">{formatDate(org.createdAt)}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatMomentDate(org.createdAt, PLATFORM_TIME_ZONE)}</td>
                   </tr>
                 ))}
               </tbody>

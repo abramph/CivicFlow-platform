@@ -44,6 +44,8 @@ vi.mock("@/lib/prisma", () => ({
     duesAdjustment: { create: (...a: unknown[]) => createDuesAdjustmentPrisma(...a) },
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
+        $executeRaw: async () => 0,
+        $queryRaw: async () => [],
         duesAdjustment: { create: (...a: unknown[]) => createDuesAdjustmentPrisma(...a) },
         duesCharge: { update: (...a: unknown[]) => updateDuesCharge(...a) },
       }),

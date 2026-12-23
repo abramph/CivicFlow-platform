@@ -23,6 +23,7 @@ const createOrgMember = vi.fn();
 const findFirstCategory = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     orgMember: {
       count: (...a: unknown[]) => countOrgMember(...a),
       findMany: (...a: unknown[]) => findManyOrgMember(...a),

@@ -5,6 +5,7 @@ import { Breadcrumbs, EmptyState } from "@/components/admin/OperationsUI";
 import { formatDateTime } from "@/lib/formatting";
 import { prisma } from "@/lib/prisma";
 import { getLabEnrollmentHistory } from "@/lib/platform-operations/labs";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 export default async function LabEnrollmentHistoryPage({
   params,
@@ -45,7 +46,7 @@ export default async function LabEnrollmentHistoryPage({
               <li key={event.id} className="rounded-lg border border-slate-200 px-4 py-3 text-sm">
                 <p className="font-medium text-slate-900">{event.action}</p>
                 <p className="text-xs text-slate-600">
-                  {formatDateTime(event.createdAt)} · {event.actorEmail ?? "system"}
+                  {formatDateTime(event.createdAt, PLATFORM_TIME_ZONE)} · {event.actorEmail ?? "system"}
                 </p>
                 {event.metadata ? (
                   <pre className="mt-2 overflow-x-auto rounded-md bg-slate-50 p-2 text-xs text-slate-700">

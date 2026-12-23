@@ -5,7 +5,9 @@ import { getPtaParentDuesSummary } from "@/lib/labs/pta/parent-dues";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { StatusPill, EmptyState } from "@/components/admin/OperationsUI";
 import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
-import { formatDateTime } from "@/lib/formatting";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { formatDate, formatEnumLabel } from "@/lib/formatting";
 import { PtaReportPaymentForm } from "@/components/labs/pta/PtaReportPaymentForm";
 import type { PtaParentDuesChargeSummary } from "@/lib/labs/pta/parent-dues";
 
@@ -32,12 +34,12 @@ function centsToDollars(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-function ChargeCard({ charge, title }: { charge: PtaParentDuesChargeSummary; title: string }) {
+function ChargeCard({ charge, title, timeZone }: { charge: PtaParentDuesChargeSummary; title: string; timeZone: string }) {
   return (
     <SectionCard title={title}>
       <div className="mb-4 flex items-center gap-3">
         <StatusPill status={STATUS_TONE[charge.status] ?? "unknown"} label={STATUS_LABELS[charge.status] ?? charge.status} />
-        <span className="text-sm text-slate-600">Due {formatDateTime(charge.dueDate)}</span>
+        <span className="text-sm text-slate-600">Due {formatDate(charge.dueDate, timeZone)}</span>
       </div>
       <div className="grid gap-4 md:grid-cols-3">
         <StatCard label="Amount due" value={centsToDollars(charge.amountDueCents)} />
@@ -51,8 +53,8 @@ function ChargeCard({ charge, title }: { charge: PtaParentDuesChargeSummary; tit
           <ul className="divide-y divide-slate-100 text-sm">
             {charge.payments.map((p) => (
               <li key={p.id} className="flex items-center justify-between py-2">
-                <span className="text-slate-900">{centsToDollars(p.amountCents)} via {p.method}</span>
-                <span className="text-slate-500">{formatDateTime(p.paymentDate)}</span>
+                <span className="text-slate-900">{centsToDollars(p.amountCents)} via {formatEnumLabel(p.method)}{p.returnedCents > 0 ? ` — ${centsToDollars(p.returnedCents)} refunded or reversed` : ""}</span>
+                <span className="text-slate-500">{formatDate(p.paymentDate, timeZone)}</span>
               </li>
             ))}
           </ul>
@@ -113,6 +115,7 @@ export default async function PtaMembershipPage() {
     );
   }
 
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const summary = await getPtaParentDuesSummary(organizationId, adult.householdId);
 
   return (
@@ -126,16 +129,22 @@ export default async function PtaMembershipPage() {
       {!summary.hasBillingIdentity ? (
         <EmptyState title="Membership not yet set up" description="Your household doesn't have a dues record yet — contact your PTA officer." />
       ) : summary.currentCharge ? (
-        <ChargeCard charge={summary.currentCharge} title="Current dues" />
+        <ChargeCard charge={summary.currentCharge} title="Current dues" timeZone={timeZone} />
       ) : (
         <SectionCard title="Current dues">
           <EmptyState title="No dues charge yet" description="Your PTA hasn't created a dues charge for your household this year. Check back later or contact your PTA officer." />
         </SectionCard>
       )}
 
+      {summary.creditCents > 0 ? (
+        <p className="text-sm text-slate-700">Credit on your account: {centsToDollars(summary.creditCents)}. The treasurer can use it for a charge.</p>
+      ) : null}
+
       {summary.hasBillingIdentity && summary.currentCharge ? (
         <SectionCard title="Payment options" description="Open a payment option below, or report a payment you already made another way.">
-          {summary.onlinePaymentLinkSlug ? (
+          {summary.cardDuesNotice ? (
+            <p className="mb-4 text-sm text-slate-700">{summary.cardDuesNotice} If you have paid already, let us know below.</p>
+          ) : summary.onlinePaymentLinkSlug ? (
             <a
               href={`/pay/${summary.onlinePaymentLinkSlug}`}
               className="inline-block rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800"
@@ -158,7 +167,7 @@ export default async function PtaMembershipPage() {
         <SectionCard title="Prior periods">
           <div className="space-y-4">
             {summary.priorCharges.map((charge) => (
-              <ChargeCard key={charge.id} charge={charge} title={charge.periodStart ? `${new Date(charge.periodStart).getFullYear()} membership` : "Prior membership"} />
+              <ChargeCard key={charge.id} charge={charge} title={charge.periodStart ? `${calendarDay(charge.periodStart, timeZone).slice(0, 4)} membership` : "Prior membership"} timeZone={timeZone} />
             ))}
           </div>
         </SectionCard>

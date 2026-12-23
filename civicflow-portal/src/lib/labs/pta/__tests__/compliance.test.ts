@@ -37,11 +37,11 @@ beforeEach(() => {
 
 describe("deriveComplianceStatus (§22 dashboard)", () => {
   it("derives all four states and never stores them", () => {
-    expect(deriveComplianceStatus({ isApplicable: false, dueDate: new Date("2020-01-01") }, NOW)).toBe("NOT_APPLICABLE");
-    expect(deriveComplianceStatus({ isApplicable: true, dueDate: new Date("2026-08-01") }, NOW)).toBe("OVERDUE");
-    expect(deriveComplianceStatus({ isApplicable: true, dueDate: new Date("2026-09-01") }, NOW)).toBe("DUE_SOON");
-    expect(deriveComplianceStatus({ isApplicable: true, dueDate: new Date("2026-12-01") }, NOW)).toBe("COMPLIANT");
-    expect(deriveComplianceStatus({ isApplicable: true, dueDate: null }, NOW)).toBe("COMPLIANT");
+    expect(deriveComplianceStatus({ isApplicable: false, dueDate: new Date("2020-01-01") }, "America/New_York", NOW)).toBe("NOT_APPLICABLE");
+    expect(deriveComplianceStatus({ isApplicable: true, dueDate: new Date("2026-08-01") }, "America/New_York", NOW)).toBe("OVERDUE");
+    expect(deriveComplianceStatus({ isApplicable: true, dueDate: new Date("2026-09-01") }, "America/New_York", NOW)).toBe("DUE_SOON");
+    expect(deriveComplianceStatus({ isApplicable: true, dueDate: new Date("2026-12-01") }, "America/New_York", NOW)).toBe("COMPLIANT");
+    expect(deriveComplianceStatus({ isApplicable: true, dueDate: null }, "America/New_York", NOW)).toBe("COMPLIANT");
   });
 });
 

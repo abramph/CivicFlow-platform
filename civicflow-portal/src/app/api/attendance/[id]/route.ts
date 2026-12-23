@@ -2,19 +2,21 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, z } from "@/lib/validation";
+import { momentFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const optionalId = z.union([z.string().min(1), z.literal(""), z.null()]).optional();
 const optionalText = (max: number) =>
   z.union([z.string().trim().max(max), z.literal(""), z.null()]).optional();
-const optionalDate = z.union([z.string().datetime(), z.literal(""), z.null()]).optional();
+const optionalDate = z.union([momentText, z.literal(""), z.null()]).optional();
 
 const updateAttendanceSchema = z.object({
   memberId: z.string().min(1).optional(),
   eventId: optionalId,
   meetingId: optionalId,
   meetingTitle: optionalText(255),
-  meetingDate: z.string().datetime().optional(),
+  meetingDate: momentText.optional(),
   attendanceStatus: z.enum(["PRESENT", "ABSENT", "EXCUSED", "LATE", "VIRTUAL"]).optional(),
   checkInTime: optionalDate,
   checkOutTime: optionalDate,
@@ -49,6 +51,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const { session, organizationId } = await requirePermission("attendance:write", "throw");
     const { id } = await params;
     const input = await parseJsonBody(request, updateAttendanceSchema);
+    const timeZone = await getOrganizationTimeZone(organizationId);
 
     const existing = await prisma.attendanceRecord.findFirst({ where: { id, organizationId } });
     if (!existing) return Response.json({ ok: false, error: "Attendance record not found" }, { status: 404 });
@@ -85,10 +88,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         ...(input.eventId !== undefined ? { eventId } : {}),
         ...(input.meetingId !== undefined ? { meetingId } : {}),
         ...(input.meetingTitle !== undefined ? { meetingTitle: text(input.meetingTitle) } : {}),
-        ...(input.meetingDate !== undefined ? { meetingDate: new Date(input.meetingDate) } : {}),
+        ...(input.meetingDate !== undefined ? { meetingDate: momentFromInput(input.meetingDate, timeZone) } : {}),
         ...(input.attendanceStatus !== undefined ? { attendanceStatus: input.attendanceStatus } : {}),
-        ...(input.checkInTime !== undefined ? { checkInTime: input.checkInTime ? new Date(input.checkInTime) : null } : {}),
-        ...(input.checkOutTime !== undefined ? { checkOutTime: input.checkOutTime ? new Date(input.checkOutTime) : null } : {}),
+        ...(input.checkInTime !== undefined ? { checkInTime: input.checkInTime ? momentFromInput(input.checkInTime, timeZone) : null } : {}),
+        ...(input.checkOutTime !== undefined ? { checkOutTime: input.checkOutTime ? momentFromInput(input.checkOutTime, timeZone) : null } : {}),
         ...(input.notes !== undefined ? { notes: text(input.notes) } : {}),
         ...(correctionReason !== undefined ? { correctionReason } : {}),
         method: "MANUAL",

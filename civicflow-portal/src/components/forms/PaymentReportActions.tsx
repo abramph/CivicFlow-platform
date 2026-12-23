@@ -2,26 +2,29 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { isOverpayment, OverpaymentNotice } from "@/components/forms/OverpaymentNotice";
 
 export function PaymentReportActions({ reportId }: { reportId: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [overpayment, setOverpayment] = useState<string | null>(null);
   const [showReject, setShowReject] = useState(false);
   const [rejectionReason, setRejectionReason] = useState("");
 
-  async function approve() {
+  async function approve(confirmOverpayment = false) {
     setBusy(true);
     setError(null);
     try {
       const response = await fetch(`/api/admin/payment-reports/${reportId}/approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ confirmOverpayment }),
       });
       const payload = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (!response.ok || !payload?.ok) {
-        setError(payload?.error || "Failed to approve payment report.");
+        if (isOverpayment(payload)) setOverpayment(payload?.error ?? "");
+        else setError(payload?.error || "Failed to approve payment report.");
         return;
       }
       router.refresh();
@@ -82,6 +85,10 @@ export function PaymentReportActions({ reportId }: { reportId: string }) {
     );
   }
 
+  if (overpayment !== null) {
+    return <OverpaymentNotice message={overpayment} busy={busy} onConfirm={() => approve(true)} onCancel={() => setOverpayment(null)} />;
+  }
+
   return (
     <div className="flex flex-col gap-2">
       {error ? <p className="text-xs text-red-700">{error}</p> : null}
@@ -89,7 +96,7 @@ export function PaymentReportActions({ reportId }: { reportId: string }) {
         <button
           type="button"
           disabled={busy}
-          onClick={approve}
+          onClick={() => approve()}
           className="rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:bg-slate-400"
         >
           {busy ? "Approving..." : "Approve"}

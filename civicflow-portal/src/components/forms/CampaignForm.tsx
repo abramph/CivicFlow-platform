@@ -20,11 +20,6 @@ type CampaignFormProps = {
 const fieldClassName =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200";
 
-function toIsoDate(value: string) {
-  if (!value) return null;
-  return new Date(`${value}T00:00:00`).toISOString();
-}
-
 export function CampaignForm({ mode, campaign }: CampaignFormProps) {
   const router = useRouter();
   const [form, setForm] = useState({
@@ -53,10 +48,10 @@ export function CampaignForm({ mode, campaign }: CampaignFormProps) {
       return;
     }
 
-    const startDate = toIsoDate(form.startDate);
-    const endDate = toIsoDate(form.endDate);
+    const startDate = form.startDate || null;
+    const endDate = form.endDate || null;
 
-    if (startDate && endDate && new Date(endDate) < new Date(startDate)) {
+    if (startDate && endDate && endDate < startDate) {
       setSaving(false);
       setError("End date must be on or after the start date.");
       return;

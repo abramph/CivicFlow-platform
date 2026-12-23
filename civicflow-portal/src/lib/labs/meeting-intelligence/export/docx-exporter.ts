@@ -1,5 +1,6 @@
 import { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import type { MinutesExportInput } from "./types";
+import { formatDateTime } from "@/lib/calendar-dates";
 
 function bulletParagraphs(items: string[]): Paragraph[] {
   if (items.length === 0) return [new Paragraph({ children: [new TextRun({ text: "(none recorded)", italics: true })] })];
@@ -28,7 +29,7 @@ export async function exportMinutesToDocx(input: MinutesExportInput): Promise<Bu
         new Paragraph({
           children: [
             new TextRun({
-              text: `Approved${input.approvedByName ? ` by ${input.approvedByName}` : ""}${input.approvedAt ? ` on ${new Date(input.approvedAt).toLocaleString()}` : ""}.`,
+              text: `Approved${input.approvedByName ? ` by ${input.approvedByName}` : ""}${input.approvedAt ? ` on ${formatDateTime(input.approvedAt, input.timeZone)}` : ""}.`,
               italics: true,
             }),
           ],
@@ -43,7 +44,7 @@ export async function exportMinutesToDocx(input: MinutesExportInput): Promise<Bu
         children: [
           new Paragraph({ text: input.organizationName, heading: HeadingLevel.HEADING_3 }),
           new Paragraph({ text: input.meetingTitle, heading: HeadingLevel.HEADING_1 }),
-          new Paragraph({ text: input.meetingDate ? new Date(input.meetingDate).toLocaleString() : "Date not recorded" }),
+          new Paragraph({ text: input.meetingDate ? formatDateTime(input.meetingDate, input.timeZone) : "Date not recorded" }),
           new Paragraph({ text: "" }),
           ...watermarkParagraphs,
           ...approvalParagraphs,

@@ -3,6 +3,8 @@ import { toWinAnsiSafe } from "@/lib/pdf-text";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { prisma } from "@/lib/prisma";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const PAGE_WIDTH = 612;
 const PAGE_HEIGHT = 792;
@@ -30,6 +32,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     });
     if (!minutes) return Response.json({ ok: false, error: "No approved minutes version found." }, { status: 404 });
 
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const pdf = await PDFDocument.create();
     const font = await pdf.embedFont(StandardFonts.Helvetica);
     const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
@@ -69,11 +72,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     y -= 4;
     writeLine(minutes.title, { size: 16, useBold: true });
     writeLine(
-      `${minutes.meeting.title} — ${minutes.meeting.meetingDate.toLocaleDateString("en-US", { dateStyle: "long" })}${minutes.meeting.location ? ` — ${minutes.meeting.location}` : ""}`,
+      `${minutes.meeting.title} — ${formatMomentDate(minutes.meeting.meetingDate, timeZone, undefined, { dateStyle: "long" })}${minutes.meeting.location ? ` — ${minutes.meeting.location}` : ""}`,
       { gray: true }
     );
     writeLine(
-      `Version ${minutes.version} · Approved${minutes.approvedAt ? ` ${minutes.approvedAt.toLocaleDateString("en-US", { dateStyle: "long" })}` : ""}${minutes.approvedByUser ? ` by ${minutes.approvedByUser.displayName ?? minutes.approvedByUser.email}` : ""}${minutes.status === "SUPERSEDED" ? " · Superseded by a later version" : ""}`,
+      `Version ${minutes.version} · Approved${minutes.approvedAt ? ` ${formatMomentDate(minutes.approvedAt, timeZone, undefined, { dateStyle: "long" })}` : ""}${minutes.approvedByUser ? ` by ${minutes.approvedByUser.displayName ?? minutes.approvedByUser.email}` : ""}${minutes.status === "SUPERSEDED" ? " · Superseded by a later version" : ""}`,
       { gray: true }
     );
     y -= 10;

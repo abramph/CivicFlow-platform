@@ -123,11 +123,13 @@ export function ExpenditureFilterForm({
  * exists to link into; the generic route omits it, so reimbursement-origin
  * rows still show their badge but without a dead-end link. */
 export function ExpenditureLedgerTable({
+  timeZone,
   rows,
   basePath,
   reimbursementsBasePath,
   showCommitteeColumn,
 }: {
+  timeZone: string;
   rows: ExpenditureRow[];
   basePath: string;
   reimbursementsBasePath?: string;
@@ -177,7 +179,7 @@ export function ExpenditureLedgerTable({
           ) : (
             rows.map((row) => (
               <tr key={row.id} className="border-t border-slate-100">
-                <td className="px-4 py-3 text-slate-900">{formatDate(row.date)}</td>
+                <td className="px-4 py-3 text-slate-900">{formatDate(row.date, timeZone)}</td>
                 <td className="px-4 py-3 text-slate-900">
                   <Link href={`${basePath}/${row.id}`} className="font-semibold text-emerald-700 hover:underline">
                     {formatText(row.vendor, "Direct expense")}

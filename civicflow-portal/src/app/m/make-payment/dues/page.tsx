@@ -2,6 +2,7 @@ import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { DuesCheckoutButton } from "@/components/app/DuesCheckoutButton";
 import { filterPayableMethods, PayableMethodsList } from "@/components/app/PayableMethodsList";
+import { cardDuesRefusal } from "@/lib/card-dues";
 import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { findActivePaymentLink } from "@/lib/payment-links";
 import { derivePaymentNature, resolveCoverageDisplayPolicy } from "@/lib/payments/cost-policy";
@@ -22,7 +23,8 @@ export default async function MemberPayDuesInAdvancePage({ searchParams }: { sea
   // COST-POLICY v2 (§8): dues are a FIXED OBLIGATION — the surface follows
   // the org's policy through the same resolver as the checkout route. With
   // v2 disabled this is FEE-COVER-C's optional offer, unchanged.
-  const [paymentLink, paymentMethods, displayPolicy] = await Promise.all([
+  const [cardRefusal, paymentLink, paymentMethods, displayPolicy] = await Promise.all([
+    cardDuesRefusal(memberSession.organizationId),
     findActivePaymentLink({ organizationId: memberSession.organizationId, linkType: "DUES" }),
     prisma.paymentMethodConfig.findMany({
       where: { organizationId: memberSession.organizationId, isActive: true },
@@ -59,6 +61,8 @@ export default async function MemberPayDuesInAdvancePage({ searchParams }: { sea
           minAmount={paymentLink.minAmount ? Number(paymentLink.minAmount) : 1}
           coverage={coverage}
         />
+      ) : cardRefusal ? (
+        <p className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">{cardRefusal}</p>
       ) : null}
 
       <PayableMethodsList methods={filterPayableMethods(paymentMethods)} />

@@ -7,7 +7,7 @@ import { formatCurrency } from "@/lib/formatting";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
 
 export default async function DuesPage() {
-  const { organizationId, session } = await requirePermission("dues:read");
+  const { organizationId, session, can } = await requirePermission("dues:read");
   const terminology = getVerticalTerminology(session.primaryVertical ?? "COMMUNITY");
 
   const [accountCount, chargeSummary, paymentSummary, duesCategories, membershipCategories, outstandingCents] =
@@ -20,7 +20,7 @@ export default async function DuesPage() {
       }),
       prisma.duesPayment.aggregate({
         where: { organizationId, voidedAt: null },
-        _sum: { amount: true },
+        _sum: { amount: true, returnedAmount: true },
         _count: { id: true },
       }),
       prisma.category.count({
@@ -47,7 +47,7 @@ export default async function DuesPage() {
       <div className="grid gap-4 md:grid-cols-4">
         <StatCard label="Dues Accounts" value={accountCount} />
         <StatCard label="Charges" value={chargeSummary._count.id} helper={formatCurrency(chargeSummary._sum.amountDue)} />
-        <StatCard label="Payments" value={paymentSummary._count.id} helper={formatCurrency(paymentSummary._sum.amount)} />
+        <StatCard label="Payments" value={paymentSummary._count.id} helper={`${formatCurrency(Number(paymentSummary._sum.amount ?? 0) - Number(paymentSummary._sum.returnedAmount ?? 0))} less refunds and reversals`} />
         <StatCard label="Outstanding" value={formatCurrency(outstandingCents / 100)} />
       </div>
 
@@ -77,6 +77,12 @@ export default async function DuesPage() {
             <p className="text-sm font-semibold text-slate-950">Generate Dues Charges</p>
             <p className="mt-2 text-sm text-slate-700">Accrue missing dues from join dates and run delinquency evaluation.</p>
           </Link>
+          {can("dues:write") ? (
+            <Link href="/dues/balance-check" className="rounded-xl border border-slate-300 bg-white p-4 hover:bg-slate-50">
+              <p className="text-sm font-semibold text-slate-950">Dues Balance Check</p>
+              <p className="mt-2 text-sm text-slate-700">Work every balance out again from the records and list differences.</p>
+            </Link>
+          ) : null}
         </div>
       </SectionCard>
     </main>

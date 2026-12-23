@@ -24,6 +24,7 @@ const findManyEventRsvp = vi.fn();
 const findManyPtaEventRsvp = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     event: { findFirst: (...a: unknown[]) => findFirstEvent(...a), update: (...a: unknown[]) => updateEventPrisma(...a) },
     organization: { findUnique: (...a: unknown[]) => findUniqueOrganization(...a) },
     eventRsvp: { findMany: (...a: unknown[]) => findManyEventRsvp(...a) },

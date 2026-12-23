@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { listOpenActionItems } from "@/lib/meeting-operations";
 import { getTransitionDetail } from "./transitions";
+import { formatDate, formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * PTA Vertical 2.0, PR PTA-F — Transition Packet data (§14). Pure data
@@ -26,6 +28,7 @@ export async function collectTransitionPacketData(
   viewer: { canViewConcerns: boolean }
 ): Promise<{ title: string; subtitle: string; sections: PacketSection[] }> {
   const transition = await getTransitionDetail(organizationId, transitionId);
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const now = new Date();
   const in90Days = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
 
@@ -107,7 +110,7 @@ export async function collectTransitionPacketData(
         ? ["No current governing documents. Publish bylaws in Bylaws & Policies."]
         : governanceDocs.map(
             (doc) =>
-              `${doc.title} — v${doc.version} (${doc.docType.replaceAll("_", " ").toLowerCase()})${doc.effectiveDate ? `, effective ${doc.effectiveDate.toLocaleDateString("en-US")}` : ""}`
+              `${doc.title} — v${doc.version} (${doc.docType.replaceAll("_", " ").toLowerCase()})${doc.effectiveDate ? `, effective ${formatDate(doc.effectiveDate, timeZone)}` : ""}`
           ),
   });
 
@@ -117,7 +120,7 @@ export async function collectTransitionPacketData(
       decisions.length === 0
         ? ["No numbered decisions on record."]
         : decisions.map(
-            (decision) => `#${decision.decisionNumber} — ${decision.text}${decision.decidedAt ? ` (${decision.decidedAt.toLocaleDateString("en-US")})` : ""}`
+            (decision) => `#${decision.decisionNumber} — ${decision.text}${decision.decidedAt ? ` (${formatMomentDate(decision.decidedAt, timeZone)})` : ""}`
           ),
   });
 
@@ -130,16 +133,16 @@ export async function collectTransitionPacketData(
             .slice(0, 30)
             .map(
               (item) =>
-                `${item.title}${item.committee ? ` [${item.committee.name}]` : ""}${item.dueDate ? ` — due ${item.dueDate.toLocaleDateString("en-US")}` : ""} (${item.status.replaceAll("_", " ").toLowerCase()})`
+                `${item.title}${item.committee ? ` [${item.committee.name}]` : ""}${item.dueDate ? ` — due ${formatDate(item.dueDate, timeZone)}` : ""} (${item.status.replaceAll("_", " ").toLowerCase()})`
             ),
   });
 
   sections.push({
     title: "Upcoming (next 90 days)",
     lines: [
-      ...upcomingMeetings.map((meeting) => `Meeting: ${meeting.title} — ${meeting.meetingDate.toLocaleDateString("en-US")}`),
+      ...upcomingMeetings.map((meeting) => `Meeting: ${meeting.title} — ${formatMomentDate(meeting.meetingDate, timeZone)}`),
       ...upcomingEvents.map(
-        (event) => `Event: ${event.title}${event.startAt ? ` — ${event.startAt.toLocaleDateString("en-US")}` : ""}${event.location ? ` @ ${event.location}` : ""}`
+        (event) => `Event: ${event.title}${event.startAt ? ` — ${formatMomentDate(event.startAt, timeZone)}` : ""}${event.location ? ` @ ${event.location}` : ""}`
       ),
       ...(upcomingMeetings.length === 0 && upcomingEvents.length === 0 ? ["Nothing scheduled in the next 90 days."] : []),
     ],

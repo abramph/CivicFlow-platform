@@ -6,6 +6,7 @@ import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatPersonName, formatText } from "@/lib/formatting";
 import { formatSmsOptInMethod } from "@/lib/sms-consent-text";
 import { maskPhone } from "@/lib/sms-otp";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** Best-effort public origin from proxy headers, same approach as the Twilio webhook's signature check. */
 async function getPublicOrigin(): Promise<string> {
@@ -17,6 +18,7 @@ async function getPublicOrigin(): Promise<string> {
 
 export default async function SmsConsentPage() {
   const { organizationId } = await requirePermission("sms_consent:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   const [members, origin] = await Promise.all([
     prisma.orgMember.findMany({
@@ -132,8 +134,8 @@ export default async function SmsConsentPage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(member.smsOptInDate)}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(member.smsOptOutDate)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(member.smsOptInDate, timeZone)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(member.smsOptOutDate, timeZone)}</td>
                     <td className="px-4 py-3 text-slate-900">{formatText(formatSmsOptInMethod(member.smsOptInMethod))}</td>
                   </tr>
                 ))

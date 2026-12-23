@@ -1,8 +1,10 @@
 import type { PaymentImportSourceType, Prisma } from "@prisma/client";
+import { calendarDay, isDay, momentDay, storedDay, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
-import { applyPaymentToCharge, lockDuesCharge } from "@/lib/dues-payments";
+import { recordDuesPayment } from "@/lib/dues-payments";
 import { isValidEmail } from "@/lib/email";
 import { ValidationError } from "@/lib/validation";
 
@@ -126,6 +128,26 @@ export async function matchPaymentImportItem(organizationId: string, input: {
   return { memberId: null, confidence: 0 };
 }
 
+/** The day a payment file names. Files write it in many ways, always as the day alone or with a clock. */
+export function readImportedDay(text: string, timeZone: string, now = new Date()): string {
+  const value = text.trim();
+  if (!value) return todayIn(timeZone, now);
+  // An exact moment (with a zone) is the day it was for the organization.
+  if (/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/.test(value)) return calendarDay(value, timeZone);
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(value);
+  const american = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?!\d)/.exec(value);
+  const parts = iso ? [iso[1], iso[2], iso[3]] : american ? [american[3].padStart(4, "20"), american[1], american[2]] : null;
+  if (parts) {
+    const day = `${parts[0]}-${parts[1].padStart(2, "0")}-${parts[2].padStart(2, "0")}`;
+    if (isDay(day)) return day;
+  } else {
+    // "Mar 5, 2026": written and read back as UTC, so the server's own clock plays no part.
+    const date = new Date(`${value} UTC`);
+    if (!Number.isNaN(date.getTime())) return momentDay(date, "UTC");
+  }
+  throw new ValidationError(`The date "${value}" can't be read. Use month/day/year.`);
+}
+
 export async function buildPaymentImportItemData(organizationId: string, sourceType: PaymentImportSourceType, row: Record<string, string>) {
   const payerName = findValue(row, ["payer name", "name", "customer", "sender", "from"]);
   const payerEmail = findValue(row, ["payer email", "email", "sender email"]);
@@ -134,12 +156,13 @@ export async function buildPaymentImportItemData(organizationId: string, sourceT
   const externalTransactionId = findValue(row, ["transaction id", "transaction", "id", "reference", "confirmation"]);
   const amountText = findValue(row, ["amount", "gross", "net", "total"]).replace(/[$,]/g, "");
   const dateText = findValue(row, ["date", "transaction date", "created", "paid at"]);
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const match = await matchPaymentImportItem(organizationId, { payerName, payerEmail, payerPhone, memo });
 
   return {
     sourceType,
     externalTransactionId: externalTransactionId || null,
-    transactionDate: dateText ? new Date(dateText) : new Date(),
+    transactionDate: storedDay(readImportedDay(dateText, timeZone)),
     payerName: payerName || null,
     payerEmail: payerEmail || null,
     payerPhone: payerPhone || null,
@@ -162,6 +185,7 @@ export async function postPaymentImportItem(input: {
   campaignId?: string | null;
   eventId?: string | null;
   receiptRequested?: boolean;
+  confirmOverpayment?: boolean;
 }) {
   const item = await prisma.paymentImportItem.findFirst({
     where: { id: input.itemId, organizationId: input.organizationId },
@@ -191,22 +215,23 @@ export async function postPaymentImportItem(input: {
         data: { verificationStatus: "POSTED", postedAs: "DUES_PAYMENT" },
       });
       if (claim.count !== 1) throw new Error("Import item has already been posted or is no longer verified");
-      // Lock the charge before the payment refers to it (see recordDuesPayment).
-      if (charge && !(await lockDuesCharge(tx, input.organizationId, charge.id))) throw new Error("Dues charge not found in organization");
-      const row = await tx.duesPayment.create({
-        data: {
+      const row = await recordDuesPayment(
+        {
           organizationId: input.organizationId,
           memberId,
           duesChargeId: charge?.id ?? null,
           duesAccountId: charge?.duesAccountId ?? null,
-          amount: item.amount,
+          amount: Number(item.amount),
           paymentDate: item.transactionDate,
           method,
           reference: item.externalTransactionId,
           notes: item.memo,
+          createdByUserId: input.actorUserId,
+          charge,
+          overpaymentConfirmed: input.confirmOverpayment === true,
         },
-      });
-      if (charge) await applyPaymentToCharge(tx, input.organizationId, charge.id, item.amount);
+        tx
+      );
       await tx.paymentImportItem.update({
         where: { id: item.id },
         data: { verificationStatus: "POSTED", postedAs: "DUES_PAYMENT", postedDuesPaymentId: row.id, matchedMemberId: memberId, matchedDuesChargeId: charge?.id ?? item.matchedDuesChargeId, reviewedByUserId: input.actorUserId ?? null, reviewedAt: new Date() },

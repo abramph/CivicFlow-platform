@@ -2,7 +2,7 @@ import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
-import { formatDate } from "@/lib/formatting";
+import { formatMomentDate } from "@/lib/formatting";
 import { getPlan, isPaidPlan, resolvePricingVertical } from "@/lib/plans";
 import { ManageBillingButton } from "@/components/app/BillingActions";
 import { BillingPlans } from "@/components/app/BillingPlans";
@@ -11,6 +11,7 @@ import { checkMemberLimit, getOrgPlan, getTrialStatus } from "@/lib/plan-gate";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 import { getAdminSeatSummary } from "@/lib/admin-seats";
 import { SUPPORT_EMAIL } from "@/lib/brand";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 type SearchParams = Promise<{ success?: string }>;
 
@@ -25,6 +26,7 @@ export default async function BillingSettingsPage({
   // must stay reachable for a trial-expired/unsubscribed organization so the
   // owner can actually see pricing and subscribe.
   const { organizationId, role, can } = await requirePermission("billing:read", "redirect", { skipEntitlementGate: true });
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   const [organization, subscription, memberCheck, trial, adminSeats, effectivePlanId, access] = await Promise.all([
     prisma.organization.findUnique({
@@ -108,7 +110,7 @@ export default async function BillingSettingsPage({
           </p>
           <p className="mt-1 text-sm text-blue-700">
             You have full {trialPlan.name} access until{" "}
-            <span className="font-medium">{formatDate(trial.trialEndsAt)}</span>.
+            <span className="font-medium">{formatMomentDate(trial.trialEndsAt, timeZone)}</span>.
             Subscribe before then to keep your access uninterrupted.
           </p>
         </div>
@@ -127,7 +129,7 @@ export default async function BillingSettingsPage({
         <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-4">
           <p className="text-sm font-semibold text-amber-900">The latest subscription payment did not go through</p>
           <p className="mt-1 text-sm text-amber-800">
-            Your subscription features remain available until {formatDate(access.graceEndsAt)}. Update the payment
+            Your subscription features remain available until {formatMomentDate(access.graceEndsAt, timeZone)}. Update the payment
             method in the billing portal below before then.
           </p>
         </div>
@@ -145,7 +147,7 @@ export default async function BillingSettingsPage({
                   ? `${getPlan(organization.plan).name} (suspended)`
                   : currentPlan.name
           }
-          helper={isBillingExemptOrg ? "Not a paying customer" : trial.isInTrial ? `Trial ends ${formatDate(trial.trialEndsAt)}` : currentPlan.description}
+          helper={isBillingExemptOrg ? "Not a paying customer" : trial.isInTrial ? `Trial ends ${formatMomentDate(trial.trialEndsAt, timeZone)}` : currentPlan.description}
         />
         <StatCard
           label="Members"
@@ -245,11 +247,11 @@ export default async function BillingSettingsPage({
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
             <div className="flex-1 space-y-1 text-sm text-slate-700">
               {subscription.currentPeriodStart && subscription.currentPeriodEnd ? (
-                <p>Period: {formatDate(subscription.currentPeriodStart)} – {formatDate(subscription.currentPeriodEnd)}</p>
+                <p>Period: {formatMomentDate(subscription.currentPeriodStart, timeZone)} – {formatMomentDate(subscription.currentPeriodEnd, timeZone)}</p>
               ) : null}
               {subscription.cancelAtPeriodEnd ? (
                 <p className="font-semibold text-red-600">
-                  Cancels at period end ({formatDate(subscription.currentPeriodEnd)})
+                  Cancels at period end ({formatMomentDate(subscription.currentPeriodEnd, timeZone)})
                 </p>
               ) : null}
             </div>

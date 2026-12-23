@@ -4,6 +4,7 @@ import { listRecentImpersonationSessions } from "@/lib/platform-operations/imper
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { Breadcrumbs, EmptyState } from "@/components/admin/OperationsUI";
 import { formatDateTime } from "@/lib/formatting";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 function describe(action: string, metadata: unknown): string {
   const m = (metadata ?? {}) as Record<string, unknown>;
@@ -51,7 +52,7 @@ export default async function PlatformImpersonationHistoryPage() {
                     ) : null}
                   </p>
                 </div>
-                <p className="shrink-0 text-slate-500">{formatDateTime(e.createdAt)}</p>
+                <p className="shrink-0 text-slate-500">{formatDateTime(e.createdAt, PLATFORM_TIME_ZONE)}</p>
               </li>
             ))}
           </ul>

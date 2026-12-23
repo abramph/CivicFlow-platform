@@ -9,6 +9,8 @@ import { requireVolunteerHoursFlag } from "./guard";
 import { getVolunteerRequirementPeriod, listVolunteerRequirementPeriods } from "./periods";
 import { listPricingWindows } from "./pricing";
 import { buildHouseholdReportContexts } from "./reports/shared";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Volunteer Hour Requirements & Buyout program, VH-L (docs/pta-volunteer-hours.md).
@@ -106,7 +108,6 @@ export async function sendVolunteerHoursDeadlineReminders(
 
   const period = await getVolunteerRequirementPeriod(organizationId, periodId).catch(() => null);
   if (!period || !period.volunteerDeadline || period.status !== "ACTIVE") return result;
-  const deadlineLabel = period.volunteerDeadline.toLocaleDateString("en-US", { dateStyle: "long" });
 
   const lookaheadDays = options.lookaheadDays ?? DEFAULT_DEADLINE_LOOKAHEAD_DAYS;
   const now = new Date();
@@ -140,7 +141,7 @@ export async function sendVolunteerHoursDeadlineReminders(
           `Hi ${adult.name},`,
           "",
           `Your family still has ${(ctx.remainingMinutes / 60).toFixed(2)} volunteer hour(s) remaining for ${period.name}.`,
-          `Deadline: ${deadlineLabel}`,
+          `Deadline: ${formatMomentDate(period.volunteerDeadline, period.timezone, undefined, { dateStyle: "long" })}`,
           "",
           "Log in to your Unestra portal to record hours or explore buyout options if available.",
         ].join("\n"),
@@ -207,6 +208,7 @@ export async function sendVolunteerHoursAssessmentPostedNotices(
 
   const adultsByHousehold = await loadAdultsByHousehold(organizationId, candidates.map((c) => c.householdId));
 
+  const timeZone = await getOrganizationTimeZone(organizationId);
   for (const charge of candidates) {
     const recipients = adultsByHousehold.get(charge.householdId) ?? [];
     if (recipients.length === 0) {
@@ -220,7 +222,7 @@ export async function sendVolunteerHoursAssessmentPostedNotices(
           `Hi ${adult.name},`,
           "",
           `A volunteer-hours assessment of ${(charge.amountCents / 100).toLocaleString(undefined, { style: "currency", currency: "USD" })} has been posted to your family's account for hours not completed or purchased this period.`,
-          ...(charge.dueDate ? [`Due: ${charge.dueDate.toLocaleDateString("en-US", { dateStyle: "long" })}`] : []),
+          ...(charge.dueDate ? [`Due: ${formatMomentDate(charge.dueDate, timeZone, undefined, { dateStyle: "long" })}`] : []),
           "",
           "Log in to your Unestra portal to review or pay this assessment.",
         ].join("\n"),
@@ -308,7 +310,7 @@ export async function sendVolunteerHoursRateChangeNotices(
           text: [
             `Hi ${adult.name},`,
             "",
-            `A new volunteer-hour buyout rate ("${window.name}") takes effect ${window.startAt.toLocaleDateString("en-US", { dateStyle: "long" })}.`,
+            `A new volunteer-hour buyout rate ("${window.name}") takes effect ${formatMomentDate(window.startAt, window.timezone, undefined, { dateStyle: "long" })}.`,
             "If you're considering buying out remaining hours, you may want to do so before this change.",
             "",
             "Log in to your Unestra portal for current pricing and options.",

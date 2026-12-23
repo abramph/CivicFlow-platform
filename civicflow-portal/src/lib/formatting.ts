@@ -1,3 +1,5 @@
+export { formatDate, formatDateTime, formatMomentDate } from "@/lib/calendar-dates";
+
 export function formatCurrency(value: unknown, currency = "USD") {
   const amount =
     typeof value === "bigint"
@@ -22,28 +24,19 @@ function toDate(value: Date | string | null | undefined) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-export function formatDate(value: Date | string | null | undefined, fallback = "Not recorded") {
+/** A moment in a named time zone, with the zone shown. For times people plan
+ *  around (a scheduled send), where the server's own zone would mislead. */
+export function formatDateTimeInZone(value: Date | string | null | undefined, timeZone: string, fallback = "Not recorded") {
   const date = toDate(value);
   if (!date) return fallback;
-
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
-}
-
-export function formatDateTime(value: Date | string | null | undefined, fallback = "Not recorded") {
-  const date = toDate(value);
-  if (!date) return fallback;
-
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
+  const options: Intl.DateTimeFormatOptions = {
+    weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  };
+  try {
+    return new Intl.DateTimeFormat("en-US", { ...options, timeZone }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat("en-US", { ...options, timeZone: "UTC" }).format(date);
+  }
 }
 
 export function formatEnumLabel(value: string | null | undefined, fallback = "Not set") {
@@ -64,25 +57,6 @@ export function formatPersonName(person: {
   const first = String(person.preferredName ?? "").trim() || String(person.firstName).trim();
   const last = String(person.lastName).trim();
   return [first, last].filter(Boolean).join(" ");
-}
-
-export function formatDateInputValue(value: Date | string | null | undefined) {
-  const date = toDate(value);
-  if (!date) return "";
-  return date.toISOString().slice(0, 10);
-}
-
-export function formatDateTimeLocalInputValue(value: Date | string | null | undefined) {
-  const date = toDate(value);
-  if (!date) return "";
-
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  const hour = String(date.getHours()).padStart(2, "0");
-  const minute = String(date.getMinutes()).padStart(2, "0");
-
-  return `${year}-${month}-${day}T${hour}:${minute}`;
 }
 
 export function formatText(value: string | null | undefined, fallback = "—") {

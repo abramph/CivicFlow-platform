@@ -1,5 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireMobileMembership } from "@/lib/mobile-auth";
+import { duesCreditCents } from "@/lib/dues-ledger";
 import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { prisma } from "@/lib/prisma";
 import { ValidationError } from "@/lib/validation";
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
 
     const { organizationId: verifiedOrgId, memberId } = await requireMobileMembership(request, organizationId);
 
-    const [charges, outstandingCents, member] = await Promise.all([
+    const [charges, outstandingCents, creditCents, member] = await Promise.all([
       prisma.duesCharge.findMany({
         where: { organizationId: verifiedOrgId, memberId },
         orderBy: [{ dueDate: "desc" }],
@@ -26,6 +27,7 @@ export async function GET(request: Request) {
         take: 50,
       }),
       outstandingDuesCents({ organizationId: verifiedOrgId, memberId }),
+      duesCreditCents({ organizationId: verifiedOrgId, memberId }),
       prisma.orgMember.findFirst({
         where: { id: memberId, organizationId: verifiedOrgId },
         select: { isDelinquent: true, delinquentSince: true },
@@ -38,6 +40,7 @@ export async function GET(request: Request) {
       ok: true,
       data: {
         outstandingBalance,
+        credit: creditCents / 100,
         isDelinquent: member?.isDelinquent ?? false,
         delinquentSince: member?.delinquentSince,
         charges,

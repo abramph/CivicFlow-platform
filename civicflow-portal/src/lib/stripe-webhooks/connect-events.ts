@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { invoiceSubscriptionId, isGivingInvoice } from "./invoice";
 import { currentContributionTargets, currentMemberId, lockOldestOpenCharge, recordOnce, serializeOn, waitForRelatedEvent, type StripeEventContext } from "./ledger";
+import { duesDispute, duesPaymentOfIntent, duesRefund, paymentDayOf } from "./dues-payments";
 
 /** Event types handled here; the recovery job looks for missed ones of these. */
 export const CONNECT_EVENT_TYPES = [
@@ -54,6 +55,8 @@ async function flagVolunteerPayment(session: Stripe.Checkout.Session, organizati
   });
 }
 
+const idOf = (value: string | { id: string } | null | undefined) => (typeof value === "string" ? value : (value?.id ?? null));
+
 /** What a charge we can't match was for, if our own checkout made it. */
 async function purposeOfCharge(charge: Stripe.Charge, paymentIntentId: string, account: { organizationId: string; stripeAccountId: string; accountMode: string | null }) {
   if (charge.metadata?.paymentType) return charge.metadata.paymentType;
@@ -88,6 +91,11 @@ export async function processConnectEvent(
     context.review("The event's mode (test or live) doesn't match the organization's Stripe account; nothing was recorded");
     return;
   }
+  const accountStripe = async () => {
+    const { getStripeForMode } = await import("@/lib/payments/stripe-connect");
+    return getStripeForMode((accountRow.accountMode as "test" | "live") ?? "live");
+  };
+  const duesPaymentPaidBy = (paymentIntentId: string) => duesPaymentOfIntent({ account: { organizationId, stripeAccountId: connectedAccountId }, paymentIntentId, stripe: accountStripe });
   switch (event.type) {
     // ACH (§2): us_bank_account debits settle asynchronously — Stripe
     // fires checkout.session.completed with payment_status "unpaid",
@@ -230,6 +238,7 @@ export async function processConnectEvent(
         const { recordGivingContribution } = await import("@/lib/giving/checkout");
         const result = await serializeOn(`gift:${organizationId}:${session.id}`, async () =>
           recordGivingContribution({
+          paidAt: new Date(event.created * 1000),
           organizationId,
           fundId: session.metadata?.givingFundId ?? "",
           programId: session.metadata?.givingProgramId || null,
@@ -280,6 +289,7 @@ export async function processConnectEvent(
         const { recordPublicGivingContribution } = await import("@/lib/giving/public-giving");
         const result = await serializeOn(`gift:${organizationId}:${session.id}`, async () =>
           recordPublicGivingContribution({
+          paidAt: new Date(event.created * 1000),
           organizationId,
           fundId: session.metadata?.givingFundId ?? "",
           guestName: session.metadata?.guestName || null,
@@ -450,6 +460,7 @@ export async function processConnectEvent(
             break;
           }
 
+          const paidOn = await paymentDayOf(event, organizationId);
           // The payment and the link's use count are recorded together, once
           // per checkout, however often this event is processed.
           await recordOnce(`payment-link:${session.id}`, event.id, async (tx) => {
@@ -467,15 +478,17 @@ export async function processConnectEvent(
                 memberId: payingMemberId,
                 duesChargeId: charge?.id ?? null,
                 amount: baseDollars,
-                paymentDate: new Date(),
+                paymentDate: paidOn,
                 method: "STRIPE",
                 reference: session.id,
+                providerPaymentIntentId: idOf(session.payment_intent),
                 notes: `Paid by card via payment link ${paymentLinkId}`,
                 stripeConnectedAccountId: connectedAccountId,
                 providerAccountContext: "CONNECTED_ACCOUNT_PAYMENT",
                 processingCostCoverageAmount: split.coverageAmountCents > 0 ? coverageDollars : null,
                 totalChargedAmount: totalDollars,
                 charge,
+                overpaymentConfirmed: true,
               }, tx);
             } else {
               const { campaignId, eventId } = await currentContributionTargets(tx, organizationId, session.metadata);
@@ -489,7 +502,7 @@ export async function processConnectEvent(
                 data: {
                   organizationId,
                   amount: baseDollars,
-                  contributionDate: new Date(),
+                  contributionDate: paidOn,
                   paymentMethod: "STRIPE",
                   source: campaignId ? "CAMPAIGN_PAGE" : eventId ? "EVENT_PAGE" : "MANUAL",
                   campaignId: campaignId || null,
@@ -578,6 +591,13 @@ export async function processConnectEvent(
           where: { organizationId, providerPaymentIntentId: paymentIntentId, stripeConnectedAccountId: connectedAccountId },
           select: { id: true },
         });
+        const duesPaymentId = contribution ? null : await duesPaymentPaidBy(paymentIntentId);
+        if (duesPaymentId) {
+          const fullCharge = await (await accountStripe()).charges.retrieve(charge.id, { expand: ["refunds"] }, { stripeAccount: connectedAccountId });
+          const { applyProviderDuesRefund } = await import("@/lib/dues-corrections");
+          for (const refund of fullCharge.refunds?.data ?? []) await applyProviderDuesRefund(duesPaymentId, duesRefund(refund));
+          break;
+        }
         if (!contribution) {
           // A volunteer payment refunded in Stripe itself, not through
           // Unestra: its officers are told if more went back than is recorded.
@@ -593,6 +613,8 @@ export async function processConnectEvent(
         if (purpose) {
           if (["giving", "public-giving"].includes(purpose)) {
             waitForRelatedEvent(context, "A refunded gift hasn't been recorded");
+          } else if (purpose === "dues") {
+            waitForRelatedEvent(context, "Refunded dues haven't been recorded");
           } else {
             context.review("A payment was refunded in Stripe; our record of it must be corrected by hand");
           }
@@ -636,6 +658,12 @@ export async function processConnectEvent(
         if (contribution) {
           const { applyDisputeStatus } = await import("@/lib/giving/refunds");
           await applyDisputeStatus({ organizationId, providerPaymentIntentId: paymentIntentId, disputeStatus: dispute.status ?? "unknown" });
+          break;
+        }
+        const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);
+        if (duesPaymentId) {
+          const { applyProviderDuesDispute } = await import("@/lib/dues-corrections");
+          await applyProviderDuesDispute(duesPaymentId, duesDispute(event, dispute));
         } else {
           context.review("A disputed payment doesn't match any gift we have recorded");
           if (event.type === "charge.dispute.created") {
@@ -683,6 +711,12 @@ export async function processConnectEvent(
             refundKey: refund.metadata?.refundKey,
             failureReason: refund.failure_reason,
           });
+        } else {
+          const duesPaymentId = await duesPaymentPaidBy(paymentIntentId);
+          if (duesPaymentId) {
+            const { applyProviderDuesRefund } = await import("@/lib/dues-corrections");
+            await applyProviderDuesRefund(duesPaymentId, duesRefund(refund));
+          }
         }
       }
       break;
@@ -763,6 +797,7 @@ export async function processConnectEvent(
         const { recordRecurringInvoicePaid } = await import("@/lib/giving/recurring");
         const result = await serializeOn(`recurring-invoice:${invoice.id}`, async () =>
           recordRecurringInvoicePaid({
+          paidAt: new Date(event.created * 1000),
           providerSubscriptionId: subId,
           providerInvoiceId: invoice.id,
           amountPaidCents: invoice.amount_paid ?? 0,

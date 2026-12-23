@@ -36,7 +36,7 @@ export async function GET(request: Request) {
     if (!data) return Response.json({ ok: false, error: "No active volunteer requirement period." }, { status: 404 });
 
     const buffer = await buildVolunteerReportWorkbook(data, FAMILY_SELF_SERVICE_COLUMNS);
-    const filename = buildReportFilename(data.info.organizationName, "My Volunteer Hour Summary", data.info.requirementPeriodName);
+    const filename = buildReportFilename(data.info.organizationName, "My Volunteer Hour Summary", data.info.requirementPeriodName, data.info.organizationTimezone);
 
     await createAuditEvent({
       organizationId,

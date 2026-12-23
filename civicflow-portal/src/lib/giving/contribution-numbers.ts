@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/prisma";
+import { todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-A — human-readable contribution references "CTR-2026-000001"
@@ -15,7 +17,7 @@ export function formatContributionNumber(year: number, sequence: number): string
 export async function nextContributionNumber(
   tx: { contribution: { count: (args: object) => Promise<number> } },
   organizationId: string,
-  year: number = new Date().getFullYear()
+  year: number
 ): Promise<string> {
   const countThisYear = await tx.contribution.count({
     where: { organizationId, contributionNumber: { startsWith: `CTR-${year}-` } },
@@ -29,9 +31,10 @@ export async function withContributionNumber<T>(
   organizationId: string,
   create: (contributionNumber: string) => Promise<T>
 ): Promise<T> {
+  const year = Number(todayIn(await getOrganizationTimeZone(organizationId)).slice(0, 4));
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const number = await nextContributionNumber(prisma, organizationId);
+    const number = await nextContributionNumber(prisma, organizationId, year);
     try {
       return await create(number);
     } catch (error) {

@@ -38,6 +38,7 @@ const aggregateDuesPayment = vi.fn();
 const aggregateContribution = vi.fn();
 const countPaymentReport = vi.fn();
 const countPaymentLinkOfflineReport = vi.fn();
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     duesCharge: { findMany: (...a: unknown[]) => findManyDuesCharge(...a) },
@@ -86,9 +87,9 @@ describe("GET /api/mobile/admin/financial-summary", () => {
   it("computes cents-precise totals via DB aggregate, never floating-point summation", async () => {
     resolveMobileAdminCapabilities.mockResolvedValueOnce({ available: true, role: "FINANCE", adminCapabilities: ["managePayments"] });
     getEffectivePermissions.mockResolvedValueOnce(["dues:read", "dues:write", "contributions:read", "contributions:write"]);
-    findManyDuesCharge.mockResolvedValueOnce([{ amountDue: "150.30", amountPaid: "100.10", adjustments: [] }]);
+    findManyDuesCharge.mockResolvedValueOnce([{ amountDue: "150.30", amountPaid: "100.10", status: "PARTIAL", adjustments: [] }]);
     aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: "25.05" } }); // last 30 days
-    aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: "1000.00" } }); // all-time
+    aggregateDuesPayment.mockResolvedValueOnce({ _sum: { amount: "1010.00", returnedAmount: "10.00" } }); // all-time
     aggregateContribution.mockResolvedValueOnce({ _sum: { amount: "300.75" } });
     countPaymentReport.mockResolvedValueOnce(3);
     countPaymentLinkOfflineReport.mockResolvedValueOnce(1);

@@ -2,13 +2,15 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, z } from "@/lib/validation";
+import { momentFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const optionalText = (max: number) => z.union([z.string().trim().max(max), z.literal(""), z.null()]).optional();
 const meetingSchema = z.object({
   title: z.string().trim().min(1).max(255),
   meetingType: optionalText(120),
-  meetingDate: z.string().datetime(),
+  meetingDate: momentText,
   location: optionalText(255),
   description: optionalText(4000),
   notes: optionalText(4000),
@@ -38,12 +40,13 @@ export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const { session, organizationId } = await requirePermission("meetings:write", "throw");
     const input = await parseJsonBody(request, meetingSchema);
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const row = await prisma.meeting.create({
       data: {
         organizationId,
         title: input.title.trim(),
         meetingType: text(input.meetingType),
-        meetingDate: new Date(input.meetingDate),
+        meetingDate: momentFromInput(input.meetingDate, timeZone),
         location: text(input.location),
         description: text(input.description),
         notes: text(input.notes),

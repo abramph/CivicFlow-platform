@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDate, formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const STATUS_STYLES: Record<string, string> = {
   COMPLIANT: "bg-emerald-100 text-emerald-800",
@@ -39,6 +41,7 @@ interface RequirementView {
 /** PTA-I — §22 compliance calendar. Status chips are server-derived; every
  * mutation refreshes so the dashboard can never go stale. */
 export function PtaComplianceCalendar({ requirements, canManage }: { requirements: RequirementView[]; canManage: boolean }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,8 +121,8 @@ export function PtaComplianceCalendar({ requirements, canManage }: { requirement
                 <p className="text-xs text-slate-500">
                   {row.ownerName ? `${row.ownerName} · ` : ""}
                   {RECURRENCE_LABELS[row.recurrence] ?? row.recurrence}
-                  {row.dueDate ? ` · due ${new Date(row.dueDate).toLocaleDateString()}` : " · no due date"}
-                  {row.lastCompletedAt ? ` · last done ${new Date(row.lastCompletedAt).toLocaleDateString()}` : ""}
+                  {row.dueDate ? ` · due ${formatDate(row.dueDate, timeZone)}` : " · no due date"}
+                  {row.lastCompletedAt ? ` · last done ${formatMomentDate(row.lastCompletedAt, timeZone)}` : ""}
                 </p>
               </div>
               <div className="flex items-center gap-2">

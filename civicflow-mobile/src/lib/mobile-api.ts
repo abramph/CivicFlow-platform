@@ -23,6 +23,9 @@ export function getDues(organizationId: string) {
 export interface DuesPaymentRow {
   id: string;
   amount: string;
+  /** What was reversed or refunded of it. */
+  returnedAmount?: string;
+  voidedAt?: string | null;
   paymentDate: string;
   method: string;
 }

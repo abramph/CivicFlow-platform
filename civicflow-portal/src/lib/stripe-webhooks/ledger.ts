@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as Sentry from "@sentry/nextjs";
 import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
+import { lockDuesAccount } from "@/lib/dues-ledger";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -262,10 +263,7 @@ async function holdingLock<T>(key: string, work: () => Promise<T>): Promise<T> {
 /** The oldest unpaid charge, locked so that two payments arriving together
  *  cannot both be applied to the same starting balance. */
 export async function lockOldestOpenCharge(tx: Prisma.TransactionClient, organizationId: string, memberId: string) {
-  await tx.$queryRaw`
-    SELECT "id" FROM "DuesCharge"
-    WHERE "organizationId" = ${organizationId} AND "memberId" = ${memberId} AND "status" IN ('PENDING', 'PARTIAL')
-    ORDER BY "dueDate" ASC LIMIT 1 FOR UPDATE`;
+  await lockDuesAccount(tx, { organizationId, memberId });
   return tx.duesCharge.findFirst({
     where: { organizationId, memberId, status: { in: ["PENDING", "PARTIAL"] } },
     orderBy: [{ dueDate: "asc" }],

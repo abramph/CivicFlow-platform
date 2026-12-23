@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
 import { logGivingEvent } from "./telemetry";
 import { ensureContributionsEnabled } from "./module";
+import { storedDayOf } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-C — recurring giving (docs/core-contributions-giving.md §3).
@@ -207,6 +209,8 @@ export interface RecurringInvoiceInput {
   periodEnd: number | null;
   paymentIntentId: string | null;
   defaultPaymentMethodDescriptor?: string | null;
+  /** When the money was paid (Stripe's own time); now, when it isn't known. */
+  paidAt?: Date | null;
 }
 
 /** The organization's own Stripe account a connected-account event came from.
@@ -264,6 +268,7 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput, a
   const recordedBaseCents = input.amountPaidCents - coverageCents;
 
   const { withContributionNumber } = await import("./contribution-numbers");
+  const timeZone = await getOrganizationTimeZone(schedule.organizationId);
   const contribution = await withContributionNumber(schedule.organizationId, (contributionNumber) =>
     prisma.contribution.create({
       data: {
@@ -279,7 +284,7 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput, a
         processingCostCoverageAmount: coverageCents > 0 ? coverageCents / 100 : null,
         totalChargedAmount: input.amountPaidCents / 100,
         currency: input.currency.toUpperCase(),
-        contributionDate: new Date(),
+        contributionDate: storedDayOf(input.paidAt ?? new Date(), timeZone),
         paymentMethod: "STRIPE",
         source: "MEMBER_PROFILE",
         providerInvoiceId: input.providerInvoiceId,

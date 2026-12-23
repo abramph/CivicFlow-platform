@@ -2,6 +2,8 @@ import type { PtaConcernCategory, PtaConcernNoteKind, PtaConcernStatus } from "@
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { PtaError } from "./errors";
+import { todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * PTA Vertical 2.0, PR PTA-E — Concerns & Grievances (docs/pta-vertical-2.md
@@ -68,7 +70,7 @@ export async function ensureConcernsEnabled(organizationId: string) {
 /** "C-2026-001" — per org, per year, allocated inside the create transaction
  * with a retry on the unique constraint (mirrors the Decision Register). */
 async function allocateCaseNumber(tx: { ptaConcern: { count: (args: object) => Promise<number> } }, organizationId: string): Promise<string> {
-  const year = new Date().getFullYear();
+  const year = todayIn(await getOrganizationTimeZone(organizationId)).slice(0, 4);
   const countThisYear = await tx.ptaConcern.count({ where: { organizationId, caseNumber: { startsWith: `C-${year}-` } } });
   return `C-${year}-${String(countThisYear + 1).padStart(3, "0")}`;
 }

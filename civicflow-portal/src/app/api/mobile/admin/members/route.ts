@@ -6,6 +6,7 @@ import { ValidationError, parseJsonBody, z } from "@/lib/validation";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { parseMemberFilters, buildMemberWhere, buildMemberOrderBy } from "@/lib/member-filters";
 import { createMember, createMemberSchema } from "@/lib/member-mutations";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const createMobileMemberSchema = createMemberSchema.extend({ organizationId: z.string().min(1) });
 
@@ -48,7 +49,7 @@ export async function GET(request: Request) {
     }
 
     const filters = parseMemberFilters(searchParams);
-    const where = buildMemberWhere(organizationId, filters);
+    const where = buildMemberWhere(organizationId, filters, await getOrganizationTimeZone(organizationId));
     const orderBy = buildMemberOrderBy(filters.sort);
 
     const pageSize = resolvePageSize(searchParams.get("pageSize"));

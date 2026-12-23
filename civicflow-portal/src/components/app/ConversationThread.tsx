@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { fieldClassName } from "@/components/forms/formStyles";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 export type ThreadMessage = {
   id: string;
@@ -27,6 +29,7 @@ export function ConversationThread({
   channel?: string | null;
   lastInboundAt?: string | null;
 }) {
+  const timeZone = useTimeZone();
   const [messages, setMessages] = useState(initialMessages);
   const [windowInfo, setWindowInfo] = useState({ channel, lastInboundAt });
   const [body, setBody] = useState("");
@@ -123,7 +126,7 @@ export function ConversationThread({
       {isWhatsApp ? (
         windowOpen ? (
           <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">
-            WhatsApp customer-service window open until {windowClosesAt?.toLocaleString()} — replies will also be sent over WhatsApp.
+            WhatsApp customer-service window open until {formatDateTime(windowClosesAt, timeZone)} — replies will also be sent over WhatsApp.
           </p>
         ) : (
           <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600">
@@ -143,7 +146,7 @@ export function ConversationThread({
                   {!isMine ? <p className="text-xs font-semibold text-slate-600">{message.senderDisplayName}</p> : null}
                   <p className="whitespace-pre-wrap text-sm">{message.body}</p>
                   <p className={isMine ? "mt-1 text-right text-xs text-emerald-100" : "mt-1 text-xs text-slate-500"}>
-                    {new Date(message.createdAt).toLocaleString()}
+                    {formatDateTime(message.createdAt, timeZone)}
                   </p>
                 </div>
               </div>

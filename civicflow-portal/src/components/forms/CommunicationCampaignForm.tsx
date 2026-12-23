@@ -3,6 +3,9 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { fieldClassName } from "@/components/forms/formStyles";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { momentFromWallClock } from "@/lib/calendar-dates";
+import { formatDateTimeInZone } from "@/lib/formatting";
 
 type Option = { id: string; label: string };
 
@@ -69,6 +72,7 @@ export function CommunicationCampaignForm({
   whatsappTemplates: WhatsAppTemplateOption[];
   ptaTargeting: PtaTargetingOptions | null;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [form, setForm] = useState({
     title: initial?.title ?? "",
@@ -162,7 +166,7 @@ export function CommunicationCampaignForm({
         attachmentKeys: form.attachmentKeys.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
         pushEnabled: form.pushEnabled,
         deepLink: form.deepLink || null,
-        scheduledFor: form.sendNow || !form.scheduledFor ? null : new Date(form.scheduledFor).toISOString(),
+        scheduledFor: form.sendNow || !form.scheduledFor ? null : momentFromWallClock(form.scheduledFor, timeZone).toISOString(),
         sendNow: form.sendNow,
         whatsappEnabled: form.whatsappEnabled,
         whatsappTemplateKey: form.whatsappEnabled ? form.whatsappTemplateKey || undefined : undefined,

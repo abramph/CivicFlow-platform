@@ -3,14 +3,10 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { TERMINATION_REASONS } from "@/lib/member-lifecycle-reasons";
+import { todayIn } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type FieldErrors = Record<string, string[]>;
-
-/** Today on this device's calendar; toISOString() would already say tomorrow in the evening. */
-function todayIsoDate() {
-  const now = new Date();
-  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
-}
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
@@ -50,7 +46,8 @@ export function TerminateMemberButton({ memberId, memberName }: { memberId: stri
   const [open, setOpen] = useState(false);
   const [reasonCode, setReasonCode] = useState("");
   const [reasonOther, setReasonOther] = useState("");
-  const [effectiveDate, setEffectiveDate] = useState(todayIsoDate());
+  const timeZone = useTimeZone();
+  const [effectiveDate, setEffectiveDate] = useState(todayIn(timeZone));
   const [internalNotes, setInternalNotes] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -137,7 +134,7 @@ export function TerminateMemberButton({ memberId, memberName }: { memberId: stri
               <input
                 type="date"
                 value={effectiveDate}
-                max={todayIsoDate()}
+                max={todayIn(timeZone)}
                 onChange={(e) => setEffectiveDate(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
@@ -182,7 +179,8 @@ export function ReinstateMemberButton({ memberId, memberName }: { memberId: stri
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
-  const [effectiveDate, setEffectiveDate] = useState(todayIsoDate());
+  const timeZone = useTimeZone();
+  const [effectiveDate, setEffectiveDate] = useState(todayIn(timeZone));
   const [internalNotes, setInternalNotes] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -251,7 +249,7 @@ export function ReinstateMemberButton({ memberId, memberName }: { memberId: stri
               <input
                 type="date"
                 value={effectiveDate}
-                max={todayIsoDate()}
+                max={todayIn(timeZone)}
                 onChange={(e) => setEffectiveDate(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />

@@ -2,7 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
+import { formatCurrency, formatEnumLabel, formatMomentDate } from "@/lib/formatting";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 export interface RecurringGiftView {
   id: string;
@@ -17,6 +18,7 @@ export interface RecurringGiftView {
 }
 
 export function StopRecurringGifts({ gifts }: { gifts: RecurringGiftView[] }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,9 +63,9 @@ export function StopRecurringGifts({ gifts }: { gifts: RecurringGiftView[] }) {
             </p>
             <p className={gift.cancellationRequestedAt ? "font-medium text-amber-800" : "text-slate-600"}>
               {over
-                ? `${formatEnumLabel(gift.status)}${gift.cancelledAt ? ` on ${formatDate(gift.cancelledAt)}` : ""}`
+                ? `${formatEnumLabel(gift.status)}${gift.cancelledAt ? ` on ${formatMomentDate(gift.cancelledAt, timeZone)}` : ""}`
                 : gift.cancellationRequestedAt
-                  ? `Cancellation requested on ${formatDate(gift.cancellationRequestedAt)}, not confirmed yet. Payments may continue until it is.`
+                  ? `Cancellation requested on ${formatMomentDate(gift.cancellationRequestedAt, timeZone)}, not confirmed yet. Payments may continue until it is.`
                   : gift.status === "PENDING_SETUP" ? "Setup not finished" : formatEnumLabel(gift.status)}
             </p>
             {over ? null : confirming === gift.id ? (

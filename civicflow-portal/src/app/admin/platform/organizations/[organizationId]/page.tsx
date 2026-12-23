@@ -3,7 +3,7 @@ import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { planLabel } from "@/lib/plans";
-import { formatDate, formatDateTime, formatEnumLabel } from "@/lib/formatting";
+import { formatDateTime, formatEnumLabel, formatMomentDate } from "@/lib/formatting";
 import { getOrganizationDetail } from "@/lib/platform-operations/organizations";
 import { listOrganizationMembersForImpersonation } from "@/lib/platform-operations/impersonation";
 import { Breadcrumbs, StatusPill, EmptyState } from "@/components/admin/OperationsUI";
@@ -15,6 +15,7 @@ import { AdminSeatOverrideManager } from "@/components/admin/AdminSeatOverrideMa
 import { InternalTrialManager } from "@/components/admin/InternalTrialManager";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
 import { getAdminSeatOverrideDetail } from "@/lib/admin-seat-override";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 export default async function PlatformOrganizationDetailPage({
   params,
@@ -84,7 +85,7 @@ export default async function PlatformOrganizationDetailPage({
           </div>
           <div>
             <p className="text-sm font-medium text-slate-700">Created</p>
-            <p className="mt-1 text-sm text-slate-900">{formatDate(identity.createdAt)}</p>
+            <p className="mt-1 text-sm text-slate-900">{formatMomentDate(identity.createdAt, PLATFORM_TIME_ZONE)}</p>
           </div>
           <div>
             <p className="text-sm font-medium text-slate-700">Owner / primary administrator</p>
@@ -129,7 +130,7 @@ export default async function PlatformOrganizationDetailPage({
               adminSeats.adminSeatOverride > 0 && !adminSeats.adminSeatOverrideActive
                 ? "Stored value expired — no longer counted"
                 : adminSeats.adminSeatOverrideExpiresAt
-                  ? `Expires ${formatDate(adminSeats.adminSeatOverrideExpiresAt)}`
+                  ? `Expires ${formatMomentDate(adminSeats.adminSeatOverrideExpiresAt, PLATFORM_TIME_ZONE)}`
                   : undefined
             }
           />
@@ -143,7 +144,7 @@ export default async function PlatformOrganizationDetailPage({
         {adminSeats.adminSeatOverrideReason ? (
           <p className="mt-3 text-xs text-slate-500">
             Current override reason: “{adminSeats.adminSeatOverrideReason}”
-            {adminSeats.adminSeatOverrideSetAt ? ` — set ${formatDateTime(adminSeats.adminSeatOverrideSetAt)}` : ""}
+            {adminSeats.adminSeatOverrideSetAt ? ` — set ${formatDateTime(adminSeats.adminSeatOverrideSetAt, PLATFORM_TIME_ZONE)}` : ""}
           </p>
         ) : null}
         <div className="mt-4">
@@ -184,8 +185,8 @@ export default async function PlatformOrganizationDetailPage({
               <div className="mt-1"><StatusPill status={billing.latestSubscription.status} /></div>
             </div>
             <StatCard label="Plan" value={planLabel(billing.latestSubscription.plan)} />
-            <StatCard label="Current period end" value={formatDate(billing.latestSubscription.currentPeriodEnd)} />
-            <StatCard label="Trial ends" value={formatDate(billing.latestSubscription.trialEndsAt)} />
+            <StatCard label="Current period end" value={formatMomentDate(billing.latestSubscription.currentPeriodEnd, PLATFORM_TIME_ZONE)} />
+            <StatCard label="Trial ends" value={formatMomentDate(billing.latestSubscription.trialEndsAt, PLATFORM_TIME_ZONE)} />
             <StatCard label="Cancels at period end" value={billing.latestSubscription.cancelAtPeriodEnd ? "Yes" : "No"} />
             <div>
               <p className="text-sm font-medium text-slate-700">Stripe customer</p>
@@ -237,7 +238,7 @@ export default async function PlatformOrganizationDetailPage({
                   <p className="font-semibold text-slate-900">{event.action}</p>
                   <p className="text-slate-600">{event.actorEmail ?? "system"}</p>
                 </div>
-                <p className="shrink-0 text-slate-500">{formatDateTime(event.createdAt)}</p>
+                <p className="shrink-0 text-slate-500">{formatDateTime(event.createdAt, PLATFORM_TIME_ZONE)}</p>
               </li>
             ))}
           </ul>

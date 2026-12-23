@@ -2,6 +2,7 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import type { OperationalRisk } from "./types";
 import { listJobTypeSummaries } from "./jobs";
+import { PLATFORM_TIME_ZONE, momentDay } from "@/lib/calendar-dates";
 
 /**
  * Deterministic, rule-based only — no AI/ML scoring, per the Operations
@@ -71,7 +72,7 @@ async function trialsEndingSoonRisks(): Promise<OperationalRisk[]> {
     id: `trial-ending:${o.id}`,
     severity: "info",
     title: "Trial ending soon",
-    explanation: `${o.name}'s trial ends ${o.trialEndsAt!.toISOString().slice(0, 10)}.`,
+    explanation: `${o.name}'s trial ends ${momentDay(o.trialEndsAt!, PLATFORM_TIME_ZONE)}.`,
     affectedEntity: { type: "organization", id: o.id, label: o.name },
     firstDetectedAt: null,
     href: `/admin/platform/organizations/${o.id}`,

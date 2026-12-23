@@ -11,6 +11,7 @@ const listMyPledges = vi.fn();
 const getSignedObjectUrl = vi.fn();
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/mobile-auth", () => ({
   requireMobileMembership: (...args: unknown[]) => requireMobileMembership(...args),
 }));

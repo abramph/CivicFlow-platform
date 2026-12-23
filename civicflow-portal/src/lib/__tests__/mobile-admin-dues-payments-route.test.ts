@@ -44,7 +44,7 @@ vi.mock("@/lib/prisma", () => ({
     orgMember: { findFirst: (...a: unknown[]) => findFirstOrgMember(...a) },
     paymentMethodConfig: { findFirst: (...a: unknown[]) => findFirstPaymentMethodConfig(...a) },
     // Fault 12: the entry is made in a transaction that first looks for the same entry.
-    $transaction: (fn: (tx: unknown) => unknown) => fn({ $executeRaw: async () => 0, duesPayment: { findFirst: async () => null } }),
+    $transaction: (fn: (tx: unknown) => unknown) => fn({ $executeRaw: async () => 0, duesPayment: { findMany: async () => [] } }),
   },
 }));
 
@@ -52,6 +52,7 @@ const recordDuesPayment = vi.fn();
 vi.mock("@/lib/dues-payments", () => ({ recordDuesPayment: (...a: unknown[]) => recordDuesPayment(...a) }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@/lib/member-timeline", () => ({ createMemberTimelineEvent: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: vi.fn().mockResolvedValue(null) }));
 
 import { POST } from "@/app/api/mobile/admin/dues/payments/route";

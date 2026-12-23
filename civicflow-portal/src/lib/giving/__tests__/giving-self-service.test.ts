@@ -29,6 +29,7 @@ const stripeClient = {
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     recurringContributionSchedule: {
       findFirst: (...a: unknown[]) => findFirstSchedule(...a),
       update: (...a: unknown[]) => updateScheduleRow(...a),

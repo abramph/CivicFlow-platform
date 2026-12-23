@@ -4,7 +4,8 @@ import { listViolations } from "@/lib/hoa/violations";
 import { PERMISSIONS } from "@/lib/rbac";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { StatusPill, EmptyState } from "@/components/admin/OperationsUI";
-import { formatDateTime } from "@/lib/formatting";
+import { formatDate, formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUSES = ["DRAFT", "ISSUED", "ACKNOWLEDGED", "IN_REVIEW", "CURED", "RESOLVED", "DISMISSED"] as const;
 type StatusValue = (typeof STATUSES)[number];
@@ -48,6 +49,7 @@ export default async function HoaViolationsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { organizationId, access, can } = await getHoaViolationsPageGate(PERMISSIONS.HOA_VIOLATIONS_READ);
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -123,8 +125,8 @@ export default async function HoaViolationsPage({
                     </td>
                     <td className="px-4 py-3 text-slate-700">{v.violationType}</td>
                     <td className="px-4 py-3"><StatusPill status={STATUS_PILL[v.status as StatusValue]} label={STATUS_LABELS[v.status as StatusValue]} /></td>
-                    <td className="px-4 py-3 text-slate-700">{v.cureByDate ? formatDateTime(v.cureByDate) : <span className="text-slate-400">—</span>}</td>
-                    <td className="px-4 py-3 text-slate-700">{formatDateTime(v.createdAt)}</td>
+                    <td className="px-4 py-3 text-slate-700">{v.cureByDate ? formatDate(v.cureByDate, timeZone) : <span className="text-slate-400">—</span>}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatDateTime(v.createdAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>

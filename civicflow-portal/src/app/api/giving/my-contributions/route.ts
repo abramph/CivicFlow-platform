@@ -2,6 +2,8 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { refundShown } from "@/lib/giving/net-gift";
 import { requireMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
+import { inDays, yearDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** CORE-GIVE-B — the member's own contribution history (§93). Scoping lives
  * in the query itself: rows where the caller is the member or the
@@ -20,7 +22,7 @@ export async function GET(request: Request) {
         voidedAt: null,
         OR: [{ memberId: memberSession.memberId }, { contributorUserId: memberSession.userId }],
         ...(year
-          ? { contributionDate: { gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) } }
+          ? inDays("contributionDate", ...yearDays(year), await getOrganizationTimeZone(memberSession.organizationId))
           : {}),
       },
       orderBy: { contributionDate: "desc" },

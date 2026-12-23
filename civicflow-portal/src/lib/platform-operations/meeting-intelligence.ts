@@ -323,7 +323,7 @@ export interface MeetingIntelligenceRetentionStatus {
 
 export async function getMeetingIntelligenceRetentionStatus(): Promise<MeetingIntelligenceRetentionStatus> {
   const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - RECORDING_RETENTION_DAYS);
+  cutoff.setUTCDate(cutoff.getUTCDate() - RECORDING_RETENTION_DAYS);
 
   const [lastDeletion, pending, due] = await Promise.all([
     prisma.auditEvent.findFirst({

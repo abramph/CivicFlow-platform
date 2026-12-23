@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatMomentDate, PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 interface Eligibility {
   organizationName: string;
@@ -18,8 +19,8 @@ interface GrantResult {
   accessActive: boolean;
 }
 
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+function trialDay(iso: string): string {
+  return formatMomentDate(iso, PLATFORM_TIME_ZONE, undefined, { year: "numeric", month: "long", day: "numeric" });
 }
 
 /**
@@ -98,8 +99,8 @@ export function InternalTrialManager({ organizationId }: { organizationId: strin
     return (
       <div className="space-y-2 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-900">
         <p className="font-semibold">Internal trial active</p>
-        <p>Start: {formatDate(result.trialStartsAt)}</p>
-        <p>Ends: {formatDate(result.trialExpiresAt)}</p>
+        <p>Start: {trialDay(result.trialStartsAt)}</p>
+        <p>Ends: {trialDay(result.trialExpiresAt)}</p>
         <p className="text-xs text-emerald-700">Recorded in the audit log (platform.organization.internal_trial_granted). No Stripe subscription or charge was created.</p>
       </div>
     );
@@ -141,7 +142,7 @@ export function InternalTrialManager({ organizationId }: { organizationId: strin
         <div className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           <p>
             This grants <strong>{eligibility.organizationName}</strong> exactly <strong>{eligibility.fixedDurationDays} days</strong> of
-            application access, ending {formatDate(new Date(Date.now() + eligibility.fixedDurationDays * 86_400_000).toISOString())}.
+            application access, ending {trialDay(new Date(Date.now() + eligibility.fixedDurationDays * 86_400_000).toISOString())}.
           </p>
           <p>No Stripe subscription, Checkout Session, payment method, or automatic charge will be created.</p>
           <p className="font-semibold">

@@ -4,6 +4,8 @@ import { authOptions } from "@/lib/authOptions";
 import { getTrialStatus } from "@/lib/plan-gate";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 import Link from "next/link";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 async function TrialBanner({ organizationId }: { organizationId: string }) {
   const trial = await getTrialStatus(organizationId);
@@ -32,7 +34,7 @@ async function TrialBanner({ organizationId }: { organizationId: string }) {
 async function GraceBanner({ organizationId }: { organizationId: string }) {
   const access = await resolveOrganizationAccess(organizationId);
   if (!access.graceEndsAt) return null;
-  const until = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" }).format(access.graceEndsAt);
+  const until = formatMomentDate(access.graceEndsAt, await getOrganizationTimeZone(organizationId), "", { dateStyle: "long" });
   return (
     <div role="status" className="flex items-center justify-between gap-4 bg-amber-500 px-4 py-2 text-sm text-white">
       <span>

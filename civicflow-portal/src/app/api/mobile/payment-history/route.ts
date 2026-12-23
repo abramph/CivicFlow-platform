@@ -20,6 +20,7 @@ export async function GET(request: Request) {
     const [payments, reports] = await Promise.all([
       prisma.duesPayment.findMany({
         where: { organizationId: verifiedOrgId, memberId },
+        include: { receipt: { select: { receiptNumber: true, deliveryStatus: true } } },
         orderBy: [{ paymentDate: "desc" }],
         take: 50,
       }),

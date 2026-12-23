@@ -3,6 +3,8 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { classNames, fieldClassName, fieldErrorClassName } from "@/components/forms/formStyles";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 
 type Option = { id: string; label: string };
 type ExistingExpenditure = {
@@ -64,9 +66,10 @@ export function ExpenditureForm({
   /** Edit mode only. Undefined in create mode (creation is never locked). */
   editability?: ExpenditureEditability;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [form, setForm] = useState({
-    date: expenditure?.date ?? new Date().toISOString().slice(0, 10),
+    date: expenditure?.date ?? todayIn(timeZone),
     vendor: expenditure?.vendor ?? "",
     categoryId: expenditure?.categoryId ?? "",
     category: expenditure?.category ?? "",

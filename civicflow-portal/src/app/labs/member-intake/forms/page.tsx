@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
-import { formatDate, formatEnumLabel } from "@/lib/formatting";
+import { formatEnumLabel, formatMomentDate } from "@/lib/formatting";
 import { getMemberIntakePageGate } from "@/lib/member-intake/guard";
 import { listIntakeForms } from "@/lib/member-intake/forms";
 import { PERMISSIONS } from "@/lib/rbac";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_BADGE: Record<string, string> = {
   DRAFT: "bg-slate-100 text-slate-700",
@@ -14,6 +15,7 @@ const STATUS_BADGE: Record<string, string> = {
 
 export default async function MemberIntakeFormsPage() {
   const { organizationId, access, can } = await getMemberIntakePageGate(PERMISSIONS.MEMBER_INTAKE_VIEW);
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -87,7 +89,7 @@ export default async function MemberIntakeFormsPage() {
                     </td>
                     <td className="px-4 py-3 text-slate-900">{form._count.fields}</td>
                     <td className="px-4 py-3 text-slate-900">{form._count.submissions}</td>
-                    <td className="px-4 py-3 text-slate-600">{formatDate(form.createdAt)}</td>
+                    <td className="px-4 py-3 text-slate-600">{formatMomentDate(form.createdAt, timeZone)}</td>
                   </tr>
                 ))
               )}

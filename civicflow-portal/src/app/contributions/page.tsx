@@ -2,20 +2,23 @@ import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
 import { GiftAmount } from "@/components/giving/GiftAmount";
-import { sumNetGifts } from "@/lib/giving/net-gift";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
-import {
-  formatCurrency,
-  formatDate,
-  formatEnumLabel,
-  formatPersonName,
-} from "@/lib/formatting";
+import { formatCurrency, formatDate, formatEnumLabel, formatPersonName } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function ContributionsPage() {
   const { organizationId } = await requirePermission("contributions:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
-  const [rows, paymentMethods] = await Promise.all([
+  const all = { organizationId, voidedAt: null };
+  // The list below shows the newest 150; these figures count everything.
+  const [totalRaised, contributionCount, receiptedCount, attributedCount, rows, paymentMethods] = await Promise.all([
+    totalNetGifts(all),
+    prisma.contribution.count({ where: all }),
+    prisma.contribution.count({ where: { ...all, receiptRequested: true } }),
+    prisma.contribution.count({ where: { ...all, memberId: { not: null } } }),
     prisma.contribution.findMany({
       where: { organizationId },
       orderBy: [{ contributionDate: "desc" }, { createdAt: "desc" }],
@@ -36,8 +39,6 @@ export default async function ContributionsPage() {
     methodLabels[method.method] = method.label;
   }
 
-  const totalRaised = sumNetGifts(rows);
-  const receiptedCount = rows.filter((row) => row.receiptRequested).length;
 
   return (
     <main className="space-y-6">
@@ -51,10 +52,10 @@ export default async function ContributionsPage() {
       />
 
       <div className="grid gap-4 md:grid-cols-4">
-        <StatCard label="Contributions" value={rows.length} />
+        <StatCard label="Contributions" value={contributionCount} />
         <StatCard label="Total Raised" value={formatCurrency(totalRaised)} />
         <StatCard label="Receipt Requested" value={receiptedCount} />
-        <StatCard label="Attributed to Members" value={rows.filter((row) => row.memberId).length} />
+        <StatCard label="Attributed to Members" value={attributedCount} />
       </div>
 
       <SectionCard title="Contribution Ledger" description="All contribution rows are scoped by organizationId from the authenticated session.">
@@ -83,7 +84,7 @@ export default async function ContributionsPage() {
                   <tr key={row.id} className={`border-t border-slate-100 ${row.voidedAt ? "opacity-50" : ""}`}>
                     <td className="px-4 py-3 text-slate-900">
                       <Link href={`/contributions/${row.id}`} className="text-emerald-700 hover:underline">
-                        {formatDate(row.contributionDate)}
+                        {formatDate(row.contributionDate, timeZone)}
                       </Link>
                       {row.voidedAt ? <span className="ml-2 text-xs font-semibold text-red-600">VOID</span> : null}
                     </td>

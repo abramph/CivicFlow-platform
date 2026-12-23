@@ -6,9 +6,11 @@ import { prisma } from "@/lib/prisma";
 import { formatCurrency, formatDateTime, formatText } from "@/lib/formatting";
 import { EVENT_STATUS_LABELS, isActiveEventStatus, normalizeEventStatus } from "@/lib/event-status";
 import { getEmptyStateCopy } from "@/lib/vertical-terminology";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EventsPage() {
   const { organizationId, session } = await requirePermission("events:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   const events = await prisma.event.findMany({
     where: { organizationId },
@@ -86,7 +88,7 @@ export default async function EventsPage() {
                       </td>
                       <td className="px-4 py-3 text-slate-900">{EVENT_STATUS_LABELS[normalizeEventStatus(event.status)]}</td>
                       <td className="px-4 py-3 text-slate-900">
-                        {formatDateTime(event.startAt)} to {formatDateTime(event.endAt)}
+                        {formatDateTime(event.startAt, timeZone)} to {formatDateTime(event.endAt, timeZone)}
                       </td>
                       <td className="px-4 py-3 text-slate-900">{formatText(event.location, "TBD")}</td>
                       <td className="px-4 py-3 text-slate-900">

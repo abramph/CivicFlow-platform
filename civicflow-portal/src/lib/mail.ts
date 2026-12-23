@@ -127,6 +127,8 @@ const escapeHtml = (value: string) =>
 const oneLine = (value: string) => value.replace(/[\x00-\x1F\x7F]+/g, " ").trim().slice(0, 120);
 
 export type ReceiptEmailParams = {
+  /** A receipt for dues, not for a gift. */
+  forDues?: boolean;
   to: string;
   organizationName: string;
   /** The organization's own e-mail address or phone number, if it has one. */
@@ -149,14 +151,16 @@ export function buildReceiptEmail(params: ReceiptEmailParams): { subject: string
   const organization = oneLine(params.organizationName) || "your organization";
   const member = oneLine(params.memberName) || "member";
   const contact = oneLine(params.organizationContact ?? "");
-  const intro = params.reminder
-    ? `Here again is your most recent contribution receipt from ${organization}.`
-    : `${organization} has issued a receipt for your contribution. Thank you for your support.`;
+  const intro = params.forDues
+    ? `${organization} has issued a receipt for your dues payment. Thank you.`
+    : params.reminder
+      ? `Here again is your most recent contribution receipt from ${organization}.`
+      : `${organization} has issued a receipt for your contribution. Thank you for your support.`;
   const access = params.downloadUrl
     ? "Your receipt is kept in your Unestra account. Sign in to Unestra first, then use the link in this message to open it. It opens only for you."
     : "Your organization can give you a PDF copy.";
   const details: [string, string][] = [
-    ["Contribution date", params.date],
+    [params.forDues ? "Payment date" : "Contribution date", params.date],
     ["Receipt number", params.receiptNumber],
     ...(params.amount ? [["Amount", params.amount] as [string, string]] : []),
   ];

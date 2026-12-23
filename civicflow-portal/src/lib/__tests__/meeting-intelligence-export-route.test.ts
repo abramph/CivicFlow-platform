@@ -29,6 +29,7 @@ const findUniqueOrThrowMeeting = vi.fn();
 const findUniqueUser = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     meetingIntelligenceJob: { findFirstOrThrow: (...args: unknown[]) => findFirstOrThrowJob(...args) },
     organization: { findUniqueOrThrow: (...args: unknown[]) => findUniqueOrThrowOrg(...args) },
     meeting: { findUniqueOrThrow: (...args: unknown[]) => findUniqueOrThrowMeeting(...args) },

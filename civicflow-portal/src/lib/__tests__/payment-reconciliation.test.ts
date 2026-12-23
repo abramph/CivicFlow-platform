@@ -13,6 +13,7 @@ const campaignFindFirst = vi.fn();
 const eventFindFirst = vi.fn();
 
 let lastCharge: unknown = null;
+const openCharge = () => ({ status: "PENDING", adjustments: [], dueDate: new Date("2026-07-31T12:00:00Z"), ...(lastCharge as object) });
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     orgMember: {
@@ -35,15 +36,18 @@ vi.mock("@/lib/prisma", () => ({
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
         duesPayment: { create: (...args: unknown[]) => duesPaymentCreate(...args) },
+        $executeRaw: async () => 0,
+        duesPaymentAllocation: { create: async () => ({}) },
         // Fault 7: the charge is locked and read again inside the transaction.
         $queryRaw: async () => (lastCharge ? [{ id: (lastCharge as { id: string }).id }] : []),
-        duesCharge: { findFirst: async () => lastCharge, update: (...args: unknown[]) => duesChargeUpdate(...args) },
+        duesCharge: { findFirst: async () => openCharge(), findMany: async () => [openCharge()], update: (...args: unknown[]) => duesChargeUpdate(...args) },
         paymentImportItem: { update: (...args: unknown[]) => paymentImportItemUpdate(...args), updateMany: (...args: unknown[]) => paymentImportItemUpdateMany(...args) },
         contribution: { create: (...args: unknown[]) => contributionCreate(...args) },
       }),
   },
 }));
 
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@/lib/member-timeline", () => ({ createMemberTimelineEvent: vi.fn().mockResolvedValue(undefined) }));
 

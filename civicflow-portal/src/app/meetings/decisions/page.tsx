@@ -2,7 +2,9 @@ import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { listDecisions, listOpenActionItems } from "@/lib/meeting-operations";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
-import { formatDate } from "@/lib/formatting";
+import { formatDate, formatMomentDate } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { calendarDay, todayIn } from "@/lib/calendar-dates";
 
 /**
  * PTA Vertical 2.0, PR PTA-C — the Decision Register: every passed motion,
@@ -16,6 +18,7 @@ export default async function DecisionRegisterPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { organizationId } = await requirePermission("meetings:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const params = await searchParams;
   const search = (Array.isArray(params.search) ? params.search[0] : params.search) ?? "";
 
@@ -23,8 +26,9 @@ export default async function DecisionRegisterPage({
     listDecisions(organizationId, { search: search || undefined }),
     listOpenActionItems(organizationId),
   ]);
-  const now = new Date();
-  const overdue = openItems.filter((item) => item.dueDate && item.dueDate < now);
+  const today = todayIn(timeZone);
+  const isOverdue = (item: { dueDate: Date | null }) => item.dueDate !== null && calendarDay(item.dueDate, timeZone) < today;
+  const overdue = openItems.filter(isOverdue);
 
   return (
     <main className="space-y-6">
@@ -67,7 +71,7 @@ export default async function DecisionRegisterPage({
                   <Link href={`/meetings/${decision.meeting.id}`} className="text-emerald-700 hover:underline">
                     {decision.meeting.title}
                   </Link>{" "}
-                  · {formatDate(decision.meeting.meetingDate)}
+                  · {formatMomentDate(decision.meeting.meetingDate, timeZone)}
                   {decision.votesYes !== null || decision.votesNo !== null
                     ? ` · Vote ${decision.votesYes ?? 0}–${decision.votesNo ?? 0}${decision.votesAbstain ? `–${decision.votesAbstain}` : ""}`
                     : ""}
@@ -90,8 +94,8 @@ export default async function DecisionRegisterPage({
                   {item.ownerName ? <span className="text-slate-600"> — {item.ownerName}</span> : null}
                   {item.committee ? <span className="text-slate-500"> · {item.committee.name}</span> : null}
                 </span>
-                <span className={item.dueDate && item.dueDate < now ? "text-xs font-semibold text-red-700" : "text-xs text-slate-600"}>
-                  {item.dueDate ? `Due ${formatDate(item.dueDate)}` : "No due date"}
+                <span className={isOverdue(item) ? "text-xs font-semibold text-red-700" : "text-xs text-slate-600"}>
+                  {item.dueDate ? `Due ${formatDate(item.dueDate, timeZone)}` : "No due date"}
                   {item.meeting ? (
                     <>
                       {" · "}

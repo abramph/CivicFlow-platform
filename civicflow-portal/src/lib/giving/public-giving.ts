@@ -6,6 +6,8 @@ import { givingAllowedFor } from "@/lib/organization-modules";
 import { validateGivingRequest } from "./checkout";
 import { logGivingEvent } from "./telemetry";
 import { resolveCoverageSplit } from "./processing-cost-coverage";
+import { storedDayOf } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-J — the public giving page (docs/core-contributions-giving.md
@@ -153,6 +155,8 @@ export interface RecordPublicGivingInput {
    * see the identical field on RecordGivingInput for the full rationale. */
   baseAmountCents?: number | null;
   coverageAmountCents?: number | null;
+  /** When the money was paid (Stripe's own time); now, when it isn't known. */
+  paidAt?: Date | null;
 }
 
 export type RecordPublicGivingResult =
@@ -196,6 +200,7 @@ export async function recordPublicGivingContribution(input: RecordPublicGivingIn
   const anonymityMode = input.anonymityMode === "PUBLICLY_ANONYMOUS" ? "PUBLICLY_ANONYMOUS" : "NONE";
 
   const { withContributionNumber } = await import("./contribution-numbers");
+  const timeZone = await getOrganizationTimeZone(input.organizationId);
   const contribution = await withContributionNumber(input.organizationId, (contributionNumber) =>
     prisma.contribution.create({
       data: {
@@ -206,7 +211,7 @@ export async function recordPublicGivingContribution(input: RecordPublicGivingIn
         processingCostCoverageAmount: coverageAmountCents > 0 ? coverageAmountCents / 100 : null,
         totalChargedAmount: input.amountTotalCents / 100,
         currency: input.currency.toUpperCase(),
-        contributionDate: new Date(),
+        contributionDate: storedDayOf(input.paidAt ?? new Date(), timeZone),
         paymentMethod: "STRIPE",
         source: "PUBLIC_PAGE",
         providerPaymentIntentId: reference,

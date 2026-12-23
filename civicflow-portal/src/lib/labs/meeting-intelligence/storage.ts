@@ -61,6 +61,6 @@ export const RECORDING_RETENTION_DAYS = 30;
 
 export function computeRecordingDeletionDate(uploadedAt: Date): Date {
   const deletionDate = new Date(uploadedAt);
-  deletionDate.setDate(deletionDate.getDate() + RECORDING_RETENTION_DAYS);
+  deletionDate.setUTCDate(deletionDate.getUTCDate() + RECORDING_RETENTION_DAYS);
   return deletionDate;
 }

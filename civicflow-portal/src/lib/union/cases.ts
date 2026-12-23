@@ -6,6 +6,8 @@ import { sendEmail } from "@/lib/mail";
 import { sendOrganizationTokensPush } from "@/lib/notifications/send";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 import { UnionError } from "./errors";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Union Case Center (UNION-CASE-A) — service layer. Every write goes
@@ -916,10 +918,11 @@ export async function sendUnionCaseDeadlineReminders(
     remindersSent++;
 
     const caseLabel = `UC-${deadline.case.caseNumber}`;
+    const timeZone = await getOrganizationTimeZone(deadline.organizationId);
     const title = overdue ? "Overdue: Union case deadline" : "Union case deadline approaching";
     const body = overdue
-      ? `${deadline.deadlineType} for ${caseLabel} was due ${deadline.dueAt.toLocaleDateString()} and is now overdue.`
-      : `${deadline.deadlineType} for ${caseLabel} is due ${deadline.dueAt.toLocaleDateString()}.`;
+      ? `${deadline.deadlineType} for ${caseLabel} was due ${formatMomentDate(deadline.dueAt, timeZone)} and is now overdue.`
+      : `${deadline.deadlineType} for ${caseLabel} is due ${formatMomentDate(deadline.dueAt, timeZone)}.`;
 
     const pushBody = overdue
       ? "A union case deadline is now overdue. Open Unestra for details."

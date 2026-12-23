@@ -4,6 +4,7 @@ import { formatDateTime, formatEnumLabel } from "@/lib/formatting";
 import { getMemberIntakePageGate } from "@/lib/member-intake/guard";
 import { listSubmissions, type SubmissionQueueFilter } from "@/lib/member-intake/review";
 import { PERMISSIONS } from "@/lib/rbac";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const FILTERS: { value: SubmissionQueueFilter; label: string }[] = [
   { value: "ALL", label: "All" },
@@ -35,6 +36,7 @@ const STATUS_BADGE: Record<string, string> = {
 
 export default async function MemberIntakeSubmissionsPage({ searchParams }: { searchParams: Promise<{ filter?: string }> }) {
   const { organizationId, access } = await getMemberIntakePageGate(PERMISSIONS.MEMBER_INTAKE_VIEW);
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { filter: filterParam } = await searchParams;
 
   if (!access.available) {
@@ -108,7 +110,7 @@ export default async function MemberIntakeSubmissionsPage({ searchParams }: { se
                     <td className="px-4 py-3 text-slate-600">
                       {s.matchedMemberId ? "Existing member" : s.candidateCount > 0 ? `${s.candidateCount} possible match${s.candidateCount === 1 ? "" : "es"}` : "New person"}
                     </td>
-                    <td className="px-4 py-3 text-slate-600">{formatDateTime(s.submittedAt)}</td>
+                    <td className="px-4 py-3 text-slate-600">{formatDateTime(s.submittedAt, timeZone)}</td>
                   </tr>
                 ))
               )}

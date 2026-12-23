@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { sendEmail } from "@/lib/mail";
 import { ValidationError } from "@/lib/validation";
+import { storedDayOf } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Shared PaymentLinkOfflineReport (anonymous public-payer self-report)
@@ -33,6 +35,7 @@ export async function approvePaymentLinkOfflineReport(
   if (!report) return { ok: false, status: 404, error: "Payment report not found" };
   if (report.status !== "pending") return { ok: false, status: 400, error: "This payment report has already been reviewed." };
 
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const contribution = await prisma.$transaction(async (tx) => {
     const { count } = await tx.paymentLinkOfflineReport.updateMany({
       where: { id: report.id, organizationId, status: "pending" },
@@ -46,7 +49,8 @@ export async function approvePaymentLinkOfflineReport(
       data: {
         organizationId,
         amount: report.amount,
-        contributionDate: new Date(),
+        // The day the payer reported it, not the day somebody got round to approving it.
+        contributionDate: storedDayOf(report.createdAt, timeZone),
         paymentMethod: report.paymentMethodConfig.method,
         source: "MANUAL",
         contributorName: report.payerName,

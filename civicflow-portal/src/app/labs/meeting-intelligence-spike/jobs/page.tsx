@@ -5,6 +5,7 @@ import { MeetingIntelligenceSpikeNav } from "@/components/labs/MeetingIntelligen
 import { getMeetingIntelligenceSpikeGate } from "@/lib/labs/meeting-intelligence/gate";
 import { MOCK_RECENT_JOBS } from "@/lib/labs/meeting-intelligence/fixtures";
 import { formatDateTime } from "@/lib/formatting";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 export default async function MeetingIntelligenceSpikeJobsPage() {
   const { access } = await getMeetingIntelligenceSpikeGate();
@@ -44,7 +45,7 @@ export default async function MeetingIntelligenceSpikeJobsPage() {
                   </td>
                   <td className="px-4 py-3 text-slate-700">{job.providerId}</td>
                   <td className="px-4 py-3 text-slate-700">{job.durationMinutes} min</td>
-                  <td className="px-4 py-3 text-slate-700">{formatDateTime(job.createdAt)}</td>
+                  <td className="px-4 py-3 text-slate-700">{formatDateTime(job.createdAt, PLATFORM_TIME_ZONE)}</td>
                   <td className="px-4 py-3">
                     <Link href={`/labs/meeting-intelligence-spike/jobs/${job.jobId}`} className="text-emerald-700 hover:underline">
                       Review

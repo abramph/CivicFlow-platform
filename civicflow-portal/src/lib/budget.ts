@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { FinanceError } from "@/lib/finance-errors";
+import { addDays, addYears, inDays, usableTimeZone } from "@/lib/calendar-dates";
 
 /**
  * PTA Vertical 2.0, PR PTA-H — Budget-vs-actual (core; docs/pta-vertical-2.md
@@ -10,22 +11,15 @@ import { FinanceError } from "@/lib/finance-errors";
  * variance can never drift out of sync with the ledger.
  */
 
-/** "2026-2027" → [fyStart of 2026, fyStart of 2027); "2026" → one year from
- * fyStart of 2026; anything else → null (actuals computed all-time).
+/** The first and last day of a fiscal year. "2026-2027" and "2026" both start
+ * at fyStart of 2026; anything else → null (actuals computed all-time).
  * fiscalYearStartMonth is 1-12 (OrgSettings.fiscalYearStart). */
-export function fiscalYearWindow(label: string, fiscalYearStartMonth: number): { start: Date; end: Date } | null {
+export function fiscalYearWindow(label: string, fiscalYearStartMonth: number): { firstDay: string; lastDay: string } | null {
   const month = Math.min(12, Math.max(1, Math.trunc(fiscalYearStartMonth || 1)));
-  const span = /^(\d{4})\s*[-–/]\s*(\d{4})$/.exec(label.trim());
-  if (span) {
-    const startYear = Number(span[1]);
-    return { start: new Date(Date.UTC(startYear, month - 1, 1)), end: new Date(Date.UTC(startYear + 1, month - 1, 1)) };
-  }
-  const single = /^(\d{4})$/.exec(label.trim());
-  if (single) {
-    const startYear = Number(single[1]);
-    return { start: new Date(Date.UTC(startYear, month - 1, 1)), end: new Date(Date.UTC(startYear + 1, month - 1, 1)) };
-  }
-  return null;
+  const year = /^(\d{4})(?:\s*[-–/]\s*\d{4})?$/.exec(label.trim())?.[1];
+  if (!year) return null;
+  const firstDay = `${year}-${String(month).padStart(2, "0")}-01`;
+  return { firstDay, lastDay: addDays(addYears(firstDay, 1), -1) };
 }
 
 export interface BudgetLineWithActual {
@@ -47,7 +41,8 @@ export async function getBudgetWithActuals(organizationId: string, fiscalYear: s
   lines: BudgetLineWithActual[];
   totals: { planned: number; actual: number; variance: number };
 }> {
-  const settings = await prisma.orgSettings.findUnique({ where: { organizationId }, select: { fiscalYearStart: true } });
+  const settings = await prisma.orgSettings.findUnique({ where: { organizationId }, select: { fiscalYearStart: true, timezone: true } });
+  const timeZone = usableTimeZone(settings?.timezone);
   const window = fiscalYearWindow(fiscalYear, settings?.fiscalYearStart ?? 1);
 
   const lines = await prisma.budgetLine.findMany({
@@ -64,7 +59,7 @@ export async function getBudgetWithActuals(organizationId: string, fiscalYear: s
           organizationId,
           categoryId: { in: categoryIds },
           voidedAt: null,
-          ...(window ? { date: { gte: window.start, lt: window.end } } : {}),
+          ...(window ? inDays("date", window.firstDay, window.lastDay, timeZone) : {}),
         },
         _sum: { amount: true },
       })

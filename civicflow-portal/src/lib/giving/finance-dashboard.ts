@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { totalNetGifts, totalNetGiftsBy } from "./gift-totals";
 import { ensureGivingRecordsAccessible } from "./module";
+import { inDays, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-I (§37) — the organization finance dashboard. AGGREGATES ONLY:
@@ -40,14 +42,15 @@ export interface FinanceDashboard {
 export async function getFinanceDashboard(organizationId: string): Promise<FinanceDashboard> {
   await ensureGivingRecordsAccessible(organizationId);
 
-  const now = new Date();
-  const yearStart = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
-  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const today = todayIn(timeZone);
+  const sinceMonthStart = inDays("contributionDate", `${today.slice(0, 7)}-01`, null, timeZone);
+  const sinceYearStart = inDays("contributionDate", `${today.slice(0, 4)}-01-01`, null, timeZone);
   const nonVoid = { organizationId, voidedAt: null } as const;
 
   const [thisMonth, yearToDate, activeSchedules, pledgeAgg, receivedTowardPledges, failedCount, netByFund] = await Promise.all([
-    totalNetGifts({ ...nonVoid, contributionDate: { gte: monthStart } }),
-    totalNetGifts({ ...nonVoid, contributionDate: { gte: yearStart } }),
+    totalNetGifts({ ...nonVoid, ...sinceMonthStart }),
+    totalNetGifts({ ...nonVoid, ...sinceYearStart }),
     prisma.recurringContributionSchedule.findMany({
       where: { organizationId, status: "ACTIVE" },
       select: { amount: true, frequency: true, contributorUserId: true },
@@ -60,7 +63,7 @@ export async function getFinanceDashboard(organizationId: string): Promise<Finan
     prisma.recurringContributionSchedule.count({
       where: { organizationId, status: { in: ["PAYMENT_FAILED", "PAYMENT_ACTION_REQUIRED"] } },
     }),
-    totalNetGiftsBy("fundId", { ...nonVoid, fundId: { not: null }, contributionDate: { gte: yearStart } }),
+    totalNetGiftsBy("fundId", { ...nonVoid, fundId: { not: null }, ...sinceYearStart }),
   ]);
 
   const topFunds = [...netByFund].filter(([, total]) => total.amount > 0).sort((a, b) => b[1].amount - a[1].amount).slice(0, 5);

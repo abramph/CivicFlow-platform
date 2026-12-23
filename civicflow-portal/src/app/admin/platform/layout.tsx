@@ -4,6 +4,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { OperationsCenterNav } from "@/components/admin/OperationsCenterNav";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
+import { OrganizationTime } from "@/components/OrganizationTime";
 
 export default async function PlatformOperationsLayout({ children }: { children: ReactNode }) {
   // Defense-in-depth: every individual page under /admin/platform also
@@ -55,7 +57,10 @@ export default async function PlatformOperationsLayout({ children }: { children:
 
       <OperationsCenterNav />
 
-      <div className="space-y-6 px-4 py-6 md:px-6">{children}</div>
+      <div className="space-y-6 px-4 py-6 md:px-6">
+        <p className="text-xs text-slate-600">All dates and times in the Operations Center are in UTC.</p>
+        <OrganizationTime timeZone={PLATFORM_TIME_ZONE}>{children}</OrganizationTime>
+      </div>
     </div>
   );
 }

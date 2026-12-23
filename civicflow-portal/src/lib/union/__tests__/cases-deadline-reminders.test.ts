@@ -10,6 +10,7 @@ const sendOrganizationTokensPush = vi.fn().mockResolvedValue({ sent: 0, failed: 
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     unionCaseDeadline: { findMany: (...a: unknown[]) => findManyUnionCaseDeadline(...a) },
     unionCaseDeadlineReminderLog: { create: (...a: unknown[]) => createUnionCaseDeadlineReminderLog(...a) },
     orgMember: { findFirst: (...a: unknown[]) => findFirstOrgMember(...a) },

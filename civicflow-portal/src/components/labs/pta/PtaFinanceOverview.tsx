@@ -9,21 +9,23 @@ export function PtaFinanceOverview({
   summary,
 }: {
   summary: {
+    incomeTotal: number;
     contributionsTotal: number;
     duesTotal: number;
+    volunteerBuyoutsTotal: number;
     expendituresTotal: number;
     pendingReimbursements: { count: number; total: number };
     approvedUnpaidReimbursements: { count: number; total: number };
   };
 }) {
-  const income = summary.contributionsTotal + summary.duesTotal;
+  const income = summary.incomeTotal;
   const net = income - summary.expendituresTotal;
 
   return (
     <div className="flex flex-wrap gap-4">
       <div className="rounded-xl bg-slate-50 px-4 py-3">
         <p className="text-xl font-bold text-slate-900">{money(income)}</p>
-        <p className="text-xs text-slate-500">income (dues {money(summary.duesTotal)}, contributions {money(summary.contributionsTotal)})</p>
+        <p className="text-xs text-slate-500">income (dues {money(summary.duesTotal)}, contributions {money(summary.contributionsTotal)}, volunteer buyouts {money(summary.volunteerBuyoutsTotal)})</p>
       </div>
       <div className="rounded-xl bg-slate-50 px-4 py-3">
         <p className="text-xl font-bold text-slate-900">{money(summary.expendituresTotal)}</p>

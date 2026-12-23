@@ -1,6 +1,7 @@
 import type { OrgMember, Prisma } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
-import { formatDate, formatPersonName } from "@/lib/formatting";
+import { formatMomentDate, formatPersonName } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { sendEmail } from "@/lib/mail";
 import { buildMemberOrderBy, buildMemberWhere, parseMemberFilters } from "@/lib/member-filters";
 import { emailAddressesOf, loadHouseholdContacts } from "@/lib/household-recipients";
@@ -67,10 +68,10 @@ function filtersToSearchParams(filters: Record<string, unknown> | undefined) {
   return params;
 }
 
-function memberSelectWhere(input: ResolveReportRecipientsInput): Prisma.OrgMemberWhereInput {
+function memberSelectWhere(input: ResolveReportRecipientsInput, timeZone: string): Prisma.OrgMemberWhereInput {
   const filters = input.filters ?? {};
   if (input.recipientMode === "filtered_members") {
-    return buildMemberWhere(input.organizationId, parseMemberFilters(filtersToSearchParams(filters)));
+    return buildMemberWhere(input.organizationId, parseMemberFilters(filtersToSearchParams(filters)), timeZone);
   }
   if (input.recipientMode === "category") {
     return { organizationId: input.organizationId, membershipStatus: "active", membershipCategoryId: stringValue(filters.categoryId) || undefined };
@@ -133,7 +134,7 @@ export async function resolveReportRecipients(input: ResolveReportRecipientsInpu
 
   const parsedFilters = parseMemberFilters(filtersToSearchParams(input.filters));
   const members = await prisma.orgMember.findMany({
-    where: memberSelectWhere(input),
+    where: memberSelectWhere(input, await getOrganizationTimeZone(input.organizationId)),
     orderBy: input.recipientMode === "filtered_members" ? buildMemberOrderBy(parsedFilters.sort) : [{ lastName: "asc" }, { firstName: "asc" }],
     take: 5000,
   });
@@ -175,7 +176,7 @@ export async function sendReportEmail(input: SendReportEmailInput) {
   let skippedCount = skippedNoEmail;
   const bodyParts = [input.body];
   if (input.includeSummary) bodyParts.push("", "Report summary:", summaryText(input.report));
-  bodyParts.push("", `Generated: ${formatDate(input.report.metadata.generatedAt)}`);
+  bodyParts.push("", `Generated: ${formatMomentDate(input.report.metadata.generatedAt, input.report.metadata.timeZone)}`);
   const text = bodyParts.filter(Boolean).join("\n");
 
   for (const recipient of recipients) {

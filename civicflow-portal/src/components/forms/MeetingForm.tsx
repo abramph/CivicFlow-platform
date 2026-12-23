@@ -3,17 +3,16 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { classNames, fieldClassName, fieldErrorClassName } from "@/components/forms/formStyles";
-
-function toIsoDateTime(value: string) {
-  return value ? new Date(value).toISOString() : null;
-}
+import { wallClockInputValue } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 export function MeetingForm() {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [form, setForm] = useState({
     title: "",
     meetingType: "",
-    meetingDate: new Date().toISOString().slice(0, 16),
+    meetingDate: wallClockInputValue(new Date(), timeZone),
     location: "",
     description: "",
     notes: "",
@@ -42,7 +41,7 @@ export function MeetingForm() {
         body: JSON.stringify({
           title: form.title.trim(),
           meetingType: form.meetingType.trim() || null,
-          meetingDate: toIsoDateTime(form.meetingDate),
+          meetingDate: form.meetingDate || null,
           location: form.location.trim() || null,
           description: form.description.trim() || null,
           notes: form.notes.trim() || null,

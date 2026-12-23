@@ -6,6 +6,7 @@ import { defaultPaymentMethods } from "@/lib/payment-methods";
 import { prisma } from "@/lib/prisma";
 import { duesCreatedAtOnboarding } from "@/lib/organization-modules";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
+import { isTimeZone } from "@/lib/calendar-dates";
 
 const optionalTextField = (maxLength: number) =>
   z.union([z.string().trim().max(maxLength), z.literal(""), z.null()]).optional();
@@ -32,7 +33,10 @@ const createOrganizationSchema = z.object({
   state: optionalTextField(120),
   zipCode: optionalTextField(30),
   country: optionalTextField(120),
-  timezone: optionalTextField(80),
+  timezone: optionalTextField(80).refine(
+    (value) => !value?.trim() || isTimeZone(value.trim()),
+    "Unknown time zone. Use a name such as America/New_York."
+  ),
   fiscalYearStart: z.number().int().min(1).max(12).optional(),
   defaultMembershipCategoryName: optionalTextField(160),
   defaultMembershipCategoryDescription: optionalTextField(4000),

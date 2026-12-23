@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { fieldClassName, helperTextClassName } from "@/components/forms/formStyles";
 import { formatDateTime } from "@/lib/formatting";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type AttachmentRow = {
   id: string;
@@ -45,6 +46,7 @@ export function AttachmentManager({
   canWrite: boolean;
   titleLabel?: string;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [rows, setRows] = useState<AttachmentRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -192,7 +194,7 @@ export function AttachmentManager({
                 </td>
                 <td className="px-4 py-3 text-slate-900">{row.contentType}</td>
                 <td className="px-4 py-3 text-slate-900">{formatBytes(row.byteSize)}</td>
-                <td className="px-4 py-3 text-slate-900">{formatDateTime(row.uploadedAt)}</td>
+                <td className="px-4 py-3 text-slate-900">{formatDateTime(row.uploadedAt, timeZone)}</td>
                 <td className="px-4 py-3 text-slate-900">
                   <div className="flex flex-wrap gap-2">
                     <a href={`/api/attachments/${row.id}/download`} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-50">Download</a>

@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { DISPLAY, type Display } from "./PtaVolunteerPaymentsManager";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { formatMomentDate } from "@/lib/formatting";
 
 export interface PaymentHousehold {
   id: string;
@@ -30,6 +32,7 @@ const PAYMENT_STATUS: Record<PaymentHousehold["paymentStatus"], string> = {
 
 /** Finds a family of this organization by name, and shows where it stands. */
 export function PtaVolunteerHouseholdPicker({ periodId, onSelect }: { periodId: string; onSelect?: (household: PaymentHousehold | null) => void }) {
+  const timeZone = useTimeZone();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<PaymentHousehold[]>([]);
   const [more, setMore] = useState(false);
@@ -119,7 +122,7 @@ export function PtaVolunteerHouseholdPicker({ periodId, onSelect }: { periodId: 
             <ul className="list-disc pl-5 text-xs text-slate-700">
               {chosen.history.map((p) => (
                 <li key={p.id}>
-                  {p.date.slice(0, 10)} · {p.kind === "charge" ? "leftover-hour charge" : "buyout"} · {money(p.cents)}
+                  {formatMomentDate(p.date, timeZone)} · {p.kind === "charge" ? "leftover-hour charge" : "buyout"} · {money(p.cents)}
                   {p.method && p.method !== "STRIPE" ? ` · ${p.method.replace("_", " ").toLowerCase()}` : ""} · {p.bankProcessing ? "Bank still processing" : p.kind === "charge" && p.display === "UNRESOLVED" ? "Outstanding" : DISPLAY[p.display]}
                   {p.refundedCents > 0 ? ` · ${money(p.refundedCents)} refunded` : ""}
                 </li>

@@ -7,6 +7,8 @@ import { sendOrganizationTokensPush } from "@/lib/notifications/send";
 import type { NotificationCategory } from "@/lib/notifications/identity";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 import { HoaError } from "./errors";
+import { formatDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 type TxClient = Prisma.TransactionClient;
 
@@ -655,7 +657,7 @@ export async function sendDeadlineReminders(reminderWindowDays = 3): Promise<{ r
       continue;
     }
     const dueOffsetDays = Math.floor((violation.cureByDate.getTime() - now.getTime()) / MS_PER_DAY);
-    const body = `Your ${violation.violationType} violation must be resolved by ${violation.cureByDate.toLocaleDateString()}.`;
+    const body = `Your ${violation.violationType} violation must be resolved by ${formatDate(violation.cureByDate, await getOrganizationTimeZone(violation.organizationId))}.`;
 
     try {
       await prisma.violationNotice.create({

@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * name, never anything client-supplied.
  */
 
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 const requireVolunteerHoursAccess = vi.fn();
 vi.mock("@/lib/labs/pta/volunteer-hours/guard", () => ({
   requireVolunteerHoursAccess: (...a: unknown[]) => requireVolunteerHoursAccess(...a),

@@ -5,6 +5,7 @@ import { listMyArchitecturalRequests } from "@/lib/hoa/architectural-requests-gu
 import { toResidentSafeArchitecturalRequest } from "@/lib/hoa/architectural-requests";
 import { EmptyState } from "@/components/admin/OperationsUI";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: "Draft",
@@ -39,6 +40,7 @@ export default async function MemberArchitecturalRequestsPage({ searchParams }: 
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const requests = await listMyArchitecturalRequests(memberSession.organizationId);
   const safeRequests = requests.map(toResidentSafeArchitecturalRequest);
@@ -72,7 +74,7 @@ export default async function MemberArchitecturalRequestsPage({ searchParams }: 
                   </span>
                 </div>
                 <p className="mt-2 text-sm text-slate-700">{r.category}</p>
-                <p className="mt-1 text-xs text-slate-500">Last updated {formatDateTime(r.updatedAt)}</p>
+                <p className="mt-1 text-xs text-slate-500">Last updated {formatDateTime(r.updatedAt, timeZone)}</p>
               </Link>
             </li>
           ))}

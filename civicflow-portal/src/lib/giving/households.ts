@@ -2,6 +2,8 @@ import { prisma } from "@/lib/prisma";
 import { giftMoneySelect, netGift, refundShown } from "./net-gift";
 import { FinanceError } from "@/lib/finance-errors";
 import { ensureContributionsEnabled } from "./module";
+import { inDays, todayIn, yearDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-H — household giving & privacy (docs/core-contributions-giving.md
@@ -121,7 +123,7 @@ export type HouseholdGivingView =
 export async function getMyHouseholdGiving(
   organizationId: string,
   callerMemberId: string,
-  year: number = new Date().getFullYear()
+  requestedYear?: number
 ): Promise<HouseholdGivingView> {
   const { enabled, mode } = await getHouseholdGivingSettings(organizationId);
   if (!enabled || mode === "INDIVIDUAL_PRIVATE") return { visibility: "NONE" };
@@ -138,8 +140,8 @@ export async function getMyHouseholdGiving(
   });
   if (!household) return { visibility: "NONE" };
 
-  const periodStart = new Date(Date.UTC(year, 0, 1));
-  const periodEnd = new Date(Date.UTC(year + 1, 0, 1));
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const year = requestedYear ?? Number(todayIn(timeZone).slice(0, 4));
   const memberIds = household.members.map((member) => member.id);
 
   const rows = await prisma.contribution.findMany({
@@ -148,7 +150,7 @@ export async function getMyHouseholdGiving(
       memberId: { in: memberIds },
       voidedAt: null,
       statementEligible: true,
-      contributionDate: { gte: periodStart, lt: periodEnd },
+      ...inDays("contributionDate", ...yearDays(year), timeZone),
     },
     select: {
       memberId: true,

@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface QrData {
   qrDataUrl: string;
@@ -26,6 +28,7 @@ export function AttendanceFullScreenDisplay({
   opensAt: string | null;
   closesAt: string | null;
 }) {
+  const timeZone = useTimeZone();
   const [qr, setQr] = useState<QrData | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +96,7 @@ export function AttendanceFullScreenDisplay({
     <div className="flex min-h-screen flex-col items-center justify-center gap-6 bg-slate-950 p-8 text-center text-white">
       <p className="text-lg font-medium text-slate-300">{organizationName}</p>
       <h1 className="text-3xl font-bold sm:text-4xl">{meetingTitle}</h1>
-      <p className="text-slate-400">{new Date(meetingDate).toLocaleString()}</p>
+      <p className="text-slate-400">{formatDateTime(meetingDate, timeZone)}</p>
 
       <div className="mt-4 rounded-2xl bg-white p-6 shadow-2xl">
         {qr ? (
@@ -113,7 +116,7 @@ export function AttendanceFullScreenDisplay({
       ) : null}
 
       <p className="text-sm text-slate-500">
-        Check-in window: {opensAt ? new Date(opensAt).toLocaleTimeString() : "now"} – {closesAt ? new Date(closesAt).toLocaleTimeString() : "until closed"}
+        Check-in window: {opensAt ? formatDateTime(opensAt, timeZone, undefined, { hour: "numeric", minute: "2-digit" }) : "now"} – {closesAt ? formatDateTime(closesAt, timeZone, undefined, { hour: "numeric", minute: "2-digit" }) : "until closed"}
       </p>
 
       {error ? <p className="text-sm text-red-400">{error}</p> : null}

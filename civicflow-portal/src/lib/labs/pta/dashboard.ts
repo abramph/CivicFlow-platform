@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import type { Permission } from "@/lib/rbac";
 import { computeReadiness, getOrgReadinessFacts, getTransitionDetail } from "./transitions";
 import { deriveComplianceStatus } from "./compliance";
+import { addDays, calendarDay, daysBetween, inDays, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * All metrics here are tenant-scoped counts/sums only — never a student name,
@@ -234,13 +236,14 @@ export async function getPtaDashboardV2(
     }
 
     const requirements = await prisma.ptaComplianceRequirement.findMany({ where: { organizationId, isApplicable: true } });
+    const timeZone = await getOrganizationTimeZone(organizationId);
     let dueSoon = 0;
     let overdue = 0;
     for (const requirement of requirements) {
-      const status = deriveComplianceStatus(requirement, now);
+      const status = deriveComplianceStatus(requirement, timeZone, now);
       if (status === "DUE_SOON") {
         dueSoon += 1;
-        const days = requirement.dueDate ? Math.ceil((requirement.dueDate.getTime() - now.getTime()) / (24 * 60 * 60 * 1000)) : 0;
+        const days = requirement.dueDate ? daysBetween(todayIn(timeZone, now), calendarDay(requirement.dueDate, timeZone)) : 0;
         needsAttention.push({ label: `${requirement.title} due in ${days} day${days === 1 ? "" : "s"}`, href: "/labs/pta/compliance" });
         if (requirement.dueDate) upcoming.push({ date: requirement.dueDate, label: `${requirement.title} due`, kind: "DEADLINE" });
       } else if (status === "OVERDUE") {
@@ -256,10 +259,11 @@ export async function getPtaDashboardV2(
   }
 
   if (viewer.can("meetings:read")) {
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const [openItems, overdueItems] = await Promise.all([
       prisma.meetingActionItem.count({ where: { organizationId, status: { in: ["OPEN", "IN_PROGRESS", "BLOCKED"] } } }),
       prisma.meetingActionItem.count({
-        where: { organizationId, status: { in: ["OPEN", "IN_PROGRESS", "BLOCKED"] }, dueDate: { lt: now } },
+        where: { organizationId, status: { in: ["OPEN", "IN_PROGRESS", "BLOCKED"] }, ...inDays("dueDate", null, addDays(todayIn(timeZone, now), -1), timeZone) },
       }),
     ]);
     health.push({ label: "Open action items", value: String(openItems), href: "/meetings/decisions" });

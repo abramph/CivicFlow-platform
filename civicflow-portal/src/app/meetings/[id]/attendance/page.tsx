@@ -3,9 +3,11 @@ import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { BulkMeetingAttendanceForm } from "@/components/forms/BulkMeetingAttendanceForm";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MeetingAttendancePage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId } = await requirePermission("attendance:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const [meeting, members, attendance] = await Promise.all([
     prisma.meeting.findFirst({ where: { id, organizationId } }),
@@ -18,7 +20,7 @@ export default async function MeetingAttendancePage({ params }: { params: Promis
     <main className="space-y-6">
       <PageHeader title={`${meeting.title} Attendance`} description="Bulk attendance worksheet for active organization members." actions={[{ href: `/meetings/${meeting.id}`, label: "Back to Meeting" }, { href: "/meetings", label: "Back to Meetings" }]} />
       <div className="grid gap-4 md:grid-cols-3">
-        <StatCard label="Meeting Date" value={formatDateTime(meeting.meetingDate)} />
+        <StatCard label="Meeting Date" value={formatDateTime(meeting.meetingDate, timeZone)} />
         <StatCard label="Active Members" value={members.length} />
         <StatCard label="Saved Records" value={attendance.length} />
       </div>

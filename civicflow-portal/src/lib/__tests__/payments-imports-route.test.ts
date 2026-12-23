@@ -10,6 +10,7 @@ vi.mock("@/lib/auth-guards", async (importOriginal) => {
 });
 
 vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: vi.fn().mockResolvedValue(null) }));
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: vi.fn().mockResolvedValue(undefined) }));
 
 const batchCreate = vi.fn();

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { inDays } from "@/lib/calendar-dates";
 
 const findUniqueOrgSettings = vi.fn();
 const findUniqueOrg = vi.fn();
@@ -72,8 +73,7 @@ describe("statement data collection (§30)", () => {
     await collectStatementData("org-1", { memberId: "m1" }, 2026);
     const where = findManyContributions.mock.calls[0][0].where;
     expect(where).toMatchObject({ organizationId: "org-1", voidedAt: null, statementEligible: true });
-    expect(where.contributionDate.gte.toISOString()).toBe("2026-01-01T00:00:00.000Z");
-    expect(where.contributionDate.lt.toISOString()).toBe("2027-01-01T00:00:00.000Z");
+    expect(where).toMatchObject(inDays("contributionDate", "2026-01-01", "2026-12-31", "America/New_York"));
     expect(where.OR).toEqual([{ memberId: "m1" }]);
   });
 });

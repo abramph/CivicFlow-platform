@@ -10,14 +10,22 @@ const updateDuesCharge = vi.fn();
 const createDuesAdjustment = vi.fn();
 const recordDuesPayment = vi.fn();
 
+vi.mock("@/lib/payment-methods", () => ({ ensureDefaultPaymentMethods: async () => undefined }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    paymentMethodConfig: { findFirst: async () => ({ id: "method-1" }), findMany: async () => [{ method: "CHECK" }] },
     ptaHousehold: { findFirst: (...a: unknown[]) => findFirstHousehold(...a) },
     duesAccount: { findFirst: (...a: unknown[]) => findFirstDuesAccount(...a), create: (...a: unknown[]) => createDuesAccount(...a) },
     duesCharge: { upsert: (...a: unknown[]) => upsertDuesCharge(...a), findMany: (...a: unknown[]) => findManyDuesCharge(...a), findFirst: (...a: unknown[]) => findFirstDuesCharge(...a), update: (...a: unknown[]) => updateDuesCharge(...a) },
     duesAdjustment: { create: (...a: unknown[]) => createDuesAdjustment(...a) },
     // Fault 12: the entry is made in a transaction that first looks for the same entry.
-    $transaction: (fn: (tx: unknown) => unknown) => fn({ $executeRaw: async () => 0, duesPayment: { findFirst: async () => null } }),
+    $transaction: (fn: (tx: unknown) => unknown) => fn({
+        $executeRaw: async () => 0,
+        $queryRaw: async () => [],
+        duesPayment: { findMany: async () => [] },
+        duesCharge: { findFirst: (...a: unknown[]) => findFirstDuesCharge(...a), findFirstOrThrow: (...a: unknown[]) => findFirstDuesCharge(...a), update: (...a: unknown[]) => updateDuesCharge(...a) },
+        duesAdjustment: { create: (...a: unknown[]) => createDuesAdjustment(...a) },
+      }),
   },
 }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: vi.fn().mockResolvedValue(undefined) }));
@@ -81,7 +89,7 @@ describe("PTA dues — reuses the existing OrgMember/DuesAccount/DuesCharge pipe
 
   it("waivePtaDuesCharge sets status WAIVED and records a DuesAdjustment, scoped to the household's own charge", async () => {
     findFirstHousehold.mockResolvedValueOnce({ id: "household-1", organizationId: "org-a", orgMemberId: "member-1" });
-    findFirstDuesCharge.mockResolvedValueOnce({ id: "charge-1", amountDue: 25, notes: null });
+    findFirstDuesCharge.mockResolvedValue({ id: "charge-1", amountDue: 25, amountPaid: 0, status: "PENDING", adjustments: [], notes: null });
     updateDuesCharge.mockResolvedValueOnce({ id: "charge-1", status: "WAIVED" });
 
     const { waivePtaDuesCharge } = await import("../dues");

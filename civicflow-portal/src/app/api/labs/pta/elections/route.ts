@@ -1,7 +1,8 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePtaAccess } from "@/lib/labs/pta/guard";
 import { createElection, listElections } from "@/lib/labs/pta/elections";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, readMoments, z } from "@/lib/validation";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export async function GET() {
   return withApiErrorHandling(async () => {
@@ -16,14 +17,15 @@ const createSchema = z.object({
   description: z.string().max(4000).nullable().optional(),
   mode: z.enum(["OPEN", "SECRET_BALLOT"]).optional(),
   eligibilityNote: z.string().max(2000).nullable().optional(),
-  votingOpensAt: z.coerce.date().nullable().optional(),
-  votingClosesAt: z.coerce.date().nullable().optional(),
+  votingOpensAt: momentText.nullable().optional(),
+  votingClosesAt: momentText.nullable().optional(),
 });
 
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const { organizationId, session } = await requirePtaAccess("pta:elections:manage");
-    const input = await parseJsonBody(request, createSchema);
+    const typed = await parseJsonBody(request, createSchema);
+    const input = readMoments(typed, ["votingOpensAt", "votingClosesAt"], await getOrganizationTimeZone(organizationId));
     const election = await createElection({
       organizationId,
       ...input,

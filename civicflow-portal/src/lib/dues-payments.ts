@@ -1,4 +1,6 @@
-import { Prisma, type DuesChargeStatus, type DuesPaymentMethod, type ProviderAccountContext } from "@prisma/client";
+import type { DuesPaymentMethod, Prisma, ProviderAccountContext } from "@prisma/client";
+import { allocatePayment, lockDuesAccount, requireOverpaymentConfirmed } from "@/lib/dues-ledger";
+import { toCents } from "@/lib/dues-money";
 import { prisma } from "@/lib/prisma";
 
 type TxClient = Prisma.TransactionClient;
@@ -24,58 +26,30 @@ interface RecordDuesPaymentParams {
    * null. */
   processingCostCoverageAmount?: number | null;
   totalChargedAmount?: number | null;
-  /** Pass the already-validated charge to have its balance updated. Only its
-   *  id is used: the figures are read again under a lock (see lockDuesCharge). */
+  /** Stripe's id of a card payment; its refunds and disputes are found by it. */
+  providerPaymentIntentId?: string | null;
+  createdByUserId?: string | null;
+  /** The already-validated charge this payment is for. Only its id is used:
+   *  the figures are read again behind the account's lock. Without one the
+   *  money stays on the account as credit. */
   charge?: { id: string; amountPaid?: unknown; amountDue?: unknown } | null;
-}
-
-/**
- * Locks a dues charge for the rest of the transaction and returns its current
- * figures. Two payments or adjustments for the same charge then run one after
- * the other, each starting from the balance the other left, instead of both
- * starting from the same old balance and one of them being lost. Returns null
- * when the charge is not in this organization.
- */
-export async function lockDuesCharge(tx: TxClient, organizationId: string, chargeId: string) {
-  const rows = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT "id" FROM "DuesCharge" WHERE "id" = ${chargeId} AND "organizationId" = ${organizationId} FOR UPDATE`;
-  if (rows.length === 0) return null;
-  return tx.duesCharge.findFirst({ where: { id: chargeId, organizationId } });
-}
-
-/** Status for a charge after money has been applied to it. The same rule as
- *  before; only the figures it starts from changed. */
-export function chargeStatusAfterPayment(amountPaid: Prisma.Decimal, amountDue: Prisma.Decimal): DuesChargeStatus {
-  if (amountPaid.lte(0)) return "PENDING";
-  return amountPaid.gte(amountDue) ? "PAID" : "PARTIAL";
-}
-
-/**
- * Adds a payment to a charge's paid amount. Must run inside the transaction
- * that records the payment, so that both are saved or neither is.
- */
-export async function applyPaymentToCharge(tx: TxClient, organizationId: string, chargeId: string, amount: number | Prisma.Decimal) {
-  const charge = await lockDuesCharge(tx, organizationId, chargeId);
-  if (!charge) throw new Error("Dues charge not found in organization");
-  const amountPaid = new Prisma.Decimal(charge.amountPaid).plus(new Prisma.Decimal(amount));
-  return tx.duesCharge.update({
-    where: { id: charge.id },
-    // A plain number with at most two decimals, exact for the column.
-    data: { amountPaid: amountPaid.toNumber(), status: chargeStatusAfterPayment(amountPaid, new Prisma.Decimal(charge.amountDue)) },
-  });
+  /** Whether an amount above the charge has been confirmed. Money that has
+   *  already arrived (card, bank) passes true: it can't be refused. */
+  overpaymentConfirmed: boolean;
 }
 
 async function recordDuesPaymentWithClient(tx: TxClient, params: RecordDuesPaymentParams) {
-  // Lock the charge before anything refers to it. Saving the payment first
-  // would take a weaker lock on the charge, and two payments each holding one
-  // would wait for each other for ever.
-  if (params.charge && !(await lockDuesCharge(tx, params.organizationId, params.charge.id))) {
-    throw new Error("Dues charge not found in organization");
+  const account = { organizationId: params.organizationId, memberId: params.memberId };
+  const cents = toCents(params.amount);
+  await lockDuesAccount(tx, account);
+  if (params.charge) {
+    const charge = await tx.duesCharge.findFirst({ where: { id: params.charge.id, ...account }, select: { id: true } });
+    if (!charge) throw new Error("Dues charge not found in organization");
+    if (!params.overpaymentConfirmed) await requireOverpaymentConfirmed(tx, account, charge.id, cents);
   }
   const payment = await tx.duesPayment.create({
     data: {
-      organizationId: params.organizationId,
-      memberId: params.memberId,
+      ...account,
       duesChargeId: params.duesChargeId ?? null,
       duesAccountId: params.duesAccountId ?? null,
       amount: params.amount,
@@ -85,24 +59,22 @@ async function recordDuesPaymentWithClient(tx: TxClient, params: RecordDuesPayme
       notes: params.notes ?? null,
       stripeConnectedAccountId: params.stripeConnectedAccountId ?? null,
       providerAccountContext: params.providerAccountContext ?? null,
+      providerPaymentIntentId: params.providerPaymentIntentId ?? null,
       processingCostCoverageAmount: params.processingCostCoverageAmount ?? null,
       totalChargedAmount: params.totalChargedAmount ?? null,
+      allocationsRecorded: true,
     },
   });
-
-  if (params.charge) {
-    await applyPaymentToCharge(tx, params.organizationId, params.charge.id, params.amount);
-  }
-
+  if (params.charge) await allocatePayment(tx, account, { paymentId: payment.id, cents, chargeId: params.charge.id, actorUserId: params.createdByUserId });
   return payment;
 }
 
 /**
- * Creates a DuesPayment row and, if it's applied to a specific charge,
- * updates that charge's amountPaid/status in the same transaction.
- * Shared by the staff dues-payments API, the member payment-report
- * approval flow, and the mobile admin equivalents so charge balance math
- * only lives in one place.
+ * Creates a DuesPayment row and, if it's applied to a specific charge, covers
+ * that charge and with any rest the person's other open charges, in the same
+ * transaction (see dues-ledger.ts). Every way a dues payment arrives goes
+ * through here: staff form, household form, import, approved report, card
+ * event, mobile.
  *
  * Pass `tx` when composing this inside a larger transaction (e.g. a
  * compare-and-swap claim on a PaymentReport that must roll back together

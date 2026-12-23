@@ -4,6 +4,7 @@ import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { formatDateTime } from "@/lib/formatting";
 import { listAuditEvents, getAuditEventDetail } from "@/lib/platform-operations/audit";
 import { Breadcrumbs, Pagination, EmptyState } from "@/components/admin/OperationsUI";
+import { PLATFORM_TIME_ZONE, endOfDay, isDay, momentFromWallClock } from "@/lib/calendar-dates";
 
 const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200";
@@ -34,8 +35,8 @@ export default async function PlatformAuditPage({
         organizationId: organizationId || undefined,
         action: action || undefined,
         actorEmail: actorEmail || undefined,
-        startDate: startDate ? new Date(startDate) : undefined,
-        endDate: endDate ? new Date(endDate) : undefined,
+        startDate: isDay(startDate) ? momentFromWallClock(startDate, PLATFORM_TIME_ZONE) : undefined,
+        endDate: isDay(endDate) ? endOfDay(endDate, PLATFORM_TIME_ZONE) : undefined,
       },
       { page, pageSize: 25 }
     ),
@@ -114,7 +115,7 @@ export default async function PlatformAuditPage({
                       </p>
                     </div>
                     <div className="flex items-center gap-3">
-                      <span className="text-slate-500">{formatDateTime(event.createdAt)}</span>
+                      <span className="text-slate-500">{formatDateTime(event.createdAt, PLATFORM_TIME_ZONE)}</span>
                       <Link href={expandHref} className="font-semibold text-emerald-700 hover:underline">
                         {isExpanded ? "Hide detail" : "View detail"}
                       </Link>

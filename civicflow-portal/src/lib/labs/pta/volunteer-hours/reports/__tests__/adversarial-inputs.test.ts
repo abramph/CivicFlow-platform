@@ -67,27 +67,27 @@ beforeEach(() => {
 describe("parseVolunteerReportFilters — client-input parsing (fail closed)", () => {
   it("missing period ID: parseVolunteerReportFilters is always called with a server-resolved periodId (route param, not query) — an empty string is preserved, not silently defaulted to another period", async () => {
     const { parseVolunteerReportFilters } = await import("../shared");
-    const filters = parseVolunteerReportFilters(new URL("https://example.com/reports"), "");
+    const filters = parseVolunteerReportFilters(new URL("https://example.com/reports"), "", "America/New_York");
     expect(filters.requirementPeriodId).toBe("");
   });
 
   it("invalid mode value defaults to PERIOD, never fails open to ALL_TIME", async () => {
     const { parseVolunteerReportFilters } = await import("../shared");
-    expect(parseVolunteerReportFilters(new URL("https://example.com/r?mode=not-a-real-mode"), "p1").mode).toBe("PERIOD");
+    expect(parseVolunteerReportFilters(new URL("https://example.com/r?mode=not-a-real-mode"), "p1", "America/New_York").mode).toBe("PERIOD");
   });
 
   it("mode is case-sensitive — lowercase or mixed-case 'all_time' does NOT match ALL_TIME and defaults to PERIOD", async () => {
     const { parseVolunteerReportFilters } = await import("../shared");
-    expect(parseVolunteerReportFilters(new URL("https://example.com/r?mode=all_time"), "p1").mode).toBe("PERIOD");
-    expect(parseVolunteerReportFilters(new URL("https://example.com/r?mode=All_Time"), "p1").mode).toBe("PERIOD");
-    expect(parseVolunteerReportFilters(new URL("https://example.com/r?mode=ALL_time"), "p1").mode).toBe("PERIOD");
+    expect(parseVolunteerReportFilters(new URL("https://example.com/r?mode=all_time"), "p1", "America/New_York").mode).toBe("PERIOD");
+    expect(parseVolunteerReportFilters(new URL("https://example.com/r?mode=All_Time"), "p1", "America/New_York").mode).toBe("PERIOD");
+    expect(parseVolunteerReportFilters(new URL("https://example.com/r?mode=ALL_time"), "p1", "America/New_York").mode).toBe("PERIOD");
   });
 
   it("multiple mode query parameters: URLSearchParams.get() deterministically takes the first value (documented, not a bypass — mode alone never grants access, RBAC/allowlist/flags still gate every route)", async () => {
     const { parseVolunteerReportFilters } = await import("../shared");
-    const first = parseVolunteerReportFilters(new URL("https://example.com/r?mode=ALL_TIME&mode=PERIOD"), "p1");
+    const first = parseVolunteerReportFilters(new URL("https://example.com/r?mode=ALL_TIME&mode=PERIOD"), "p1", "America/New_York");
     expect(first.mode).toBe("ALL_TIME");
-    const second = parseVolunteerReportFilters(new URL("https://example.com/r?mode=PERIOD&mode=ALL_TIME"), "p1");
+    const second = parseVolunteerReportFilters(new URL("https://example.com/r?mode=PERIOD&mode=ALL_TIME"), "p1", "America/New_York");
     expect(second.mode).toBe("PERIOD");
   });
 });

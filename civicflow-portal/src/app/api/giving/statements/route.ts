@@ -5,6 +5,8 @@ import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "@/lib
 import { generateHouseholdStatement, generateStatement, statementExceptions } from "@/lib/giving/statements";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, z } from "@/lib/validation";
+import { inDays, todayIn, yearDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** GET /api/giving/statements?year= — admin list + §96 exception report. */
 export async function GET(request: Request) {
@@ -12,7 +14,7 @@ export async function GET(request: Request) {
     const { organizationId } = await requirePermission("contributions:statements:generate", "throw");
     await ensureGivingRecordsAccessible(organizationId);
     const { searchParams } = new URL(request.url);
-    const year = Number(searchParams.get("year")) || new Date().getFullYear();
+    const year = Number(searchParams.get("year")) || Number(todayIn(await getOrganizationTimeZone(organizationId)).slice(0, 4));
 
     const [statements, exceptions] = await Promise.all([
       prisma.contributionStatement.findMany({
@@ -98,15 +100,14 @@ export async function POST(request: Request) {
 
     // Bulk: every member with eligible contributions in the year, skipping
     // subjects that already have a current statement (reissues are explicit).
-    const periodStart = new Date(Date.UTC(input.year, 0, 1));
-    const periodEnd = new Date(Date.UTC(input.year + 1, 0, 1));
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const memberIds = await prisma.contribution.findMany({
       where: {
         organizationId,
         voidedAt: null,
         statementEligible: true,
         memberId: { not: null },
-        contributionDate: { gte: periodStart, lt: periodEnd },
+        ...inDays("contributionDate", ...yearDays(input.year), timeZone),
       },
       select: { memberId: true },
       distinct: ["memberId"],

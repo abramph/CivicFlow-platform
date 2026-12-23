@@ -1,6 +1,8 @@
 import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { totalNetGifts } from "@/lib/giving/gift-totals";
-import { prisma } from "@/lib/prisma";
+import { addDays, inDays, todayIn } from "@/lib/calendar-dates";
+import { receivedDuesCents } from "@/lib/income";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Shared "safe" financial summary — mirrors the main org dashboard's own
@@ -18,36 +20,31 @@ import { prisma } from "@/lib/prisma";
  */
 
 export interface MemberPaymentsFinancialSummary {
-  /** All-time DuesPayment total. */
+  /** All dues received, less refunds and reversals (see income.ts). */
   totalDuesCollectedCents: number;
   /** All-time Contribution total after refunds (voided contributions excluded). */
   totalContributionsCents: number;
   /** Dues still owed on open charges (see dues-outstanding.ts). */
   duesOutstandingCents: number;
-  /** DuesPayment total from the trailing 30 days (server-local time, matching the dashboard). */
+  /** DuesPayment total from the last 30 days on the organization's calendar, like the dashboard. */
   duesCollected30dCents: number;
 }
 
 export async function getMemberPaymentsFinancialSummary(organizationId: string): Promise<MemberPaymentsFinancialSummary> {
-  const last30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const since = addDays(todayIn(timeZone), -30);
 
   const [duesOutstandingCents, duesCollected30d, duesTotal, contributionsTotal] = await Promise.all([
     outstandingDuesCents({ organizationId }),
-    prisma.duesPayment.aggregate({
-      where: { organizationId, voidedAt: null, paymentDate: { gte: last30 } },
-      _sum: { amount: true },
-    }),
-    prisma.duesPayment.aggregate({
-      where: { organizationId, voidedAt: null },
-      _sum: { amount: true },
-    }),
+    receivedDuesCents({ organizationId, ...inDays("paymentDate", since, null, timeZone) }),
+    receivedDuesCents({ organizationId }),
     totalNetGifts({ organizationId, voidedAt: null }),
   ]);
 
   return {
-    totalDuesCollectedCents: Math.round(Number(duesTotal._sum.amount || 0) * 100),
+    totalDuesCollectedCents: duesTotal,
     totalContributionsCents: Math.round(contributionsTotal * 100),
     duesOutstandingCents,
-    duesCollected30dCents: Math.round(Number(duesCollected30d._sum.amount || 0) * 100),
+    duesCollected30dCents: duesCollected30d,
   };
 }

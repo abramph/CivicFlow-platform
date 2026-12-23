@@ -2,6 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type VerificationStatus = "NOT_SUBMITTED" | "PENDING" | "VERIFIED" | "REJECTED";
 
@@ -32,6 +34,7 @@ export function SmsTollFreeVerificationCard({
   lastCheckedAt: string | null;
   lastCheckedLabel: string;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,11 +74,11 @@ export function SmsTollFreeVerificationCard({
       <dl className="grid gap-3 text-sm md:grid-cols-3">
         <div>
           <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Submitted Date</dt>
-          <dd className="text-slate-900">{submittedAt ? new Date(submittedAt).toLocaleDateString() : "Not on file"}</dd>
+          <dd className="text-slate-900">{submittedAt ? formatMomentDate(submittedAt, timeZone) : "Not on file"}</dd>
         </div>
         <div>
           <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Approval Date</dt>
-          <dd className="text-slate-900">{approvedAt ? new Date(approvedAt).toLocaleDateString() : "—"}</dd>
+          <dd className="text-slate-900">{approvedAt ? formatMomentDate(approvedAt, timeZone) : "—"}</dd>
         </div>
         <div>
           <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Last Checked</dt>

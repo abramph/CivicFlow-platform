@@ -5,16 +5,14 @@ import { computeWhatsAppCostSummary } from "@/lib/whatsapp/admin-pricing";
 import { getMaskedWhatsAppSettingsView } from "@/lib/whatsapp/credentials";
 import { WhatsAppGlobalControls } from "@/components/admin/WhatsAppGlobalControls";
 import { WhatsAppSenderPanel } from "@/components/admin/WhatsAppSenderPanel";
+import { PLATFORM_TIME_ZONE, momentFromWallClock, todayIn } from "@/lib/calendar-dates";
 
 export default async function WhatsAppAdministrationPage() {
   await requireSuperAdmin();
 
-  const now = new Date();
-  const todayStart = new Date(now);
-  todayStart.setHours(0, 0, 0, 0);
-  const monthStart = new Date(now);
-  monthStart.setDate(1);
-  monthStart.setHours(0, 0, 0, 0);
+  const today = todayIn(PLATFORM_TIME_ZONE);
+  const todayStart = momentFromWallClock(today, PLATFORM_TIME_ZONE);
+  const monthStart = momentFromWallClock(`${today.slice(0, 7)}-01`, PLATFORM_TIME_ZONE);
 
   const [settings, whatsappEnabledOrgsCount, messagesTodayCount, messagesThisMonthCount, failedThisMonthCount, deliveredThisMonthCount, costRows, activeOrgSettings] =
     await Promise.all([

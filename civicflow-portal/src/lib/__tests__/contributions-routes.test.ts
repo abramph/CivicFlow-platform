@@ -21,6 +21,9 @@ const findFirstContribution = vi.fn();
 const updateContribution = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // The entry is made in a transaction that first looks for the same entry.
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({ $executeRaw: async () => 0, contribution: { findFirst: async () => null, create: (...args: unknown[]) => createContribution(...args) } }),
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },
     campaign: { findFirst: (...args: unknown[]) => findFirstCampaign(...args) },
     event: { findFirst: (...args: unknown[]) => findFirstEvent(...args) },

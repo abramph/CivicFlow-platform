@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const findFirstPaymentLink = vi.fn();
+vi.mock("@/lib/card-dues", () => ({ cardDuesRefusal: async () => null, assertCardDuesAllowed: async () => undefined }));
 vi.mock("@/lib/prisma", () => ({
   prisma: { paymentLink: { findFirst: (...args: unknown[]) => findFirstPaymentLink(...args) } },
 }));

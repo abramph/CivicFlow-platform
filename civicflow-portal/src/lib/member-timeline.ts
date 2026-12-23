@@ -27,3 +27,6 @@ export async function createMemberTimelineEvent(input: {
   });
 }
 
+/** These are dated with a day somebody chose, not with a moment. */
+const DAY_EVENTS: readonly MemberTimelineEventType[] = ["PAYMENT_RECORDED", "CONTRIBUTION_RECORDED", "TERMINATED", "REACTIVATED"];
+export const isDayEvent = (eventType: MemberTimelineEventType) => DAY_EVENTS.includes(eventType);

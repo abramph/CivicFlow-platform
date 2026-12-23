@@ -42,17 +42,17 @@ function headerCells(table: ReactElement): string[] {
 
 describe("ExpenditureLedgerTable showCommitteeColumn gating", () => {
   it("renders a Committee header when showCommitteeColumn is true", () => {
-    const element = ExpenditureLedgerTable({ rows: [row()], basePath: "/expenditures", showCommitteeColumn: true }) as ReactElement;
+    const element = ExpenditureLedgerTable({ timeZone: "America/New_York", rows: [row()], basePath: "/expenditures", showCommitteeColumn: true }) as ReactElement;
     expect(headerCells(element)).toContain("Committee");
   });
 
   it("omits the Committee header when showCommitteeColumn is false", () => {
-    const element = ExpenditureLedgerTable({ rows: [row()], basePath: "/expenditures", showCommitteeColumn: false }) as ReactElement;
+    const element = ExpenditureLedgerTable({ timeZone: "America/New_York", rows: [row()], basePath: "/expenditures", showCommitteeColumn: false }) as ReactElement;
     expect(headerCells(element)).not.toContain("Committee");
   });
 
   it("omits the Committee header when showCommitteeColumn is not passed at all", () => {
-    const element = ExpenditureLedgerTable({ rows: [row()], basePath: "/expenditures" }) as ReactElement;
+    const element = ExpenditureLedgerTable({ timeZone: "America/New_York", rows: [row()], basePath: "/expenditures" }) as ReactElement;
     expect(headerCells(element)).not.toContain("Committee");
   });
 });

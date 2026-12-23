@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface AdultOption {
   id: string;
@@ -38,11 +40,6 @@ interface HistoryEntry {
   householdAdult: { name: string } | null;
 }
 
-function formatDate(value: string | null): string {
-  if (!value) return "—";
-  return new Date(value).toLocaleDateString();
-}
-
 /**
  * PTA Vertical 2.0, PR PTA-B — the Board page's interactive surface: assign
  * and end officers (history-preserving), prepare incoming officers, view a
@@ -61,6 +58,7 @@ export function PtaBoardManager({
   years: YearOption[];
   canManage: boolean;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -194,7 +192,7 @@ export function PtaBoardManager({
                       <>
                         <span className="font-medium">{position.currentAssignment.holderName}</span>
                         {position.currentAssignment.schoolYearLabel ? ` · ${position.currentAssignment.schoolYearLabel}` : ""}
-                        {position.currentAssignment.startDate ? ` · since ${formatDate(position.currentAssignment.startDate)}` : ""}
+                        {position.currentAssignment.startDate ? ` · since ${formatDate(position.currentAssignment.startDate, timeZone, "—")}` : ""}
                       </>
                     ) : (
                       <span className="text-slate-500">Vacant</span>
@@ -280,7 +278,7 @@ export function PtaBoardManager({
                       {history.map((entry) => (
                         <li key={entry.id}>
                           <span className="font-medium">{entry.householdAdult?.name ?? entry.personName ?? "(unnamed)"}</span>
-                          {entry.schoolYearLabel ? ` · ${entry.schoolYearLabel}` : ""} · {formatDate(entry.startDate)} – {formatDate(entry.endDate)} ·{" "}
+                          {entry.schoolYearLabel ? ` · ${entry.schoolYearLabel}` : ""} · {formatDate(entry.startDate, timeZone, "—")} – {formatDate(entry.endDate, timeZone, "—")} ·{" "}
                           <span className={entry.status === "ACTIVE" ? "font-semibold text-emerald-700" : entry.status === "INCOMING" ? "font-semibold text-blue-700" : "text-slate-500"}>
                             {entry.status === "ACTIVE" ? "Current" : entry.status === "INCOMING" ? "Incoming" : "Past"}
                           </span>

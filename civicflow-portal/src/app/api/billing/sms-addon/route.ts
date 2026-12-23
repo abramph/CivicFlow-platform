@@ -75,7 +75,7 @@ export async function POST() {
         smsMonthlyLimit: SMS_ADDON.includedMessagesPerMonth,
         smsOverageRateCents: SMS_ADDON.overageRateCents,
         smsBillingPeriodStart: subscription.currentPeriodStart ?? now,
-        smsBillingPeriodEnd: subscription.currentPeriodEnd ?? new Date(now.getFullYear(), now.getMonth() + 1, now.getDate()),
+        smsBillingPeriodEnd: subscription.currentPeriodEnd ?? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate())),
         stripeSmsSubscriptionItemId: subscriptionItemId,
       },
       update: {

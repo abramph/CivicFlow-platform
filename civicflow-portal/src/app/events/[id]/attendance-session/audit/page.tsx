@@ -2,9 +2,11 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EventAttendanceAuditPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId } = await requirePermission("attendance:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const event = await prisma.event.findFirst({ where: { id, organizationId } });
   if (!event) {
@@ -49,7 +51,7 @@ export default async function EventAttendanceAuditPage({ params }: { params: Pro
             <tbody className="divide-y divide-slate-100">
               {events.map((event) => (
                 <tr key={event.id}>
-                  <td className="px-3 py-2">{formatDateTime(event.createdAt)}</td>
+                  <td className="px-3 py-2">{formatDateTime(event.createdAt, timeZone)}</td>
                   <td className="px-3 py-2">{event.action}</td>
                   <td className="px-3 py-2">{event.resource}</td>
                   <td className="px-3 py-2">{event.actorEmail ?? "—"}</td>

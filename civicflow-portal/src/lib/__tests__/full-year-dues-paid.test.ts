@@ -8,6 +8,7 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 import { buildReport } from "@/lib/reports/report-builder";
 
 const member = (id: string) => ({

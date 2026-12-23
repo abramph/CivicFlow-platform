@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
+import { formatCurrency, formatEnumLabel, formatMomentDate } from "@/lib/formatting";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface RunningGift {
   id: string;
@@ -16,6 +17,7 @@ interface RunningGift {
 /** Staff can stop a donor's recurring gift, and see the ones a donor asked to
  * stop that Stripe hasn't confirmed. */
 export function StaffRecurringGifts() {
+  const timeZone = useTimeZone();
   const [gifts, setGifts] = useState<RunningGift[] | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -67,7 +69,7 @@ export function StaffRecurringGifts() {
               {gift.donor}: {formatCurrency(gift.amount)} {gift.frequency.toLowerCase()} to {gift.fundName} · {gift.status === "CANCELLED" ? "Cancellation not finished" : gift.status === "PENDING_SETUP" ? "Setup not finished" : formatEnumLabel(gift.status)}
               {gift.cancellationRequestedAt ? (
                 <span className="block text-xs font-semibold text-amber-800">
-                  Cancellation requested on {formatDate(gift.cancellationRequestedAt)}, not confirmed. If trying again doesn&apos;t help, stop it in your Stripe account.
+                  Cancellation requested on {formatMomentDate(gift.cancellationRequestedAt, timeZone)}, not confirmed. If trying again doesn&apos;t help, stop it in your Stripe account.
                 </span>
               ) : null}
             </span>

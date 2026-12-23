@@ -3,13 +3,10 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { classNames, fieldClassName, fieldErrorClassName } from "@/components/forms/formStyles";
+import { wallClockInputValue } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type Option = { id: string; label: string; startAt?: string | null };
-
-function toIsoDateTime(value: string) {
-  if (!value) return null;
-  return new Date(value).toISOString();
-}
 
 export function AttendanceRecordForm({
   members,
@@ -20,13 +17,14 @@ export function AttendanceRecordForm({
   events: Option[];
   defaults?: { memberId?: string; eventId?: string; meetingTitle?: string };
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const selectedEvent = events.find((event) => event.id === defaults.eventId);
   const [form, setForm] = useState({
     memberId: defaults.memberId ?? "",
     eventId: defaults.eventId ?? "",
     meetingTitle: defaults.meetingTitle ?? "",
-    meetingDate: selectedEvent?.startAt ? selectedEvent.startAt.slice(0, 16) : new Date().toISOString().slice(0, 16),
+    meetingDate: selectedEvent?.startAt ? wallClockInputValue(selectedEvent.startAt, timeZone) : wallClockInputValue(new Date(), timeZone),
     attendanceStatus: "PRESENT",
     checkInTime: "",
     checkOutTime: "",
@@ -59,10 +57,10 @@ export function AttendanceRecordForm({
           memberId: form.memberId,
           eventId: form.eventId || null,
           meetingTitle: form.meetingTitle.trim() || null,
-          meetingDate: toIsoDateTime(form.meetingDate),
+          meetingDate: form.meetingDate || null,
           attendanceStatus: form.attendanceStatus,
-          checkInTime: toIsoDateTime(form.checkInTime),
-          checkOutTime: toIsoDateTime(form.checkOutTime),
+          checkInTime: form.checkInTime || null,
+          checkOutTime: form.checkOutTime || null,
           notes: form.notes.trim() || null,
         }),
       });

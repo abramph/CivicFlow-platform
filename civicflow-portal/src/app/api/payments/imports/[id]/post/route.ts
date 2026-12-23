@@ -11,6 +11,7 @@ const postSchema = z.object({
   campaignId: z.union([z.string().min(1), z.literal(""), z.null()]).optional(),
   eventId: z.union([z.string().min(1), z.literal(""), z.null()]).optional(),
   receiptRequested: z.boolean().optional(),
+  confirmOverpayment: z.boolean().optional(),
 });
 
 export async function POST(request: Request) {
@@ -28,6 +29,7 @@ export async function POST(request: Request) {
       campaignId: input.campaignId || null,
       eventId: input.eventId || null,
       receiptRequested: input.receiptRequested,
+      confirmOverpayment: input.confirmOverpayment,
     });
     return Response.json({ ok: true, data: result });
   });

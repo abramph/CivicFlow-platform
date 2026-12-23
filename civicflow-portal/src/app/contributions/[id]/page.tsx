@@ -7,14 +7,8 @@ import { receiptsOfContribution } from "@/lib/receipt-access";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { ContributionVoidForm } from "@/components/forms/ContributionVoidForm";
-import {
-  formatCurrency,
-  formatDate,
-  formatDateTime,
-  formatEnumLabel,
-  formatPersonName,
-  formatText,
-} from "@/lib/formatting";
+import { formatCurrency, formatDate, formatDateTime, formatEnumLabel, formatMomentDate, formatPersonName, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function ContributionDetailPage({
   params,
@@ -22,6 +16,7 @@ export default async function ContributionDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId, can } = await requirePermission("contributions:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   const [contribution, paymentMethods] = await Promise.all([
@@ -74,7 +69,7 @@ export default async function ContributionDetailPage({
     <main className="space-y-6">
       <PageHeader
         title={formatCurrency(contribution.amount)}
-        description={`Contribution on ${formatDate(contribution.contributionDate)}${contribution.member ? ` · ${formatPersonName(contribution.member)}` : ""}`}
+        description={`Contribution on ${formatDate(contribution.contributionDate, timeZone)}${contribution.member ? ` · ${formatPersonName(contribution.member)}` : ""}`}
         actions={actions}
       />
 
@@ -85,7 +80,7 @@ export default async function ContributionDetailPage({
             <p className="mt-1">Reason: {contribution.voidReason}</p>
           ) : null}
           <p className="mt-1 text-xs text-red-600">
-            Voided {formatDateTime(contribution.voidedAt)}
+            Voided {formatDateTime(contribution.voidedAt, timeZone)}
           </p>
         </div>
       ) : isLocked ? (
@@ -97,7 +92,7 @@ export default async function ContributionDetailPage({
 
       <div className="grid gap-4 md:grid-cols-4">
         <StatCard label="Amount" value={formatCurrency(contribution.amount)} helper={moneyNotes || undefined} />
-        <StatCard label="Date" value={formatDate(contribution.contributionDate)} />
+        <StatCard label="Date" value={formatDate(contribution.contributionDate, timeZone)} />
         <StatCard label="Source" value={formatEnumLabel(contribution.source)} />
         <StatCard label="Payment method" value={paymentMethodLabel} />
       </div>
@@ -166,7 +161,7 @@ export default async function ContributionDetailPage({
 
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Recorded</dt>
-            <dd className="mt-1 text-sm text-slate-900">{formatDateTime(contribution.createdAt)}</dd>
+            <dd className="mt-1 text-sm text-slate-900">{formatDateTime(contribution.createdAt, timeZone)}</dd>
           </div>
 
           {contribution.editReason ? (
@@ -201,8 +196,8 @@ export default async function ContributionDetailPage({
                 <tr key={receipt.id} className="border-t border-slate-100">
                   <td className="px-4 py-3 font-mono text-slate-900">{receipt.receiptNumber}</td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(receipt.deliveryStatus)}</td>
-                  <td className="px-4 py-3 text-slate-900">{formatDate(receipt.deliveredAt)}</td>
-                  <td className="px-4 py-3 text-slate-900">{formatDate(receipt.createdAt)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatMomentDate(receipt.deliveredAt, timeZone)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatMomentDate(receipt.createdAt, timeZone)}</td>
                 </tr>
               ))}
             </tbody>

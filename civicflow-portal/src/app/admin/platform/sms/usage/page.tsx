@@ -7,24 +7,17 @@ import {
   MessagesPerDayChart,
   TopOrgsByUsageChart,
 } from "@/components/admin/SmsUsageCharts";
-
-function isoDay(date: Date) {
-  return date.toISOString().slice(0, 10);
-}
+import { PLATFORM_TIME_ZONE, addDays, calendarDay, formatDate, momentFromWallClock, todayIn } from "@/lib/calendar-dates";
 
 export default async function SmsUsagePage() {
   await requireSuperAdmin();
 
-  const now = new Date();
-  const thirtyDaysAgo = new Date(now);
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-  const fourteenDaysAgo = new Date(now);
-  fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 14);
-  const sixMonthsAgo = new Date(now);
-  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
-  const monthStart = new Date(now);
-  monthStart.setDate(1);
-  monthStart.setHours(0, 0, 0, 0);
+  const today = todayIn(PLATFORM_TIME_ZONE);
+  const thirtyDaysAgo = momentFromWallClock(addDays(today, -30), PLATFORM_TIME_ZONE);
+  const fourteenDaysAgo = momentFromWallClock(addDays(today, -14), PLATFORM_TIME_ZONE);
+  const monthStart = momentFromWallClock(`${today.slice(0, 7)}-01`, PLATFORM_TIME_ZONE);
+  const sixMonthsAgo = new Date(monthStart);
+  sixMonthsAgo.setUTCMonth(sixMonthsAgo.getUTCMonth() - 6);
 
   const [perDayRows, statusRows, costRows, topOrgGroups] = await Promise.all([
     prisma.$queryRaw<{ day: Date; count: bigint }[]>`
@@ -60,11 +53,11 @@ export default async function SmsUsagePage() {
   });
   const orgNameById = new Map(orgNames.map((o) => [o.id, o.name]));
 
-  const messagesPerDay = perDayRows.map((row) => ({ day: isoDay(row.day), count: Number(row.count) }));
+  const messagesPerDay = perDayRows.map((row) => ({ day: calendarDay(row.day, PLATFORM_TIME_ZONE), count: Number(row.count) }));
 
   const deliveredVsFailedByDay = new Map<string, { delivered: number; failed: number }>();
   for (const row of statusRows) {
-    const key = isoDay(row.day);
+    const key = calendarDay(row.day, PLATFORM_TIME_ZONE);
     const entry = deliveredVsFailedByDay.get(key) ?? { delivered: 0, failed: 0 };
     if (row.status === "DELIVERED") entry.delivered = Number(row.count);
     if (row.status === "FAILED") entry.failed = Number(row.count);
@@ -75,7 +68,7 @@ export default async function SmsUsagePage() {
     .map(([day, counts]) => ({ day, ...counts }));
 
   const costByMonth = costRows.map((row) => ({
-    month: row.month.toLocaleDateString("en-US", { month: "short", year: "2-digit" }),
+    month: formatDate(row.month, PLATFORM_TIME_ZONE, undefined, { month: "short", year: "2-digit" }),
     costCents: Number(row.cost),
   }));
 
