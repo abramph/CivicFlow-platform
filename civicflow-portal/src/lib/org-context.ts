@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import type { OrganizationVertical, OrgRole } from "@prisma/client";
+import { closedOrganizationsFor } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -42,6 +43,10 @@ export interface OrgMembershipSummary {
  * status isn't "active" — a suspended membership or org behaves exactly
  * like the user isn't a member there at all.
  *
+ * A member whose membership was ended or suspended is left out even if a
+ * login row is still marked active (see member-standing.ts). Staff access is
+ * switched off by the termination or suspension itself.
+ *
  * Also includes a synthetic entry (role "MEMBER", no memberId) for any org
  * where the user is a PTA household adult but holds no OrganizationMembership
  * there — mirrors the equivalent branch in
@@ -49,11 +54,17 @@ export interface OrgMembershipSummary {
  * relies on for this exact identity; the web side never had it.
  */
 export async function getUserOrgMemberships(userId: string): Promise<OrgMembershipSummary[]> {
-  const memberships = await prisma.organizationMembership.findMany({
-    where: { userId, status: "active", organization: { status: "active" } },
-    orderBy: { joinedAt: "asc" },
-    include: { organization: { select: { id: true, name: true, logoUrl: true, primaryVertical: true } } },
-  });
+  const [allMemberships, closed] = await Promise.all([
+    prisma.organizationMembership.findMany({
+      where: { userId, status: "active", organization: { status: "active" } },
+      orderBy: { joinedAt: "asc" },
+      include: { organization: { select: { id: true, name: true, logoUrl: true, primaryVertical: true } } },
+    }),
+    closedOrganizationsFor(userId),
+  ]);
+  const memberships = allMemberships.filter(
+    (m) => m.role !== "MEMBER" || !(closed.ended.has(m.organizationId) || closed.staleHouseholdLink.has(m.organizationId))
+  );
 
   const members = memberships.length
     ? await prisma.orgMember.findMany({
@@ -95,7 +106,7 @@ export async function getUserOrgMemberships(userId: string): Promise<OrgMembersh
     include: { organization: { select: { id: true, name: true, logoUrl: true, primaryVertical: true } } },
   });
   for (const adult of householdAdults) {
-    if (coveredOrgIds.has(adult.organizationId)) continue;
+    if (coveredOrgIds.has(adult.organizationId) || closed.ended.has(adult.organizationId)) continue;
     // PTA/PTO is a first-class vertical (PR #40) — a household adult's org
     // is included whenever the organization's own primaryVertical is PTA,
     // never gated behind a separate Labs enrollment (which previously could

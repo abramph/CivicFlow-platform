@@ -1,5 +1,6 @@
 import { requireOrganization, requirePermission } from "@/lib/auth-guards";
 import { getOrganizationLabAccess } from "@/lib/labs/access";
+import { closedOrganizationsFor } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import type { Permission, Role } from "@/lib/rbac";
 import { PtaError } from "./errors";
@@ -119,8 +120,17 @@ export async function requirePtaHouseholdSelfAccess() {
   if (adult.household.status !== "ACTIVE") {
     throw new PtaError("PTA_HOUSEHOLD_INACTIVE", "Your household's PTA membership is not currently active.");
   }
+  if ((await closedOrganizationsFor(session.userId)).ended.has(organizationId)) {
+    throw new PtaError("PTA_NOT_A_HOUSEHOLD_MEMBER", "Your membership in this organization is not currently active.");
+  }
 
   return { organizationId, session, adult };
+}
+
+/** Chair or co-chair, as long as their household still belongs to the PTA. */
+function chairedBy(userId: string) {
+  const adult = { userId, household: { status: "ACTIVE" as const } };
+  return { OR: [{ chair: adult }, { coChair: adult }] };
 }
 
 /**
@@ -150,7 +160,7 @@ export async function requireCommitteeManageOrChair(committeeId: string) {
     where: {
       id: committeeId,
       organizationId,
-      OR: [{ chair: { userId: session.userId } }, { coChair: { userId: session.userId } }],
+      ...chairedBy(session.userId),
     },
     select: { id: true },
   });
@@ -164,7 +174,7 @@ export async function requireCommitteeManageOrChair(committeeId: string) {
  * chair or co-chair of this committee? */
 export async function isCommitteeChair(organizationId: string, userId: string, committeeId: string): Promise<boolean> {
   const committee = await prisma.ptaCommittee.findFirst({
-    where: { id: committeeId, organizationId, OR: [{ chair: { userId } }, { coChair: { userId } }] },
+    where: { id: committeeId, organizationId, ...chairedBy(userId) },
     select: { id: true },
   });
   return Boolean(committee);

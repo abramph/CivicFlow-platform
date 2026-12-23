@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { closedOrganizationsFor, hasEnded } from "@/lib/member-standing";
 import { requireMobileAuth } from "@/lib/mobile-auth";
 import { getEffectivePermissions } from "@/lib/role-permissions";
 import { resolveEffectiveVertical } from "@/lib/organization-experience";
@@ -142,6 +143,8 @@ export async function GET(request: Request) {
   return withApiErrorHandling(async () => {
     const { userId } = await requireMobileAuth(request);
 
+    const closed = await closedOrganizationsFor(userId);
+
     const rows = new Map<string, OrgRow>();
     // Raw (stored) vertical per org — branches 2/3 only ever include orgs
     // with confirmed-enabled PTA Labs, so they're definitionally "PTA" here;
@@ -153,7 +156,13 @@ export async function GET(request: Request) {
 
     // ── 1. Regular members (unchanged) ──────────────────────────────────
     const memberships = await prisma.organizationMembership.findMany({
-      where: { userId, role: "MEMBER", organization: { status: "active" } },
+      where: {
+        userId,
+        role: "MEMBER",
+        status: "active",
+        organization: { status: "active" },
+        organizationId: { notIn: [...closed.ended, ...closed.staleHouseholdLink] },
+      },
       orderBy: { joinedAt: "asc" },
       include: { organization: { select: { id: true, name: true, logoUrl: true, primaryVertical: true } } },
     });
@@ -182,7 +191,7 @@ export async function GET(request: Request) {
 
     // ── 2. PTA household adults ──────────────────────────────────────────
     const householdAdults = await prisma.ptaHouseholdAdult.findMany({
-      where: { userId, organization: { status: "active" }, household: { status: "ACTIVE" } },
+      where: { userId, organization: { status: "active" }, household: { status: "ACTIVE" }, organizationId: { notIn: [...closed.ended] } },
       include: {
         organization: { select: { id: true, name: true, logoUrl: true, primaryVertical: true } },
         household: { select: { displayName: true, orgMemberId: true } },
@@ -315,7 +324,7 @@ export async function GET(request: Request) {
       });
       for (const member of linkedMembers) {
         const row = rows.get(member.organizationId);
-        if (!row) continue;
+        if (!row || hasEnded(member.membershipStatus)) continue;
         // Build 27: the household's shared billing OrgMember is a billing
         // identity, not a personal one — never surface it as the caller's
         // constituent identity (the household context already represents it,

@@ -10,6 +10,9 @@ const findManyMobileDeviceToken = vi.fn();
 // must be stubbed.
 const findUniqueOrganization = vi.fn();
 
+const getUserOrgMemberships = vi.fn();
+vi.mock("@/lib/org-context", () => ({ getUserOrgMemberships: (...args: unknown[]) => getUserOrgMemberships(...args) }));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     conversationParticipant: {
@@ -58,6 +61,7 @@ import { validateDeepLink } from "@/lib/deep-links";
 describe("notifyNewMessageParticipants", () => {
   beforeEach(() => {
     findManyParticipant.mockReset();
+    getUserOrgMemberships.mockReset().mockResolvedValue([{ organizationId: "org-a" }]);
     findFirstOrgMember.mockReset();
     findFirstPtaHouseholdAdult.mockReset();
     findManyMobileDeviceToken.mockReset();
@@ -98,6 +102,19 @@ describe("notifyNewMessageParticipants", () => {
     // civicflow-mobile/src/lib/__tests__/deep-links.test.ts).
     expect(validateDeepLink(pushArgs.deepLink)).toBe("/conversation/conv-1");
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing to someone who has left the organization since the conversation began", async () => {
+    findManyParticipant.mockResolvedValueOnce([
+      { userId: "removed-parent", role: "MEMBER", user: { email: "removed@example.com" } },
+      { userId: "former-staff", role: "STAFF", user: { email: "former@example.com" } },
+    ]);
+    getUserOrgMemberships.mockResolvedValue([{ organizationId: "org-other" }]);
+
+    await notifyNewMessageParticipants({ conversationId: "conv-1", organizationId: "org-a", senderUserId: "officer-1", body: "Private" });
+
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(sendPushToMember).not.toHaveBeenCalled();
   });
 
   it("falls back to email when push isn't delivered and the member allows email", async () => {
