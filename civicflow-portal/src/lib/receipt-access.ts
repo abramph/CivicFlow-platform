@@ -1,4 +1,5 @@
 import type { ContributionReceipt, Prisma } from "@prisma/client";
+import { currentEmailAddresses } from "@/lib/household-recipients";
 import { prisma } from "@/lib/prisma";
 import { getServerEnv } from "@/lib/env";
 import { sendReceiptEmail } from "@/lib/mail";
@@ -86,9 +87,15 @@ export async function sendReceiptToOwner(input: {
     select: { id: true, email: true, userId: true, firstName: true, lastName: true },
   });
   if (!member) return { ok: false, reason: "no_member" };
-  if (!member.email?.trim()) return { ok: false, reason: "no_email" };
-  if (input.requestedEmail?.trim() && !sameAddress(input.requestedEmail, member.email)) {
-    return { ok: false, reason: "recipient_not_owner" };
+  // A family's receipts go to its current adults, not to the address once
+  // copied onto the shared record.
+  const { addresses } = await currentEmailAddresses(input.organizationId, [member], { required: true });
+  let recipients = addresses.get(member.id) ?? [];
+  if (recipients.length === 0) return { ok: false, reason: "no_email" };
+  const requested = input.requestedEmail?.trim();
+  if (requested && !(member.email && sameAddress(requested, member.email))) {
+    recipients = recipients.filter((address) => sameAddress(address, requested));
+    if (recipients.length === 0) return { ok: false, reason: "recipient_not_owner" };
   }
 
   const receipt = await prisma.contributionReceipt.findFirst({
@@ -110,8 +117,7 @@ export async function sendReceiptToOwner(input: {
             select: { id: true },
           })
         : null;
-    await sendReceiptEmail({
-      to: member.email,
+    const message = {
       organizationName: receipt.organization.name,
       organizationContact: receipt.organization.email || receipt.organization.phone,
       memberName: `${member.firstName} ${member.lastName}`,
@@ -121,7 +127,8 @@ export async function sendReceiptToOwner(input: {
       ...(canSignIn
         ? { downloadUrl: `${getServerEnv().NEXTAUTH_URL.replace(/\/+$/, "")}/api/member-portal/receipts/${receipt.id}/download` }
         : { amount: formatCurrency(receipt.contribution.amount) }),
-    });
+    };
+    for (const to of recipients) await sendReceiptEmail({ to, ...message });
   }
   return { ok: true, receiptId: receipt.id };
 }

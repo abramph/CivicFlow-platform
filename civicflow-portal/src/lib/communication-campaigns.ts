@@ -4,6 +4,7 @@ import { buildMemberWhere, parseMemberFilters } from "@/lib/member-filters";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { sendEmail } from "@/lib/mail";
 import { PlanFeatureError, requirePlanFeature } from "@/lib/plan-gate";
+import { normalizeToE164 } from "@/lib/phone";
 import { prisma } from "@/lib/prisma";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 import { sendOrganizationTokensPush } from "@/lib/notifications/send";
@@ -15,7 +16,8 @@ import { WhatsAppChannel } from "@/lib/communications/channel";
 import { getWhatsAppEntitlement } from "@/lib/whatsapp/entitlement";
 import { isWithinQuietHours } from "@/lib/whatsapp/quiet-hours";
 import { resolvePtaTargetMemberIds, ptaTargetingRuleSchema, type PtaTargetingRule } from "@/lib/labs/pta/communications";
-import { resolvePtaHouseholdAdultUserIdsBatch } from "@/lib/labs/pta/households";
+import { emailAddressesOf, loadHouseholdContacts, type HouseholdAdultContact } from "@/lib/household-recipients";
+import { ENDED_STATUSES, hasEnded } from "@/lib/member-standing";
 import { ValidationError } from "@/lib/validation";
 
 type RecipientFilter = {
@@ -98,11 +100,26 @@ export async function resolveCommunicationRecipients(organizationId: string, fil
     };
   }
 
-  const members = await prisma.orgMember.findMany({
-    where,
+  const found = await prisma.orgMember.findMany({
+    // Whatever was chosen, nobody whose membership has ended is written to.
+    where: { AND: [where, { membershipStatus: { notIn: [...ENDED_STATUSES] } }] },
     orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
     select: { id: true, firstName: true, lastName: true, email: true, phone: true },
     take: 5000,
+  });
+
+  // A family is reached through its current adults, never through the address
+  // copied onto its shared record. The addresses here are for the preview and
+  // the recipient list; sending looks them up again.
+  const households = await loadHouseholdContacts(organizationId, found.map((member) => member.id));
+  const members = found.map((member) => {
+    const adults = households.get(member.id);
+    if (!adults) return member;
+    return {
+      ...member,
+      email: emailAddressesOf(adults)[0] ?? null,
+      phone: adults.some((adult) => adult.phone && normalizeToE164(adult.phone) === normalizeToE164(member.phone ?? "")) ? member.phone : null,
+    };
   });
 
   const eligible = members.filter((member) => {
@@ -146,6 +163,8 @@ function chunk<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+const NOT_CURRENT = "No longer a current member";
+
 type PendingRecipient = Prisma.CommunicationRecipientGetPayload<{ include: { member: true } }>;
 
 async function processRecipient(
@@ -158,13 +177,20 @@ async function processRecipient(
     smsBody: string;
     isMultiChannel: boolean;
     tokensByUserId: Map<string, string[]>;
-    pushUserIdsByMemberId: Map<string, string[]>;
+    /** Current adults per household billing record; ordinary members are not in here. */
+    householdAdults: Map<string, HouseholdAdultContact[]>;
     whatsappQuietHours: { timezone: string; startHour: number; endHour: number } | null;
   }
 ): Promise<"SENT" | "SKIPPED" | "FAILED"> {
   try {
     let deliveryStatus: "SENT" | "SKIPPED" = "SKIPPED";
     let errorMessage: string | null = null;
+    let reachedAddresses: string[] = [];
+    // Decided now, not when the message was written: people leave in between.
+    const isCurrent = Boolean(recipient.member) && !hasEnded(recipient.member?.membershipStatus);
+    const adults = ctx.householdAdults.get(recipient.memberId ?? "");
+    const addresses = !isCurrent ? [] : adults ? emailAddressesOf(adults) : recipient.member?.email?.trim() ? [recipient.member.email.trim()] : [];
+    if (!isCurrent) errorMessage = NOT_CURRENT;
     // For EMAIL_AND_SMS, either channel succeeding counts as SENT overall,
     // but a per-channel failure is still worth surfacing — label each
     // reason by channel so "Sent" + an error doesn't read as a
@@ -175,17 +201,31 @@ async function processRecipient(
     // sendMemberSms()'s own commsSmsEnabled check just below — the opt-out
     // check for bulk campaigns has to live here, at the campaign call site,
     // rather than inside the mailer itself.
-    if (emailEnabled(ctx.campaign.channel) && recipient.email && recipient.member && !recipient.member.commsEmailEnabled) {
+    if (isCurrent && emailEnabled(ctx.campaign.channel) && !recipient.member?.commsEmailEnabled) {
       errorMessage = ctx.isMultiChannel ? "Email: Member opted out of email notifications" : "Member opted out of email notifications";
-    } else if (emailEnabled(ctx.campaign.channel) && recipient.email) {
-      const result = await sendEmail({ to: recipient.email, subject: ctx.campaign.subject, text: ctx.messageBody });
-      deliveryStatus = result.sent ? "SENT" : "SKIPPED";
-      if (result.skipped) {
-        const reason = result.reason ?? "Email sending skipped";
-        errorMessage = ctx.isMultiChannel ? `Email: ${reason}` : reason;
+    } else if (emailEnabled(ctx.campaign.channel) && isCurrent) {
+      if (addresses.length === 0 && adults) errorMessage = "No current adult of this household has an email address";
+      // One message per person: the adults of a family don't see each other's addresses.
+      const failures: unknown[] = [];
+      for (const address of addresses) {
+        try {
+          const result = await sendEmail({ to: address, subject: ctx.campaign.subject, text: ctx.messageBody });
+          if (result.sent) reachedAddresses = [...reachedAddresses, address];
+          if (result.skipped) {
+            const reason = result.reason ?? "Email sending skipped";
+            errorMessage = ctx.isMultiChannel ? `Email: ${reason}` : reason;
+          }
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (reachedAddresses.length > 0) deliveryStatus = "SENT";
+      if (failures.length > 0) {
+        if (reachedAddresses.length === 0) throw failures[0];
+        errorMessage = `Email: ${failures.length} of ${addresses.length} addresses failed`;
       }
     }
-    if (smsEnabled(ctx.campaign.channel) && recipient.phone) {
+    if (smsEnabled(ctx.campaign.channel) && recipient.phone && isCurrent) {
       const result = await sendMemberSms({
         organizationId: ctx.organizationId,
         memberId: recipient.memberId,
@@ -208,15 +248,13 @@ async function processRecipient(
 
     let pushDeliveryStatus: "SENT" | "SKIPPED" | "FAILED" | null = null;
     let pushError: string | null = null;
-    if (ctx.campaign.pushEnabled && recipient.member) {
-      // A PTA household's billing-identity OrgMember never carries a
-      // personal userId of its own (see households.ts) — falling back to
-      // its real adults' userIds here is what fixes a previously fully
-      // silent gap: this block used to require recipient.member.userId
-      // directly, so every PTA household recipient produced zero push sends
-      // AND zero CommunicationLog row (the whole block was skipped, not
-      // just the send), with no record anywhere that anything was missed.
-      const pushUserIds = recipient.member.userId ? [recipient.member.userId] : (ctx.pushUserIdsByMemberId.get(recipient.memberId ?? "") ?? []);
+    if (ctx.campaign.pushEnabled && recipient.member && isCurrent) {
+      // A household's shared record has no login of its own; its adults do.
+      const pushUserIds = adults
+        ? adults.filter((adult) => adult.wantsPush).map((adult) => adult.userId).filter((id): id is string => id !== null)
+        : recipient.member.userId
+          ? [recipient.member.userId]
+          : [];
 
       if (pushUserIds.length === 0) {
         pushDeliveryStatus = "SKIPPED";
@@ -255,7 +293,7 @@ async function processRecipient(
     let whatsappDeliveryStatus: "SENT" | "SKIPPED" | "FAILED" | null = null;
     let whatsappError: string | null = null;
     let whatsappStillPending = false;
-    if (ctx.campaign.whatsappEnabled && recipient.member?.whatsappPhoneNumber) {
+    if (ctx.campaign.whatsappEnabled && isCurrent && recipient.member?.whatsappPhoneNumber) {
       const quietHours = ctx.whatsappQuietHours;
       if (quietHours && isWithinQuietHours(new Date(), quietHours.timezone, quietHours.startHour, quietHours.endHour)) {
         whatsappStillPending = true;
@@ -282,6 +320,8 @@ async function processRecipient(
         // recipient would never be picked up by a later PENDING-only batch.
         deliveryStatus: whatsappStillPending ? "PENDING" : deliveryStatus,
         errorMessage,
+        // What was really used, instead of what was noted when the message was written.
+        ...(reachedAddresses.length > 0 ? { email: reachedAddresses.join(", ") } : {}),
         sentAt: deliveryStatus === "SENT" ? new Date() : null,
         pushDeliveryStatus: pushDeliveryStatus ?? undefined,
         pushError,
@@ -561,30 +601,20 @@ export async function sendCommunicationCampaign(input: {
     ? `${campaign.body}\n\nAttachments:\n${attachmentLines.join("\n")}`
     : campaign.body;
 
-  // A PTA household's billing-identity OrgMember never has a personal
-  // userId of its own — resolve its real adults' userIds as a push
-  // fallback, batched in one query for every such recipient in this batch
-  // rather than one call per recipient. Only queried when the campaign
-  // actually has push enabled, mirroring the WhatsApp entitlement check's
-  // own "only do this work if it's actually needed" pattern just above.
-  const pushUserIdsByMemberId = new Map<string, string[]>();
-  if (campaign.pushEnabled) {
-    const householdBillingMemberIds = pendingRecipients
-      .filter((recipient) => recipient.member && !recipient.member.userId)
-      .map((recipient) => recipient.memberId)
-      .filter((id): id is string => Boolean(id));
-    const householdUserIds = await resolvePtaHouseholdAdultUserIdsBatch(input.organizationId, householdBillingMemberIds);
-    for (const [memberId, resolvedUserIds] of householdUserIds) {
-      pushUserIdsByMemberId.set(memberId, resolvedUserIds);
-    }
-  }
+  // Families are written to through the adults they have right now: one query
+  // for the whole batch instead of one per recipient.
+  const householdAdults = await loadHouseholdContacts(
+    input.organizationId,
+    pendingRecipients.map((recipient) => recipient.memberId).filter((id): id is string => Boolean(id))
+  );
 
   // Batch-fetch every recipient's mobile device tokens up front, instead of
   // one query per recipient inside the loop — the single largest N+1 here.
   const directUserIds = pendingRecipients
     .map((recipient) => recipient.member?.userId)
     .filter((id): id is string => Boolean(id));
-  const userIds = [...directUserIds, ...Array.from(pushUserIdsByMemberId.values()).flat()];
+  const adultUserIds = [...householdAdults.values()].flat().map((adult) => adult.userId).filter((id): id is string => Boolean(id));
+  const userIds = campaign.pushEnabled ? [...directUserIds, ...adultUserIds] : [];
   const deviceTokens = userIds.length
     ? await prisma.mobileDeviceToken.findMany({
         where: { userId: { in: userIds } },
@@ -614,7 +644,7 @@ export async function sendCommunicationCampaign(input: {
           smsBody,
           isMultiChannel,
           tokensByUserId,
-          pushUserIdsByMemberId,
+          householdAdults,
           whatsappQuietHours,
         })
       )

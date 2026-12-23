@@ -1,3 +1,5 @@
+import { currentEmailAddresses } from "@/lib/household-recipients";
+import { hasEnded } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { sendReminderEmail } from "@/lib/mail";
 import { createAuditEvent } from "@/lib/audit";
@@ -13,6 +15,40 @@ function buildReminderBody(log: {
     log.bodyPreview ||
     `This is a Unestra reminder (${log.reminderType}). Please review your portal dashboard.`
   );
+}
+
+const REMINDER_REFUSALS = {
+  missing_recipient: "No recipient email available",
+  former_member: "No longer a current member",
+  not_current_contact: "This address does not belong to a current adult of the household",
+  opted_out: "Member opted out of email notifications",
+};
+
+/**
+ * Who a queued reminder goes to, decided when it is sent. For a family: all of
+ * its current adults, or the one of them who was named; never an address left
+ * over from someone who was removed. An address staff typed for an ordinary
+ * member is kept.
+ */
+async function reminderRecipients(log: {
+  organizationId: string;
+  recipientEmail: string | null;
+  member: { id: string; email: string | null; membershipStatus: string; commsEmailEnabled: boolean } | null;
+}): Promise<{ addresses: string[]; refusal: keyof typeof REMINDER_REFUSALS }> {
+  const { member } = log;
+  const requested = log.recipientEmail?.trim() || null;
+  if (!member) return { addresses: requested ? [requested] : [], refusal: "missing_recipient" };
+  if (hasEnded(member.membershipStatus)) return { addresses: [], refusal: "former_member" };
+  if (!member.commsEmailEnabled) return { addresses: [], refusal: "opted_out" };
+
+  const { households, addresses } = await currentEmailAddresses(log.organizationId, [member]);
+  const current = addresses.get(member.id) ?? [];
+  if (!households.has(member.id)) return { addresses: requested ? [requested] : current, refusal: "missing_recipient" };
+  if (current.length === 0) return { addresses: [], refusal: "missing_recipient" };
+  // The form fills in the shared record's address by itself, so that one means "the family".
+  if (!requested || requested.toLowerCase() === member.email?.trim().toLowerCase()) return { addresses: current, refusal: "missing_recipient" };
+  const named = current.filter((address) => address.toLowerCase() === requested.toLowerCase());
+  return { addresses: named, refusal: "not_current_contact" };
 }
 
 export async function processPendingReminderLogs(
@@ -60,11 +96,11 @@ export async function processPendingReminderLogs(
         continue;
       }
 
-      const recipient = log.recipientEmail || log.member?.email;
-      if (!recipient) {
+      const { addresses, refusal } = await reminderRecipients(log);
+      if (addresses.length === 0) {
         await prisma.emailReminderLog.update({
           where: { id: log.id },
-          data: { status: "SKIPPED", errorMessage: "No recipient email available" },
+          data: { status: "SKIPPED", errorMessage: REMINDER_REFUSALS[refusal] },
         });
 
         await createAuditEvent({
@@ -73,7 +109,7 @@ export async function processPendingReminderLogs(
           action: "update",
           entityType: "reminder_log",
           entityId: log.id,
-          metadata: { status: "SKIPPED", reason: "missing_recipient" },
+          metadata: { status: "SKIPPED", reason: refusal },
         });
         continue;
       }
@@ -103,12 +139,14 @@ export async function processPendingReminderLogs(
           continue;
         }
       } else {
-        await sendReminderEmail({
-          to: recipient,
-          reminderType: log.reminderType,
-          subject: log.subject || undefined,
-          body: buildReminderBody(log),
-        });
+        const results = await Promise.allSettled(
+          addresses.map((to) =>
+            sendReminderEmail({ to, reminderType: log.reminderType, subject: log.subject || undefined, body: buildReminderBody(log) })
+          )
+        );
+        // Failed only when nobody was reached: trying again would repeat it for the others.
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure && results.every((result) => result.status === "rejected")) throw failure.reason;
       }
 
       await prisma.emailReminderLog.update({

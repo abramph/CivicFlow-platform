@@ -1,8 +1,10 @@
-import type { Prisma } from "@prisma/client";
+import type { OrgMember, Prisma } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { formatDate, formatPersonName } from "@/lib/formatting";
 import { sendEmail } from "@/lib/mail";
 import { buildMemberOrderBy, buildMemberWhere, parseMemberFilters } from "@/lib/member-filters";
+import { emailAddressesOf, loadHouseholdContacts } from "@/lib/household-recipients";
+import { hasEnded } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import type { ReportData, ReportType } from "@/lib/reports/report-builder";
 import type { ReportExportFormat } from "@/lib/reports/exporters";
@@ -92,6 +94,20 @@ function memberSelectWhere(input: ResolveReportRecipientsInput): Prisma.OrgMembe
   return { organizationId: input.organizationId, membershipStatus: "active" };
 }
 
+/** Members whose membership has not ended, and for a family each of its current adults. */
+async function currentRecipients(organizationId: string, members: OrgMember[]) {
+  const households = await loadHouseholdContacts(organizationId, members.map((member) => member.id));
+  const recipients: ReportRecipient[] = [];
+  let skippedNoEmail = 0;
+  for (const member of members) {
+    const adults = households.get(member.id);
+    const addresses = hasEnded(member.membershipStatus) ? [] : adults ? emailAddressesOf(adults) : member.email ? [member.email] : [];
+    if (addresses.length === 0) skippedNoEmail += 1;
+    for (const email of addresses) recipients.push({ memberId: member.id, email, phone: adults ? null : member.phone, name: formatPersonName(member) });
+  }
+  return { recipients, skippedNoEmail };
+}
+
 export async function resolveReportRecipients(input: ResolveReportRecipientsInput) {
   if (input.recipientMode === "external") {
     const email = stringValue(input.externalEmail);
@@ -112,10 +128,7 @@ export async function resolveReportRecipients(input: ResolveReportRecipientsInpu
       orderBy: { meetingDate: "desc" },
       take: 5000,
     });
-    const recipients = attendanceRows
-      .filter((row) => row.member.email)
-      .map((row) => ({ memberId: row.memberId, email: row.member.email as string, phone: row.member.phone, name: formatPersonName(row.member) }));
-    return { recipients, skippedNoEmail: attendanceRows.length - recipients.length };
+    return currentRecipients(input.organizationId, attendanceRows.map((row) => row.member));
   }
 
   const parsedFilters = parseMemberFilters(filtersToSearchParams(input.filters));
@@ -124,10 +137,7 @@ export async function resolveReportRecipients(input: ResolveReportRecipientsInpu
     orderBy: input.recipientMode === "filtered_members" ? buildMemberOrderBy(parsedFilters.sort) : [{ lastName: "asc" }, { firstName: "asc" }],
     take: 5000,
   });
-  const recipients = members
-    .filter((member) => member.email)
-    .map((member) => ({ memberId: member.id, email: member.email as string, phone: member.phone, name: formatPersonName(member) }));
-  return { recipients, skippedNoEmail: members.length - recipients.length };
+  return currentRecipients(input.organizationId, members);
 }
 
 function summaryText(report: ReportData) {

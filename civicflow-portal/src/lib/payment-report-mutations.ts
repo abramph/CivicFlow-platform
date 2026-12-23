@@ -1,4 +1,5 @@
 import type { PaymentReport } from "@prisma/client";
+import { currentEmailAddresses } from "@/lib/household-recipients";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { recordDuesPayment } from "@/lib/dues-payments";
@@ -23,6 +24,11 @@ export interface PaymentReportReviewActor {
 }
 
 export type PaymentReportMutationResult<T> = { ok: true; data: T } | { ok: false; status: number; error: string };
+
+/** About the payer's own payment, so sent whatever their preferences. A family's goes to its current adults. */
+async function payerAddresses(member: { id: string; organizationId: string; email: string | null }): Promise<string[]> {
+  return (await currentEmailAddresses(member.organizationId, [member], { required: true })).addresses.get(member.id) ?? [];
+}
 
 export async function approvePaymentReport(
   organizationId: string,
@@ -127,9 +133,9 @@ export async function approvePaymentReport(
     metadata: auditMetadata,
   });
 
-  if (report.member.email) {
+  for (const to of await payerAddresses(report.member)) {
     await sendEmail({
-      to: report.member.email,
+      to,
       subject: "Your payment has been confirmed",
       text: `Your reported ${categoryLabel.toLowerCase()} payment of $${Number(report.amount).toFixed(2)} has been reviewed and approved. Thank you!`,
     }).catch(() => null);
@@ -177,9 +183,9 @@ export async function rejectPaymentReport(
     metadata: { rejectionReason },
   });
 
-  if (report.member.email) {
+  for (const to of await payerAddresses(report.member)) {
     await sendEmail({
-      to: report.member.email,
+      to,
       subject: "Your reported payment could not be confirmed",
       text: [
         `Your reported payment of $${Number(report.amount).toFixed(2)} could not be confirmed.`,

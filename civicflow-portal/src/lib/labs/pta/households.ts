@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
+import { loadHouseholdContacts } from "@/lib/household-recipients";
+import { HOUSEHOLD_BILLING_LAST_NAME } from "@/lib/member-standing";
 import { PtaError } from "./errors";
 import { resolveSchoolYearId } from "./school-years";
 
@@ -92,7 +94,7 @@ export async function createPtaHousehold(input: CreateHouseholdInput) {
     data: {
       organizationId: input.organizationId,
       firstName: input.displayName,
-      lastName: "(PTA Household)",
+      lastName: HOUSEHOLD_BILLING_LAST_NAME,
       householdName: input.displayName,
     },
   });
@@ -133,24 +135,52 @@ export async function getPtaHousehold(organizationId: string, householdId: strin
 }
 
 /**
+ * A household as its own parents may see it. Officers' notes, background-check
+ * results and internal record numbers are left out by naming what is sent, so
+ * a column added later stays private until it is listed here.
+ */
+export function toParentSafeHousehold(household: Awaited<ReturnType<typeof getPtaHousehold>>) {
+  return {
+    id: household.id,
+    displayName: household.displayName,
+    status: household.status,
+    schoolYear: household.schoolYear,
+    primaryContactAdultId: household.primaryContactAdultId,
+    secondaryContactAdultId: household.secondaryContactAdultId,
+    volunteerInterests: household.volunteerInterests,
+    photoUrl: household.photoUrl,
+    adults: household.adults.map((adult) => ({
+      id: adult.id,
+      name: adult.name,
+      email: adult.email,
+      phone: adult.phone,
+      relationshipLabel: adult.relationshipLabel,
+    })),
+    students: household.students.map((student) => ({
+      id: student.id,
+      displayName: student.displayName,
+      status: student.status,
+      photoUrl: student.photoUrl,
+    })),
+  };
+}
+
+/**
  * Resolves which User accounts should receive a push notification addressed
  * to a PTA household's billing-identity OrgMember. That OrgMember never
  * carries a personal login of its own (see the module doc above), so
  * sendPushToMember()'s normal "look up this member's own userId" resolution
  * always comes back empty for a household — this is the fallback it calls
  * instead, resolving through every adult actually linked to the household.
+ * People whose own membership has ended, or who switched push off for
+ * themselves (unless `required`), are left out.
  * Only an ACTIVE household's adults are returned: a deactivated household
  * loses push access at the same moment it loses in-app access (see
  * requireMobilePtaHouseholdAccess), not just when its lead contact happens
  * to be removed.
  */
-export async function resolvePtaHouseholdAdultUserIds(organizationId: string, orgMemberId: string): Promise<string[]> {
-  const household = await prisma.ptaHousehold.findFirst({
-    where: { organizationId, orgMemberId, status: "ACTIVE" },
-    select: { adults: { where: { userId: { not: null } }, select: { userId: true } } },
-  });
-  if (!household) return [];
-  return household.adults.map((adult) => adult.userId).filter((userId): userId is string => userId != null);
+export async function resolvePtaHouseholdAdultUserIds(organizationId: string, orgMemberId: string, options: { required?: boolean } = {}): Promise<string[]> {
+  return (await resolvePtaHouseholdAdultUserIdsBatch(organizationId, [orgMemberId], options)).get(orgMemberId) ?? [];
 }
 
 /**
@@ -162,21 +192,16 @@ export async function resolvePtaHouseholdAdultUserIds(organizationId: string, or
  * sent zero push notifications for every PTA household recipient, since a
  * household billing identity never has a personal login of its own).
  */
-export async function resolvePtaHouseholdAdultUserIdsBatch(organizationId: string, orgMemberIds: string[]): Promise<Map<string, string[]>> {
+export async function resolvePtaHouseholdAdultUserIdsBatch(
+  organizationId: string,
+  orgMemberIds: string[],
+  options: { required?: boolean } = {}
+): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
-  if (orgMemberIds.length === 0) return result;
-
-  const households = await prisma.ptaHousehold.findMany({
-    where: { organizationId, orgMemberId: { in: orgMemberIds }, status: "ACTIVE" },
-    select: { orgMemberId: true, adults: { where: { userId: { not: null } }, select: { userId: true } } },
-  });
-
-  for (const household of households) {
-    if (!household.orgMemberId) continue;
-    const userIds = household.adults.map((adult) => adult.userId).filter((userId): userId is string => userId != null);
-    if (userIds.length > 0) result.set(household.orgMemberId, userIds);
+  for (const [memberId, adults] of await loadHouseholdContacts(organizationId, orgMemberIds)) {
+    const userIds = adults.filter((adult) => options.required || adult.wantsPush).map((adult) => adult.userId).filter((id): id is string => id != null);
+    if (userIds.length > 0) result.set(memberId, userIds);
   }
-
   return result;
 }
 
@@ -321,6 +346,8 @@ export async function deletePtaHousehold(organizationId: string, householdId: st
   }
 
   await prisma.ptaHousehold.delete({ where: { id: existing.id } });
+  // The shared billing record stays, but without a family it is nobody's address.
+  if (existing.orgMemberId) await syncHouseholdMembershipStatus(existing.orgMemberId, "INACTIVE");
 
   await createAuditEvent({
     organizationId,
@@ -425,11 +452,32 @@ export async function setPtaHouseholdPrimaryContact(organizationId: string, hous
   return updated;
 }
 
+/**
+ * Takes a removed adult's address and number off the household's billing
+ * record. Messages no longer use them (see household-recipients.ts), but
+ * officers still see them there and in exports.
+ */
+async function clearRemovedAdultsContact(organizationId: string, householdId: string, removed: { email: string | null; phone: string | null }) {
+  const household = await prisma.ptaHousehold.findFirst({
+    where: { id: householdId, organizationId },
+    select: { orgMember: { select: { id: true, email: true, phone: true } }, adults: { select: { email: true, phone: true } } },
+  });
+  const billing = household?.orgMember;
+  if (!billing) return;
+  const same = (a: string | null, b: string | null) => Boolean(a?.trim()) && a!.trim().toLowerCase() === b?.trim().toLowerCase();
+  const data = {
+    ...(same(removed.email, billing.email) && !household.adults.some((adult) => same(adult.email, billing.email)) ? { email: null } : {}),
+    ...(same(removed.phone, billing.phone) && !household.adults.some((adult) => same(adult.phone, billing.phone)) ? { phone: null } : {}),
+  };
+  if (Object.keys(data).length > 0) await prisma.orgMember.update({ where: { id: billing.id }, data });
+}
+
 export async function removePtaHouseholdAdult(organizationId: string, householdId: string, adultId: string, actorUserId: string, actorEmail?: string | null) {
   const adult = await prisma.ptaHouseholdAdult.findFirst({ where: { id: adultId, householdId, organizationId } });
   if (!adult) throw new PtaError("PTA_HOUSEHOLD_NOT_FOUND", "Household adult not found in this organization.");
 
   await prisma.ptaHouseholdAdult.delete({ where: { id: adult.id } });
+  await clearRemovedAdultsContact(organizationId, householdId, adult);
 
   await createAuditEvent({
     organizationId,

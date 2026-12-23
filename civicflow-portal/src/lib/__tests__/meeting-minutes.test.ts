@@ -12,6 +12,17 @@ const findManyOrgMember = vi.fn();
 // formatter (notifications/identity.ts) that the push wrappers now call.
 const findUniqueOrganization = vi.fn();
 
+// No PTA families in these tests; household-recipients has its own database test.
+vi.mock("@/lib/household-recipients", async (original) => ({
+  ...(await original<typeof import("@/lib/household-recipients")>()),
+  loadHouseholdContacts: async () => new Map(),
+  phoneBelongsToCurrentContact: async () => true,
+  currentEmailAddresses: async (_organizationId: string, members: { id: string; email: string | null }[]) => ({
+    addresses: new Map(members.map((member) => [member.id, member.email ? [member.email] : []])),
+    households: new Map(),
+  }),
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     meeting: {
@@ -250,15 +261,16 @@ describe("approveMeetingMinutes", () => {
     findFirstOrThrowMeeting.mockResolvedValueOnce({ id: "meeting-1", title: "Board Meeting" });
     updateMeetingMinutes.mockResolvedValueOnce(minutesRow({ status: "APPROVED" }));
     findManyOrgMember.mockResolvedValueOnce([
-      { id: "member-1", email: "a@example.com" },
-      { id: "member-2", email: null },
+      { id: "member-1", email: "a@example.com", commsEmailEnabled: true },
+      { id: "member-2", email: null, commsEmailEnabled: true },
+      { id: "member-3", email: "no-mail@example.com", commsEmailEnabled: false },
     ]);
     sendPushToMember.mockResolvedValue({ sent: 1, failed: 0 });
     sendEmail.mockResolvedValue({ sent: true });
 
     await approveMeetingMinutes({ organizationId: "org-a", minutesId: "minutes-1", actorUserId: "user-3" });
 
-    expect(sendPushToMember).toHaveBeenCalledTimes(2);
+    expect(sendPushToMember).toHaveBeenCalledTimes(3);
     // Org name is the notification title; the category is the subtitle.
     expect(sendPushToMember).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Riverside Community", subtitle: "Meeting update" })

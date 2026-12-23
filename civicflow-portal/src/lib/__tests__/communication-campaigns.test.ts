@@ -3,6 +3,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const findManyOrgMember = vi.fn().mockResolvedValue([]);
 const findUniqueOrganization = vi.fn();
 
+// No PTA families in these tests; household-recipients has its own database test.
+vi.mock("@/lib/household-recipients", async (original) => ({
+  ...(await original<typeof import("@/lib/household-recipients")>()),
+  loadHouseholdContacts: async () => new Map(),
+  phoneBelongsToCurrentContact: async () => true,
+  currentEmailAddresses: async (_organizationId: string, members: { id: string; email: string | null }[]) => ({
+    addresses: new Map(members.map((member) => [member.id, member.email ? [member.email] : []])),
+    households: new Map(),
+  }),
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     orgMember: { findMany: (...args: unknown[]) => findManyOrgMember(...args) },
@@ -18,6 +29,11 @@ vi.mock("@/lib/labs/pta/communications", async (importOriginal) => {
 
 import { resolveCommunicationRecipients } from "@/lib/communication-campaigns";
 
+/** The chosen condition, always combined with "membership has not ended". */
+const chosen = (where: unknown) => ({
+  where: { AND: [where, { membershipStatus: { notIn: ["terminated", "suspended", "deactivated"] } }] },
+});
+
 beforeEach(() => {
   findManyOrgMember.mockReset().mockResolvedValue([]);
   findUniqueOrganization.mockReset();
@@ -29,18 +45,18 @@ describe("resolveCommunicationRecipients: outstanding_dues selector", () => {
     await resolveCommunicationRecipients("org-a", { selector: "outstanding_dues" }, "EMAIL");
 
     expect(findManyOrgMember).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
+      expect.objectContaining(
+        chosen({
           organizationId: "org-a",
           duesCharges: { some: { organizationId: "org-a", status: { in: ["PENDING", "PARTIAL"] } } },
-        },
-      })
+        })
+      )
     );
   });
 
   it("never lets a selector search outside the given organization", async () => {
     await resolveCommunicationRecipients("org-a", { selector: "outstanding_dues" }, "EMAIL");
-    const whereArg = findManyOrgMember.mock.calls.at(-1)?.[0]?.where;
+    const whereArg = findManyOrgMember.mock.calls.at(-1)?.[0]?.where.AND[0];
     expect(whereArg.organizationId).toBe("org-a");
     expect(whereArg.duesCharges.some.organizationId).toBe("org-a");
   });
@@ -50,13 +66,13 @@ describe("resolveCommunicationRecipients: manual selector", () => {
   it("scopes the explicit id list to the given organization — a foreign-org id can never slip through", async () => {
     await resolveCommunicationRecipients("org-a", { selector: "manual", memberIds: ["member-1", "member-belonging-to-org-b"] }, "EMAIL");
     expect(findManyOrgMember).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: "org-a", id: { in: ["member-1", "member-belonging-to-org-b"] } } })
+      expect.objectContaining(chosen({ organizationId: "org-a", id: { in: ["member-1", "member-belonging-to-org-b"] } }))
     );
   });
 
   it("defaults to an empty id list rather than crashing when memberIds is omitted", async () => {
     await resolveCommunicationRecipients("org-a", { selector: "manual" }, "EMAIL");
-    expect(findManyOrgMember).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: "org-a", id: { in: [] } } }));
+    expect(findManyOrgMember).toHaveBeenCalledWith(expect.objectContaining(chosen({ organizationId: "org-a", id: { in: [] } })));
   });
 });
 
@@ -85,6 +101,6 @@ describe("resolveCommunicationRecipients: pta_target selector", () => {
     await resolveCommunicationRecipients("org-a", { selector: "pta_target", ptaRule: rule, memberIds: ["member-attacker-supplied"] }, "EMAIL");
 
     expect(resolvePtaTargetMemberIds).toHaveBeenCalledWith("org-a", rule);
-    expect(findManyOrgMember).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: "org-a", id: { in: ["member-1", "member-2"] } } }));
+    expect(findManyOrgMember).toHaveBeenCalledWith(expect.objectContaining(chosen({ organizationId: "org-a", id: { in: ["member-1", "member-2"] } })));
   });
 });

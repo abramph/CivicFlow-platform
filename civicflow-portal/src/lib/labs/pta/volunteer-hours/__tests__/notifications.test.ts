@@ -42,7 +42,14 @@ vi.mock("../pricing", () => ({ listPricingWindows: (...a: unknown[]) => listPric
 const buildHouseholdReportContexts = vi.fn();
 vi.mock("../reports/shared", () => ({ buildHouseholdReportContexts: (...a: unknown[]) => buildHouseholdReportContexts(...a) }));
 
-const HOUSEHOLD = { id: "hh-1", primaryContact: { name: "Jane Smith", email: "jane@example.com" } };
+const loadHouseholdContacts = vi.fn();
+vi.mock("@/lib/household-recipients", async (original) => ({
+  ...(await original<typeof import("@/lib/household-recipients")>()),
+  loadHouseholdContacts: (...a: unknown[]) => loadHouseholdContacts(...a),
+}));
+
+const HOUSEHOLD = { id: "hh-1", orgMemberId: "member-1" };
+const JANE = { name: "Jane Smith", email: "jane@example.com", wantsEmail: true };
 const NOT_MET_CONTEXT = {
   householdId: "hh-1",
   householdDisplayName: "The Smiths",
@@ -61,6 +68,7 @@ beforeEach(() => {
   findManyNotificationLogs.mockResolvedValue([]);
   createNotificationLog.mockResolvedValue({ id: "log-1" });
   findManyHouseholds.mockResolvedValue([HOUSEHOLD]);
+  loadHouseholdContacts.mockResolvedValue(new Map([["member-1", [JANE]]]));
   sendEmail.mockResolvedValue({ sent: true });
 });
 
@@ -116,10 +124,23 @@ describe("sendVolunteerHoursDeadlineReminders", () => {
     expect(result.sent).toBe(1);
   });
 
+  it("writes to every current adult, each by name, and logs the addresses really used", async () => {
+    getVolunteerRequirementPeriod.mockResolvedValue(activePeriod);
+    buildHouseholdReportContexts.mockResolvedValue([NOT_MET_CONTEXT]);
+    loadHouseholdContacts.mockResolvedValue(new Map([["member-1", [JANE, { name: "Sam Smith", email: "sam@example.com", wantsEmail: true }]]]));
+    sendEmail.mockRejectedValueOnce(new Error("mailbox gone"));
+    const { sendVolunteerHoursDeadlineReminders } = await import("../notifications");
+    const result = await sendVolunteerHoursDeadlineReminders("org-1", "period-1");
+    expect(sendEmail).toHaveBeenCalledTimes(2);
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: "sam@example.com", text: expect.stringContaining("Hi Sam Smith,") }));
+    expect(createNotificationLog).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ recipientEmail: "sam@example.com" }) }));
+    expect(result.sent).toBe(1);
+  });
+
   it("skips a household that has no primary-contact email on file", async () => {
     getVolunteerRequirementPeriod.mockResolvedValue(activePeriod);
     buildHouseholdReportContexts.mockResolvedValue([NOT_MET_CONTEXT]);
-    findManyHouseholds.mockResolvedValue([{ id: "hh-1", primaryContact: null }]);
+    loadHouseholdContacts.mockResolvedValue(new Map([["member-1", [{ ...JANE, email: null }]]]));
     const { sendVolunteerHoursDeadlineReminders } = await import("../notifications");
     const result = await sendVolunteerHoursDeadlineReminders("org-1", "period-1");
     expect(result.skippedNoContact).toBe(1);
@@ -340,6 +361,7 @@ describe("sendVolunteerHoursNotificationsAllOrganizations", () => {
     listPricingWindows.mockResolvedValue([]);
     buildHouseholdReportContexts.mockResolvedValue([NOT_MET_CONTEXT]);
     findManyHouseholds.mockResolvedValue([HOUSEHOLD]);
+  loadHouseholdContacts.mockResolvedValue(new Map([["member-1", [JANE]]]));
 
     // First sweep: nothing logged yet, so it sends and logs.
     findManyNotificationLogs.mockResolvedValueOnce([]);
