@@ -6,6 +6,7 @@ const findManyContributions = vi.fn();
 const countContributions = vi.fn();
 const groupByContributions = vi.fn();
 const findFirstStatement = vi.fn();
+const findManyStatements = vi.fn();
 const createStatement = vi.fn();
 const updateStatement = vi.fn();
 const uploadBufferToSpaces = vi.fn();
@@ -26,6 +27,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     contributionStatement: {
       findFirst: (...a: unknown[]) => findFirstStatement(...a),
+      findMany: (...a: unknown[]) => findManyStatements(...a),
       create: (...a: unknown[]) => createStatement(...a),
       update: (...a: unknown[]) => updateStatement(...a),
     },
@@ -61,6 +63,7 @@ beforeEach(() => {
   createStatement.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ id: "st-1", ...args.data }));
   countContributions.mockResolvedValue(0);
   groupByContributions.mockResolvedValue([]);
+  findManyStatements.mockResolvedValue([]);
 });
 
 describe("statement data collection (§30)", () => {
@@ -143,6 +146,8 @@ describe("versioning (§94)", () => {
 });
 
 describe("exception report (§96)", () => {
+  beforeEach(() => findManyContributions.mockReset().mockResolvedValue([]));
+
   it("names unattributed and unassigned contributions with counts", async () => {
     countContributions.mockResolvedValueOnce(2).mockResolvedValueOnce(1);
     groupByContributions.mockResolvedValueOnce([{ providerPaymentIntentId: "pi_dup", _count: 2 }]);

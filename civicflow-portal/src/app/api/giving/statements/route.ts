@@ -1,5 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePermission } from "@/lib/auth-guards";
+import { FinanceError } from "@/lib/finance-errors";
 import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "@/lib/giving/module";
 import { generateHouseholdStatement, generateStatement, statementExceptions } from "@/lib/giving/statements";
 import { prisma } from "@/lib/prisma";
@@ -123,13 +124,19 @@ export async function POST(request: Request) {
       }
       const member = await prisma.orgMember.findFirst({ where: { id: row.memberId!, organizationId } });
       if (!member) continue;
-      await generateStatement({
-        organizationId,
-        subject: { memberId: member.id, contributorUserId: member.userId },
-        subjectName: `${member.firstName} ${member.lastName}`.trim(),
-        year: input.year,
-        ...actor,
-      });
+      try {
+        await generateStatement({
+          organizationId,
+          subject: { memberId: member.id, contributorUserId: member.userId },
+          subjectName: `${member.firstName} ${member.lastName}`.trim(),
+          year: input.year,
+          ...actor,
+        });
+      } catch (error) {
+        // Everything this member gave was returned: there is nothing to state.
+        if (error instanceof FinanceError && error.status === 404) continue;
+        throw error;
+      }
       generated += 1;
     }
     return Response.json({ ok: true, data: { generated, skipped } }, { status: 201 });
