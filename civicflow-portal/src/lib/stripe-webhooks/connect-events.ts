@@ -17,7 +17,7 @@ export const CONNECT_EVENT_TYPES = [
   "charge.refunded",
   "charge.dispute.created",
   "charge.dispute.closed",
-  // A volunteer buyout refund that the bank refused later (Stripe also sends refund.failed then).
+  // A gift refund that was pending, or any refund that the bank refused later (Stripe also sends refund.failed then).
   "refund.updated",
 ] as const;
 
@@ -614,6 +614,8 @@ export async function processConnectEvent(
               amountRefundedCents: refund.amount,
               status: refund.status ?? "unknown",
               source: "charge.refunded",
+              refundKey: refund.metadata?.refundKey,
+              failureReason: refund.failure_reason,
             });
           }
         }
@@ -651,8 +653,9 @@ export async function processConnectEvent(
       break;
     }
 
-    // A volunteer buyout refund that Stripe accepted and the bank later
-    // refused: the family has neither the money nor the hours.
+    // How a refund ended: a gift refund that was pending, or one that Stripe
+    // accepted and the bank later refused. For a volunteer buyout the family
+    // then has neither the money nor the hours.
     case "refund.updated":
     // Newer than the installed Stripe library's list of events.
     case "refund.failed" as "refund.updated": {
@@ -660,6 +663,27 @@ export async function processConnectEvent(
       if (refund.status === "failed" || refund.status === "canceled") {
         const { flagRefundFailed } = await import("@/lib/labs/pta/volunteer-hours/payment-review");
         await flagRefundFailed({ organizationId, refundId: refund.id, cents: refund.amount });
+      }
+      const paymentIntentId =
+        typeof refund.payment_intent === "string" ? refund.payment_intent : (refund.payment_intent?.id ?? null);
+      if (paymentIntentId) {
+        const contribution = await prisma.contribution.findFirst({
+          where: { organizationId, providerPaymentIntentId: paymentIntentId, stripeConnectedAccountId: connectedAccountId },
+          select: { id: true },
+        });
+        if (contribution) {
+          const { applyProviderRefund } = await import("@/lib/giving/refunds");
+          await applyProviderRefund({
+            organizationId,
+            providerPaymentIntentId: paymentIntentId,
+            providerRefundId: refund.id,
+            amountRefundedCents: refund.amount,
+            status: refund.status ?? "unknown",
+            source: "refund.updated",
+            refundKey: refund.metadata?.refundKey,
+            failureReason: refund.failure_reason,
+          });
+        }
       }
       break;
     }

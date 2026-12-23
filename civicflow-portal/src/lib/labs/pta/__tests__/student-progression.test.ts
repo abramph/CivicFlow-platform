@@ -38,8 +38,8 @@ vi.mock("@/lib/prisma", () => ({
       create: (...a: unknown[]) => createEnrollment(...a),
       update: (...a: unknown[]) => updateEnrollment(...a),
     },
-    ptaGrade: { findMany: (...a: unknown[]) => findManyGrade(...a) },
-    ptaClassroom: { findMany: (...a: unknown[]) => findManyClassroom(...a) },
+    ptaGrade: { findMany: (...a: unknown[]) => findManyGrade(...a), findFirst: async () => ({ id: "found" }) },
+    ptaClassroom: { findMany: (...a: unknown[]) => findManyClassroom(...a), findFirst: async () => ({ id: "found" }) },
     ptaStudent: { findFirst: (...a: unknown[]) => findFirstStudent(...a) },
     ptaStudentProgressionRecord: {
       upsert: (...a: unknown[]) => upsertRecord(...a),

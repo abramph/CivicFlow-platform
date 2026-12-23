@@ -5,9 +5,9 @@ import { formatDateTime } from "@/lib/formatting";
 import { AttendanceSessionManager } from "@/components/app/AttendanceSessionManager";
 
 export default async function MeetingAttendanceSessionPage({ params }: { params: Promise<{ id: string }> }) {
-  const { can, role } = await requirePermission("attendance:read");
+  const { organizationId, can, role } = await requirePermission("attendance:read");
   const { id } = await params;
-  const meeting = await prisma.meeting.findFirst({ where: { id } });
+  const meeting = await prisma.meeting.findFirst({ where: { id, organizationId } });
 
   if (!meeting) {
     return (

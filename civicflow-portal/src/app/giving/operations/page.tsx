@@ -27,7 +27,7 @@ export default async function GivingOperationsPage() {
     );
   }
 
-  const [funds, members, recentOffline, households, recentProvider] = await Promise.all([
+  const [funds, members, recentOffline, households, recentProvider, failedRefunds] = await Promise.all([
     prisma.fund.findMany({
       where: { organizationId, status: "ACTIVE" },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
@@ -77,7 +77,15 @@ export default async function GivingOperationsPage() {
         anonymityMode: true,
         fund: { select: { name: true } },
         member: { select: { firstName: true, lastName: true } },
+        refundEvents: { where: { status: { in: ["requested", "pending"] } }, select: { amountCents: true } },
       },
+      take: 25,
+    }),
+    // Of any gift, however old: the bank can reject a refund weeks later.
+    prisma.contributionRefundEvent.findMany({
+      where: { organizationId, status: { in: ["failed", "canceled"] } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, amountCents: true, createdAt: true, contribution: { select: { id: true, contributionNumber: true, contributionDate: true } } },
       take: 25,
     }),
   ]);
@@ -119,12 +127,20 @@ export default async function GivingOperationsPage() {
           canManageHouseholds={can("members:write")}
           householdGivingEnabled={settings.householdGivingEnabled}
           canRefund={can("contributions:refund")}
+          failedRefunds={failedRefunds.map((refund) => ({
+            id: refund.id,
+            amount: refund.amountCents / 100,
+            refundDate: refund.createdAt.toISOString(),
+            contribution: refund.contribution.contributionNumber ?? refund.contribution.id,
+            contributionDate: refund.contribution.contributionDate.toISOString(),
+          }))}
           recentProvider={recentProvider.map((row) => ({
             id: row.id,
             contributionNumber: row.contributionNumber,
             amount: Number(row.amount),
             totalChargedAmount: row.totalChargedAmount !== null ? Number(row.totalChargedAmount) : null,
             refundedAmount: row.refundedAmount !== null ? Number(row.refundedAmount) : null,
+            openRefundAmount: row.refundEvents.reduce((sum, refund) => sum + refund.amountCents, 0) / 100,
             disputeStatus: row.providerDisputeStatus,
             date: row.contributionDate.toISOString(),
             attribution:

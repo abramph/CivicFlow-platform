@@ -772,8 +772,15 @@ controlled adjustments and §35 dispute visibility.
   partial with a cumulative cap at the original amount, reason required.
   Calls `stripe.refunds.create` — the row is marked ONLY from provider
   truth: immediately when Stripe returns `succeeded`, otherwise by the
-  `charge.refunded` webhook (idempotent on `providerRefundId`). §34's
-  "never mark refunded until provider confirms" holds on both paths.
+  `charge.refunded` or `refund.updated` webhook (idempotent on
+  `providerRefundId`). §34's "never mark refunded until provider confirms"
+  holds on both paths.
+- Each refund first sets its amount aside (an open `ContributionRefundEvent`
+  row, not counted as refunded), so it can't be sent twice. Callers send one
+  `requestKey` per intended refund; without one, the same amount again within
+  an hour is refused. `refund.updated` must be switched on for both Stripe
+  webhook endpoints: it alone reports a refund the bank rejects later, which
+  is then taken off again, audited and listed on Giving Operations.
 - Pledge credit (§34.9): pledge progress sums now use
   `amount − refundedAmount`, so refunds automatically reduce
   remaining-toward-pledge without touching allocation rows.

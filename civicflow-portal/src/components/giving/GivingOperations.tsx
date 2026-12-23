@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 const METHOD_LABELS: Record<string, string> = {
@@ -36,6 +36,7 @@ export function GivingOperations({
   canManageHouseholds = false,
   householdGivingEnabled = false,
   canRefund = false,
+  failedRefunds = [],
   recentProvider = [],
 }: {
   funds: { id: string; name: string }[];
@@ -55,6 +56,8 @@ export function GivingOperations({
   canManageHouseholds?: boolean;
   householdGivingEnabled?: boolean;
   canRefund?: boolean;
+  /** Refunds the bank or Stripe rejected: the giver did not get this money. */
+  failedRefunds?: { id: string; amount: number; refundDate: string; contribution: string; contributionDate: string }[];
   recentProvider?: {
     id: string;
     contributionNumber: string | null;
@@ -64,6 +67,8 @@ export function GivingOperations({
      * `amount` already is the full charge. */
     totalChargedAmount: number | null;
     refundedAmount: number | null;
+    /** Sent, but not confirmed yet: can't be refunded again meanwhile. */
+    openRefundAmount: number;
     disputeStatus: string | null;
     date: string;
     attribution: string;
@@ -170,6 +175,8 @@ export function GivingOperations({
   const [refundingId, setRefundingId] = useState<string | null>(null);
   const [refundAmount, setRefundAmount] = useState("");
   const [refundReason, setRefundReason] = useState("");
+  // One key per intended refund, kept until it is answered: pressing again after a lost answer sends nothing new.
+  const refundKeys = useRef<Record<string, string>>({});
   const [adjustingId, setAdjustingId] = useState<string | null>(null);
   const [adjustFundId, setAdjustFundId] = useState("");
   const [adjustReason, setAdjustReason] = useState("");
@@ -177,26 +184,36 @@ export function GivingOperations({
   async function submitRefund(contributionId: string) {
     setPending(true);
     setError(null);
+    setNotice(null);
     try {
+      const requestKey = (refundKeys.current[contributionId] ??= crypto.randomUUID());
       const res = await fetch(`/api/giving/contributions/${contributionId}/refund`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amount: refundAmount.trim() ? Number(refundAmount) : null, reason: refundReason.trim() }),
+        body: JSON.stringify({ amount: refundAmount.trim() ? Number(refundAmount) : null, reason: refundReason.trim(), requestKey }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
         setError(data?.error || "Unable to issue the refund.");
+        router.refresh();
         return;
       }
-      setNotice(
-        data.data.marked
-          ? "Refund confirmed by the payment provider and recorded."
-          : "Refund submitted - it will be recorded when the provider confirms."
-      );
+      delete refundKeys.current[contributionId];
+      if (data.data.providerStatus === "failed" || data.data.providerStatus === "canceled") {
+        setError("The payment provider rejected this refund. Nothing was returned to the giver.");
+      } else {
+        setNotice(
+          data.data.marked
+            ? "Refund confirmed by the payment provider and recorded."
+            : "Refund submitted - it will be recorded when the provider confirms."
+        );
+      }
       setRefundingId(null);
       setRefundAmount("");
       setRefundReason("");
       router.refresh();
+    } catch {
+      setError("No answer arrived, so the refund may or may not have been sent. Press \"Issue refund\" again: it won't be sent twice.");
     } finally {
       setPending(false);
     }
@@ -609,6 +626,20 @@ export function GivingOperations({
           Refunds go through the payment provider and are recorded only when the provider confirms. Fund
           reclassification never moves money and leaves a permanent adjustment trail.
         </p>
+        {failedRefunds.length > 0 ? (
+          <div role="alert" className="mt-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+            <p className="font-semibold">Refunds that failed</p>
+            <p className="text-xs">The giver did not get this money back, and it is not counted as refunded. If it has not been returned since, refund it again or return it another way.</p>
+            <ul className="mt-1 list-disc pl-5">
+              {failedRefunds.map((refund) => (
+                <li key={refund.id}>
+                  {money(refund.amount)}, refunded {new Date(refund.refundDate).toLocaleDateString()}, for contribution {refund.contribution} of{" "}
+                  {new Date(refund.contributionDate).toLocaleDateString()}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {recentProvider.length === 0 ? (
           <p className="mt-2 text-sm text-slate-600">No provider contributions yet.</p>
         ) : (
@@ -620,6 +651,7 @@ export function GivingOperations({
               // refunded through this form. Falls back to `amount` on
               // legacy rows with no totalChargedAmount.
               const refundCeiling = row.totalChargedAmount ?? row.amount;
+              const refundable = Math.max(0, refundCeiling - (row.refundedAmount ?? 0) - row.openRefundAmount);
               return (
               <li key={row.id} className="py-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -631,6 +663,9 @@ export function GivingOperations({
                     ) : null}
                     {row.refundedAmount ? (
                       <span className="ml-1 text-amber-700">({money(row.refundedAmount)} refunded)</span>
+                    ) : null}
+                    {row.openRefundAmount > 0 ? (
+                      <span className="ml-1 text-amber-700">({money(row.openRefundAmount)} refund in progress)</span>
                     ) : null}
                     {row.disputeStatus ? (
                       <span className="ml-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">
@@ -670,11 +705,11 @@ export function GivingOperations({
                     <input
                       type="number"
                       min={0.01}
-                      max={refundCeiling - (row.refundedAmount ?? 0)}
+                      max={refundable}
                       step="0.01"
                       value={refundAmount}
                       onChange={(event) => setRefundAmount(event.target.value)}
-                      placeholder={`Blank = full remaining (${money(refundCeiling - (row.refundedAmount ?? 0))})`}
+                      placeholder={`Blank = full remaining (${money(refundable)})`}
                       className="w-64 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
                     />
                     <input

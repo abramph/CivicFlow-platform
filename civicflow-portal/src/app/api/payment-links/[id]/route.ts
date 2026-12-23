@@ -68,6 +68,15 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const existing = await prisma.paymentLink.findFirst({ where: { id, organizationId } });
     if (!existing) return Response.json({ ok: false, error: "Payment link not found" }, { status: 404 });
 
+    if (input.campaignId) {
+      const campaign = await prisma.campaign.findFirst({ where: { id: input.campaignId, organizationId }, select: { id: true } });
+      if (!campaign) throw new ValidationError("Campaign not found.");
+    }
+    if (input.eventId) {
+      const event = await prisma.event.findFirst({ where: { id: input.eventId, organizationId }, select: { id: true } });
+      if (!event) throw new ValidationError("Event not found.");
+    }
+
     if (input.paymentMethodConfigIds !== undefined) {
       const methodConfigs = await prisma.paymentMethodConfig.findMany({
         where: { id: { in: input.paymentMethodConfigIds }, organizationId, isActive: true },

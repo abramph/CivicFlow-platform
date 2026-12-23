@@ -423,6 +423,16 @@ export interface SaveProgressionExceptionInput extends ActorInput {
   exceptionReason?: string | null;
 }
 
+async function assertTargetsInOrganization(input: { organizationId: string; targetGradeId?: string | null; targetClassroomId?: string | null }) {
+  const { organizationId, targetGradeId, targetClassroomId } = input;
+  if (targetGradeId && !(await prisma.ptaGrade.findFirst({ where: { id: targetGradeId, organizationId }, select: { id: true } }))) {
+    throw new PtaError("PTA_GRADE_NOT_FOUND", "Grade not found in this organization.");
+  }
+  if (targetClassroomId && !(await prisma.ptaClassroom.findFirst({ where: { id: targetClassroomId, organizationId }, select: { id: true } }))) {
+    throw new PtaError("PTA_CLASSROOM_NOT_FOUND", "Classroom not found in this organization.");
+  }
+}
+
 /** Step 2/3: an administrator's explicit per-student override (retain,
  * transfer, withdraw, exclude, or a manual grade/classroom assignment).
  * Only ever writes one of the non-automatic outcomes — see
@@ -434,6 +444,8 @@ export async function saveProgressionException(input: SaveProgressionExceptionIn
 
   const student = await prisma.ptaStudent.findFirst({ where: { id: input.studentId, organizationId: input.organizationId } });
   if (!student) throw new PtaError("PTA_STUDENT_NOT_FOUND", "Student not found.");
+
+  await assertTargetsInOrganization(input);
 
   const sourceEnrollment = await prisma.ptaStudentEnrollment.findFirst({
     where: { organizationId: input.organizationId, studentId: input.studentId, schoolYearId: batch.fromSchoolYearId },
@@ -692,6 +704,7 @@ export async function correctProgressionRecord(input: CorrectProgressionRecordIn
 
   const record = await prisma.ptaStudentProgressionRecord.findFirst({ where: { id: input.recordId, batchId: input.batchId, organizationId: input.organizationId } });
   if (!record) throw new PtaError("PTA_PROGRESSION_RECORD_NOT_FOUND", "Progression record not found.");
+  await assertTargetsInOrganization(input);
 
   const updated = await prisma.$transaction(async (tx) => {
     let targetEnrollmentId = record.targetEnrollmentId;

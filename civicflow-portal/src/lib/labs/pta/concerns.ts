@@ -89,13 +89,11 @@ export interface CreateConcernInput {
   actor: ConcernViewer;
 }
 
-export async function createConcern(input: CreateConcernInput) {
-  await ensureConcernsEnabled(input.organizationId);
-  const title = input.title.trim();
-  const description = input.description.trim();
-  if (!title) throw new PtaError("PTA_VALIDATION_ERROR", "A confidential title is required.");
-  if (!description) throw new PtaError("PTA_VALIDATION_ERROR", "A description is required.");
-
+async function assertConcernReferences(input: {
+  organizationId: string;
+  assignedCommitteeId?: string | null;
+  applicableGovernanceDocumentId?: string | null;
+}) {
   if (input.assignedCommitteeId) {
     const committee = await prisma.ptaCommittee.findFirst({ where: { id: input.assignedCommitteeId, organizationId: input.organizationId } });
     if (!committee) throw new PtaError("PTA_COMMITTEE_NOT_FOUND", "Committee not found in this organization.");
@@ -104,6 +102,16 @@ export async function createConcern(input: CreateConcernInput) {
     const doc = await prisma.governanceDocument.findFirst({ where: { id: input.applicableGovernanceDocumentId, organizationId: input.organizationId } });
     if (!doc) throw new PtaError("PTA_VALIDATION_ERROR", "Referenced governing document not found.");
   }
+}
+
+export async function createConcern(input: CreateConcernInput) {
+  await ensureConcernsEnabled(input.organizationId);
+  const title = input.title.trim();
+  const description = input.description.trim();
+  if (!title) throw new PtaError("PTA_VALIDATION_ERROR", "A confidential title is required.");
+  if (!description) throw new PtaError("PTA_VALIDATION_ERROR", "A description is required.");
+
+  await assertConcernReferences(input);
 
   let concern = null;
   for (let attempt = 0; attempt < 3 && !concern; attempt++) {
@@ -246,6 +254,8 @@ export async function updateConcern(input: UpdateConcernInput) {
   if (movingToResolution && !(input.resolution?.trim() || existing.resolution)) {
     throw new PtaError("PTA_VALIDATION_ERROR", "A resolution summary is required to resolve or dismiss a case.");
   }
+
+  await assertConcernReferences(input);
 
   const concern = await prisma.ptaConcern.update({
     where: { id: existing.id },

@@ -113,6 +113,23 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       }
     }
 
+    const categoryId = text(input.categoryId);
+    if (categoryId && !(await prisma.category.findFirst({ where: { id: categoryId, organizationId }, select: { id: true } }))) {
+      return Response.json({ ok: false, error: "Category not found in organization" }, { status: 404 });
+    }
+    const paymentMethodId = text(input.paymentMethodId);
+    if (paymentMethodId && !(await prisma.paymentMethodConfig.findFirst({ where: { id: paymentMethodId, organizationId }, select: { id: true } }))) {
+      return Response.json({ ok: false, error: "Payment method not found in organization" }, { status: 404 });
+    }
+    const campaignId = text(input.campaignId);
+    if (campaignId && !(await prisma.campaign.findFirst({ where: { id: campaignId, organizationId }, select: { id: true } }))) {
+      return Response.json({ ok: false, error: "Campaign not found in organization" }, { status: 404 });
+    }
+    const eventId = text(input.eventId);
+    if (eventId && !(await prisma.event.findFirst({ where: { id: eventId, organizationId }, select: { id: true } }))) {
+      return Response.json({ ok: false, error: "Event not found in organization" }, { status: 404 });
+    }
+
     let committeeId: string | null | undefined;
     let committeeNameAtPosting: string | null | undefined;
     if (input.committeeId !== undefined) {
@@ -136,17 +153,17 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         data: {
           ...(input.date !== undefined ? { date: new Date(input.date) } : {}),
           ...(input.vendor !== undefined ? { vendor: text(input.vendor) } : {}),
-          ...(input.categoryId !== undefined ? { categoryId: text(input.categoryId) } : {}),
+          ...(input.categoryId !== undefined ? { categoryId } : {}),
           ...(input.category !== undefined ? { category: text(input.category) } : {}),
           ...(input.amount !== undefined ? { amount: input.amount } : {}),
-          ...(input.paymentMethodId !== undefined ? { paymentMethodId: text(input.paymentMethodId) } : {}),
+          ...(input.paymentMethodId !== undefined ? { paymentMethodId } : {}),
           ...(input.paymentMethod !== undefined ? { paymentMethod: text(input.paymentMethod) } : {}),
           ...(input.description !== undefined ? { description: input.description.trim() } : {}),
           ...(input.notes !== undefined ? { notes: text(input.notes) } : {}),
           ...(input.reference !== undefined ? { reference: text(input.reference) } : {}),
           ...(input.receiptUrl !== undefined ? { receiptUrl: text(input.receiptUrl) } : {}),
-          ...(input.campaignId !== undefined ? { campaignId: text(input.campaignId) } : {}),
-          ...(input.eventId !== undefined ? { eventId: text(input.eventId) } : {}),
+          ...(input.campaignId !== undefined ? { campaignId } : {}),
+          ...(input.eventId !== undefined ? { eventId } : {}),
           ...(committeeId !== undefined ? { committeeId, committeeNameAtPosting } : {}),
           ...(input.editReason !== undefined ? { editReason: text(input.editReason), revisionNumber: { increment: 1 } } : {}),
         },

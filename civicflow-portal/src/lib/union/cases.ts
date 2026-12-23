@@ -407,6 +407,16 @@ export async function addUnionCaseDeadline(input: {
   const existing = await prisma.unionCase.findFirst({ where: { id: input.caseId, organizationId: input.organizationId } });
   if (!existing) throw new UnionError("UNION_CASE_NOT_FOUND", "Case not found.");
 
+  if (input.responsibleOrgMemberId) {
+    const responsible = await prisma.orgMember.findFirst({
+      where: { id: input.responsibleOrgMemberId, organizationId: input.organizationId, membershipStatus: "active" },
+      select: { id: true },
+    });
+    if (!responsible) {
+      throw new UnionError("UNION_CASE_ASSIGNEE_NOT_FOUND", "The responsible person must be an active member of this organization.");
+    }
+  }
+
   const deadline = await prisma.unionCaseDeadline.create({
     data: {
       organizationId: input.organizationId,

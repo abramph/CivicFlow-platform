@@ -17,6 +17,8 @@ export const PLATFORM_EVENT_TYPES = [
   "charge.refunded",
   "charge.dispute.created",
   "charge.dispute.closed",
+  // A gift refund that was pending, or that the bank refused later (Stripe also sends refund.failed then).
+  "refund.updated",
 ] as const;
 
 async function syncAndAudit(
@@ -345,9 +347,35 @@ export async function processPlatformEvent(context: StripeEventContext, stripe: 
               amountRefundedCents: refund.amount,
               status: refund.status ?? "unknown",
               source: "charge.refunded",
+              refundKey: refund.metadata?.refundKey,
+              failureReason: refund.failure_reason,
             });
           }
         }
+      }
+      break;
+    }
+
+    case "refund.updated":
+    // Newer than the installed Stripe library's list of events.
+    case "refund.failed" as "refund.updated": {
+      const refund = event.data.object as Stripe.Refund;
+      const paymentIntentId = typeof refund.payment_intent === "string" ? refund.payment_intent : (refund.payment_intent?.id ?? null);
+      const contribution = paymentIntentId
+        ? await prisma.contribution.findFirst({ where: { providerPaymentIntentId: paymentIntentId }, select: { organizationId: true } })
+        : null;
+      if (paymentIntentId && contribution) {
+        const { applyProviderRefund } = await import("@/lib/giving/refunds");
+        await applyProviderRefund({
+          organizationId: contribution.organizationId,
+          providerPaymentIntentId: paymentIntentId,
+          providerRefundId: refund.id,
+          amountRefundedCents: refund.amount,
+          status: refund.status ?? "unknown",
+          source: "refund.updated",
+          refundKey: refund.metadata?.refundKey,
+          failureReason: refund.failure_reason,
+        });
       }
       break;
     }
