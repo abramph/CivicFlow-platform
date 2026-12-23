@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { getNavigationProfile, getLandingRoute, getOnboardingRoute } from "@/lib/vertical-navigation";
+import { permissionsFor, type Permission } from "@/lib/rbac";
+import { getNavigationProfile, getLandingRoute, getLandingRouteFor, getOnboardingRoute } from "@/lib/vertical-navigation";
 
 describe("getNavigationProfile", () => {
   it("gives PTA its own fully distinct nav — no Community-only labels leak through", () => {
@@ -174,6 +175,24 @@ describe("getNavigationProfile", () => {
     expect(treasurerItems[0].permission).toBe("budget:read");
     expect(pta.some((n) => n.href === "/expenditures")).toBe(false);
     expect(pta.some((n) => n.label === "Expenditures")).toBe(false);
+  });
+});
+
+describe("getLandingRouteFor", () => {
+  const may = (...held: Permission[]) => (permission: Permission) => held.includes(permission);
+
+  it("never sends anybody to a PTA dashboard that would send them back", () => {
+    expect(getLandingRouteFor("PTA", may("pta:analytics:read"))).toBe("/labs/pta/dashboard");
+    expect(getLandingRouteFor("PTA", may("pta:directory:read", "budget:read"))).toBe("/labs/pta/households");
+    expect(getLandingRouteFor("PTA", may("budget:read"))).toBe("/labs/pta/finance/overview");
+    expect(getLandingRouteFor("PTA", may("meetings:read"))).toBe("/meetings");
+    expect(getLandingRouteFor("PTA", may())).toBe("/settings/security");
+    const staff = permissionsFor("STAFF");
+    expect(getLandingRouteFor("PTA", (permission) => staff.includes(permission))).toBe("/labs/pta/households");
+  });
+
+  it("leaves every other organization on the ordinary dashboard", () => {
+    expect(getLandingRouteFor("COMMUNITY", may())).toBe("/dashboard");
   });
 });
 

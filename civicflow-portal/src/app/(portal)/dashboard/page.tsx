@@ -10,7 +10,7 @@ import { setupBannerDismissCookieName } from "@/lib/dashboard-setup";
 import { DismissSetupBannerButton } from "@/components/app/DismissSetupBannerButton";
 import { getVerticalTerminology, getQuickActions, getHelpTopics, getEmptyStateCopy } from "@/lib/vertical-terminology";
 import { getFinanceDashboard } from "@/lib/giving/finance-dashboard";
-import { getLandingRoute } from "@/lib/vertical-navigation";
+import { getLandingRouteFor } from "@/lib/vertical-navigation";
 import { getUnionCaseDashboardCounts } from "@/lib/union/cases";
 import { getOrganizationLabAccess } from "@/lib/labs/access";
 import type { OrganizationVertical } from "@prisma/client";
@@ -158,7 +158,8 @@ export default async function DashboardPage() {
   // president landing here would see Community wording and metrics that
   // don't describe their organization. Redirect rather than duplicate.
   if (hasSaasSession && session?.primaryVertical) {
-    const landingRoute = getLandingRoute(session.primaryVertical);
+    const held = await getEffectivePermissions(String(session.organizationId), (session.role ?? "READ_ONLY") as Role);
+    const landingRoute = getLandingRouteFor(session.primaryVertical, (permission) => held.includes(permission));
     if (landingRoute !== "/dashboard") redirect(landingRoute);
   }
 

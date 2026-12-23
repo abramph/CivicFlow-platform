@@ -137,93 +137,138 @@ describe.skipIf(!RUN_INTEGRATION)("Resumable Import Program engine — real Post
     expect(after - before).toBe(1);
   });
 
-  it("pauses at the plan limit, then resumes after capacity opens up, importing every eligible row exactly once", async () => {
-    const { executeBatch, resumeBatch } = await import("../engine");
+  // Unestra's subscriptions include unlimited ordinary members (owner
+  // decision; member caps removed in 92e8690). These replace two tests that
+  // expected imports to pause at the old 50-member "free" limit.
 
-    // "free" plan's member limit is 50 — top up to exactly 48 (accounting
-    // for any members earlier tests in this file already created in this
-    // org), leaving precisely 2 slots.
-    const currentCount = await prisma.orgMember.count({ where: { organizationId: orgAId } });
-    const toSeed = Math.max(0, 48 - currentCount);
+  async function seedMembers(organizationId: string, count: number, prefix: string) {
     await prisma.orgMember.createMany({
-      data: Array.from({ length: toSeed }, (_, i) => ({ organizationId: orgAId, firstName: `Existing${i}`, lastName: "Member" })),
+      data: Array.from({ length: count }, (_, i) => ({ organizationId, firstName: `${prefix}${i}`, lastName: "Member" })),
     });
-
-    const batch = await makeBatch(orgAId);
+  }
+  async function seedRows(batchId: string, organizationId: string, names: string[], startRow = 2) {
     await prisma.importRow.createMany({
-      data: Array.from({ length: 5 }, (_, i) => ({
-        batchId: batch.id,
-        organizationId: orgAId,
-        rowNumber: i + 2,
+      data: names.map((name, i) => ({
+        batchId,
+        organizationId,
+        rowNumber: startRow + i,
         rawData: {},
-        normalizedData: normalizedRow(`PlanLimitRow${i}`),
-        fingerprint: `fp-planlimit-${i}`,
+        normalizedData: normalizedRow(name),
+        fingerprint: `fp-${batchId}-${startRow + i}`,
         status: "NEW" as const,
         decision: "IMPORT_NEW" as const,
       })),
     });
+  }
+  async function runToEnd(batchId: string, organizationId: string) {
+    const { executeBatch } = await import("../engine");
+    for (let tick = 0; tick < 20; tick += 1) {
+      await executeBatch(batchId, organizationId);
+      const b = await prisma.importBatch.findUniqueOrThrow({ where: { id: batchId } });
+      if (b.status !== "IMPORTING") return b;
+    }
+    throw new Error("batch did not finish");
+  }
 
-    await executeBatch(batch.id, orgAId);
+  it("imports far past the old member limit, on every plan, without pausing or asking for an upgrade", async () => {
+    for (const plan of ["free", "essential"]) {
+      const stamp = `${plan}-${Date.now()}`;
+      const org = await prisma.organization.create({
+        data: { slug: `import-unlimited-${stamp}`, name: `Import Unlimited ${plan}`, primaryVertical: "COMMUNITY", plan },
+      });
+      try {
+        await seedMembers(org.id, 60, "Existing"); // already above the old limit of 50
+        const batch = await makeBatch(org.id);
+        const names = Array.from({ length: 230 }, (_, i) => `Unlimited${i}`); // more than two engine ticks
+        await seedRows(batch.id, org.id, names);
 
-    const pausedBatch = await prisma.importBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(pausedBatch.status).toBe("PAUSED_PLAN_LIMIT");
-    expect(pausedBatch.importedCount).toBe(2);
-    expect(pausedBatch.blockedPlanLimitCount).toBe(3);
-
-    const importedRows = await prisma.importRow.count({ where: { batchId: batch.id, status: "IMPORTED" } });
-    const blockedRows = await prisma.importRow.count({ where: { batchId: batch.id, status: "BLOCKED_PLAN_LIMIT" } });
-    expect(importedRows).toBe(2);
-    expect(blockedRows).toBe(3);
-
-    // Free up capacity (simulates a plan upgrade / member removal) and resume.
-    const toFree = await prisma.orgMember.findMany({ where: { organizationId: orgAId, firstName: { startsWith: "Existing" } }, take: 10 });
-    await prisma.orgMember.deleteMany({ where: { id: { in: toFree.map((m: { id: string }) => m.id) } } });
-
-    await resumeBatch(batch.id, orgAId, actorUserId);
-
-    const completedBatch = await prisma.importBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(completedBatch.status).toBe("COMPLETED");
-    expect(completedBatch.importedCount).toBe(5);
-    // REGRESSION: blockedPlanLimitCount was previously only ever
-    // incremented, never decremented -- this exact scenario (pause, resume,
-    // full completion) left it stuck at 3 even though nothing was pending.
-    expect(completedBatch.blockedPlanLimitCount).toBe(0);
-
-    const finalImportedRows = await prisma.importRow.count({ where: { batchId: batch.id, status: "IMPORTED" } });
-    expect(finalImportedRows).toBe(5);
-
-    const finalMemberCount = await prisma.orgMember.count({ where: { organizationId: orgAId, firstName: { startsWith: "PlanLimitRow" } } });
-    expect(finalMemberCount).toBe(5);
+        const done = await runToEnd(batch.id, org.id);
+        expect(done.status).toBe("COMPLETED");
+        expect(done.importedCount).toBe(230);
+        expect(done.blockedPlanLimitCount).toBe(0);
+        expect(done.planLimitSnapshot).toBeNull();
+        expect(await prisma.importRow.count({ where: { batchId: batch.id, status: "BLOCKED_PLAN_LIMIT" } })).toBe(0);
+        expect(await prisma.orgMember.count({ where: { organizationId: org.id } })).toBe(290);
+        // Every record is exactly what the file held.
+        const created = await prisma.orgMember.findMany({ where: { organizationId: org.id, firstName: { startsWith: "Unlimited" } }, select: { firstName: true, lastName: true } });
+        expect(created.map((m: { firstName: string }) => m.firstName).sort()).toEqual([...names].sort());
+        expect(created.every((m: { lastName: string }) => m.lastName === "Test")).toBe(true);
+        // The member count never asks for an upgrade.
+        const { checkMemberLimit } = await import("@/lib/plan-gate");
+        expect((await checkMemberLimit(org.id)).allowed).toBe(true);
+      } finally {
+        await prisma.importRow.deleteMany({ where: { organizationId: org.id } });
+        await prisma.importBatch.deleteMany({ where: { organizationId: org.id } });
+        await prisma.auditEvent.deleteMany({ where: { organizationId: org.id } });
+        await prisma.orgMember.deleteMany({ where: { organizationId: org.id } });
+        await prisma.organization.delete({ where: { id: org.id } });
+      }
+    }
   });
 
-  it("resumeBatch rechecks capacity fresh and refuses to resume when the plan is still at its limit", async () => {
-    const { executeBatch, resumeBatch } = await import("../engine");
-
-    await prisma.orgMember.createMany({
-      data: Array.from({ length: 50 }, (_, i) => ({ organizationId: orgBId, firstName: `Full${i}`, lastName: "Member" })),
-    });
-
+  it("running a finished batch again adds nothing, and a failed row doesn't stop the others", async () => {
     const batch = await makeBatch(orgBId);
+    await seedRows(batch.id, orgBId, ["Partial0", "Partial1", "Partial2"]);
+    // A row that cannot be applied: an update of a member that does not exist.
     await prisma.importRow.create({
       data: {
         batchId: batch.id,
         organizationId: orgBId,
-        rowNumber: 2,
+        rowNumber: 10,
         rawData: {},
-        normalizedData: normalizedRow("StillBlocked"),
-        fingerprint: "fp-still-blocked",
-        status: "NEW",
-        decision: "IMPORT_NEW",
+        normalizedData: normalizedRow("Ghost"),
+        fingerprint: "fp-ghost",
+        status: "UPDATE_AVAILABLE",
+        decision: "UPDATE_EXISTING",
+        matchedRecordId: "no-such-member",
       },
     });
 
-    await executeBatch(batch.id, orgBId);
-    const paused = await prisma.importBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(paused.status).toBe("PAUSED_PLAN_LIMIT");
+    const done = await runToEnd(batch.id, orgBId);
+    expect(done.status).toBe("COMPLETED");
+    expect(done.importedCount).toBe(3);
+    const failed = await prisma.importRow.findFirstOrThrow({ where: { batchId: batch.id, rowNumber: 10 } });
+    expect(failed.status).toBe("FAILED");
+    expect(failed.errorMessage).toBeTruthy();
 
-    await expect(resumeBatch(batch.id, orgBId, actorUserId)).rejects.toThrow();
-    const stillPaused = await prisma.importBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(stillPaused.status).toBe("PAUSED_PLAN_LIMIT");
+    const { executeBatch } = await import("../engine");
+    await executeBatch(batch.id, orgBId); // completed batch: not claimable, nothing happens
+    expect(await prisma.orgMember.count({ where: { organizationId: orgBId, firstName: { startsWith: "Partial" } } })).toBe(3);
+  });
+
+  it("an interrupted batch (its worker stopped mid-way) is picked up later and finishes each row once", async () => {
+    const { executeBatch, CLAIM_STALE_AFTER_MS } = await import("../engine");
+    const batch = await makeBatch(orgBId);
+    await seedRows(batch.id, orgBId, Array.from({ length: 6 }, (_, i) => `Interrupted${i}`));
+    // Simulate a crash: two rows done, the batch still claimed by a worker that went away.
+    const firstTwo = await prisma.importRow.findMany({ where: { batchId: batch.id }, orderBy: { rowNumber: "asc" }, take: 2 });
+    for (const row of firstTwo) {
+      const m = await prisma.orgMember.create({ data: { organizationId: orgBId, firstName: (row.normalizedData as { firstName: string }).firstName, lastName: "Test" } });
+      await prisma.importRow.update({ where: { id: row.id }, data: { status: "IMPORTED", importedRecordId: m.id } });
+    }
+    await prisma.importBatch.update({ where: { id: batch.id }, data: { claimedAt: new Date() } });
+
+    // While the claim is fresh, nobody else processes the batch.
+    await executeBatch(batch.id, orgBId);
+    expect((await prisma.importBatch.findUniqueOrThrow({ where: { id: batch.id } })).status).toBe("IMPORTING");
+    expect(await prisma.orgMember.count({ where: { organizationId: orgBId, firstName: { startsWith: "Interrupted" } } })).toBe(2);
+
+    // Once the claim is stale, the next run finishes the rest.
+    await prisma.importBatch.update({ where: { id: batch.id }, data: { claimedAt: new Date(Date.now() - CLAIM_STALE_AFTER_MS - 1000) } });
+    const done = await runToEnd(batch.id, orgBId);
+    expect(done.status).toBe("COMPLETED");
+    expect(await prisma.orgMember.count({ where: { organizationId: orgBId, firstName: { startsWith: "Interrupted" } } })).toBe(6);
+  });
+
+  it("ordinary members never use administrator seats", async () => {
+    const { getAdminSeatSummary } = await import("@/lib/admin-seats");
+    const before = await getAdminSeatSummary(orgAId);
+    const batch = await makeBatch(orgAId);
+    await seedRows(batch.id, orgAId, Array.from({ length: 40 }, (_, i) => `SeatCheck${i}`));
+    await runToEnd(batch.id, orgAId);
+    const after = await getAdminSeatSummary(orgAId);
+    expect(after.usedAdminSeats).toBe(before.usedAdminSeats);
+    expect(after.effectiveAdminSeatLimit).toBe(before.effectiveAdminSeatLimit);
   });
 
   it("findExistingBatchByHash is scoped to the organization — a hash match in a different org is never revealed", async () => {
