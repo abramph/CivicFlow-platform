@@ -79,12 +79,17 @@ describe.skipIf(!RUN)("gift refunds — real database", () => {
   beforeAll(async () => {
     for (const method of ["log", "warn", "error"] as const) vi.spyOn(console, method).mockImplementation(() => undefined);
     ({ prisma } = await import("@/lib/prisma"));
+    // Test accounts import Stripe anew for every request, and when that happens
+    // several times at once Vitest can hand out the real one instead of the
+    // stand-in. Live accounts share the one lib/stripe.ts holds: load it now.
+    process.env.STRIPE_SECRET_KEY = "sk_test_fixture";
+    await import("@/lib/stripe");
     ({ POST: refundPOST } = await import("@/app/api/giving/contributions/[contributionId]/refund/route"));
     ({ POST: connectPOST } = await import("@/app/api/webhooks/stripe-connect/route"));
     ({ POST: platformPOST } = await import("@/app/api/webhooks/stripe/route"));
     org = (await prisma.organization.create({ data: { slug: tag, name: "Fictional Church", primaryVertical: "CHURCH", billingExempt: true } })).id;
     await prisma.orgSettings.create({ data: { organizationId: org, contributionsEnabled: true } });
-    await prisma.organizationStripeAccount.create({ data: { organizationId: org, stripeAccountId: account, accountMode: "test", chargesEnabled: true } });
+    await prisma.organizationStripeAccount.create({ data: { organizationId: org, stripeAccountId: account, accountMode: "live", chargesEnabled: true } });
     fund = (await prisma.fund.create({ data: { organizationId: org, name: "General" } })).id;
     user = (await prisma.user.create({ data: { email: `${tag}@example.test`, passwordHash: "x" } })).id;
     Object.assign(signedIn, { organizationId: org, userId: user });
@@ -120,7 +125,7 @@ describe.skipIf(!RUN)("gift refunds — real database", () => {
     return { status: res.status, body: await res.json() };
   }
   async function notice(type: string, object: object, to: "connect" | "platform" = "connect") {
-    const payload = JSON.stringify({ id: `evt_${tag}_${++seq}`, type, livemode: false, created: Math.floor(Date.now() / 1000), ...(to === "connect" ? { account } : {}), data: { object } });
+    const payload = JSON.stringify({ id: `evt_${tag}_${++seq}`, type, livemode: true, created: Math.floor(Date.now() / 1000), ...(to === "connect" ? { account } : {}), data: { object } });
     const res = await (to === "connect" ? connectPOST : platformPOST)(
       new Request("https://portal.test/x", { method: "POST", headers: { "stripe-signature": Stripe.webhooks.generateTestHeaderString({ payload, secret: SECRET }) }, body: payload })
     );
