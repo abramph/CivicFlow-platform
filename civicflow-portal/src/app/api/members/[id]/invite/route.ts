@@ -2,6 +2,7 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { sendMemberAppInviteEmail } from "@/lib/member-invites";
+import { INVITE_REFUSALS, inviteRefusals } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { ValidationError } from "@/lib/validation";
@@ -27,6 +28,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const member = await prisma.orgMember.findFirst({ where: { id, organizationId } });
     if (!member) {
       return Response.json({ ok: false, error: "Member not found" }, { status: 404 });
+    }
+    const refusal = (await inviteRefusals(organizationId, [member])).get(member.id);
+    if (refusal) {
+      throw new ValidationError(INVITE_REFUSALS[refusal]);
     }
     if (member.userId) {
       throw new ValidationError("This member already has app login credentials.");

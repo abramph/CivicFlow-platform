@@ -45,7 +45,7 @@ export async function createPaymentLinkOfflineReportAndNotify(params: {
   const [link, treasurers] = await Promise.all([
     prisma.paymentLink.findFirst({ where: { id: params.paymentLinkId }, select: { title: true } }),
     prisma.organizationMembership.findMany({
-      where: { organizationId: params.organizationId, role: { in: ["FINANCE", "ORG_ADMIN", "ORG_OWNER"] } },
+      where: { organizationId: params.organizationId, status: "active", role: { in: ["FINANCE", "ORG_ADMIN", "ORG_OWNER"] } },
       include: { user: { select: { email: true } } },
     }),
   ]);

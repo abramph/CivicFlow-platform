@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { getMobileAppWebBaseUrl } from "@/lib/env";
 import { sendEmail } from "@/lib/mail";
+import { ENDED_PERSON_MESSAGE, findEndedPeople } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 
 const INVITE_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -98,6 +99,16 @@ export async function consumePtaHouseholdAdultInvite(
   }
 
   return { ok: true, organizationId: invite.organizationId, householdAdultId: invite.householdAdultId, inviteId: invite.id };
+}
+
+/** Why this adult may not be given a sign-in, or null if they may. */
+export async function householdAdultInviteRefusal(
+  organizationId: string,
+  adult: { email: string | null; householdId: string }
+): Promise<string | null> {
+  const household = await prisma.ptaHousehold.findFirst({ where: { id: adult.householdId, organizationId }, select: { status: true } });
+  if (household?.status !== "ACTIVE") return "This household is not active. Set it to Active before inviting its adults.";
+  return (await findEndedPeople(organizationId, [{ email: adult.email }])).size > 0 ? ENDED_PERSON_MESSAGE : null;
 }
 
 /**

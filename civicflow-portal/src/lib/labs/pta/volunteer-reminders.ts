@@ -1,3 +1,4 @@
+import { findEndedPeople } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/mail";
 import { createAuditEvent } from "@/lib/audit";
@@ -68,9 +69,11 @@ export async function sendVolunteerRemindersForOrganization(
       status: "SIGNED_UP",
       reminderSentAt: null,
       slot: { startAt: { gte: now, lte: windowEnd }, status: { not: "CANCELLED" } },
+      // Only current families; a removed adult's signups are gone with them.
+      householdAdult: { household: { status: "ACTIVE" } },
     },
     include: {
-      householdAdult: { select: { name: true, email: true } },
+      householdAdult: { select: { name: true, email: true, userId: true } },
       slot: {
         select: {
           startAt: true,
@@ -86,7 +89,9 @@ export async function sendVolunteerRemindersForOrganization(
 
   const result: ReminderRunResult = { organizationId, sent: 0, skippedNoEmail: 0, failed: 0 };
 
-  for (const signup of signups) {
+  const former = await findEndedPeople(organizationId, signups.map((signup) => signup.householdAdult));
+  for (const [index, signup] of signups.entries()) {
+    if (former.has(index)) continue;
     const email = signup.householdAdult.email?.trim();
     if (!email) {
       result.skippedNoEmail += 1;

@@ -1,6 +1,9 @@
 import type { OrgMember } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
+import { MemberLifecycleError } from "@/lib/member-lifecycle-errors";
+import { suspendMemberAccess } from "@/lib/member-lifecycle";
+import { hasEnded } from "@/lib/member-standing";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { sendOrganizationMemberPush } from "@/lib/notifications/send";
 import { requireMemberSlot } from "@/lib/plan-gate";
@@ -188,6 +191,9 @@ export async function createMember(
   return { ok: true, data: row };
 }
 
+/** Rolls the transaction back when somebody else changed the member first. */
+class StaleMemberError extends Error {}
+
 export async function updateMember(
   organizationId: string,
   actor: MemberMutationActor,
@@ -217,6 +223,16 @@ export async function updateMember(
         existing.membershipStatus === "terminated"
           ? "This member is terminated. Use the Reinstate action to restore membership."
           : "Use the Terminate action to terminate a member's status.",
+    };
+  }
+
+  // Suspending closes the sign-in; opening it again is a decision of its own,
+  // with its own permission, not a side effect of editing the record.
+  if (input.membershipStatus && hasEnded(existing.membershipStatus) && !hasEnded(input.membershipStatus)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "This membership is suspended or deactivated. Use the Reinstate action to restore it, together with the member's sign-in.",
     };
   }
 
@@ -275,10 +291,25 @@ export async function updateMember(
   // and this write would get silently overwritten by a stale membershipStatus,
   // clobbering a termination's status back to active while leaving its
   // OrganizationMembership access-suspension and timeline event in place.
-  const { count } = await prisma.orgMember.updateMany({
-    where: { id: existing.id, organizationId, membershipStatus: existing.membershipStatus },
-    data,
-  });
+  const endsAccess = Boolean(input.membershipStatus) && hasEnded(input.membershipStatus) && !hasEnded(existing.membershipStatus);
+  let count: number;
+  try {
+    count = await prisma.$transaction(async (tx) => {
+      if (endsAccess) {
+        await suspendMemberAccess(tx, { organizationId, memberId: existing.id, userId: existing.userId, actorUserId: actor.userId });
+      }
+      const result = await tx.orgMember.updateMany({
+        where: { id: existing.id, organizationId, membershipStatus: existing.membershipStatus },
+        data,
+      });
+      if (result.count === 0) throw new StaleMemberError();
+      return result.count;
+    });
+  } catch (error) {
+    if (error instanceof MemberLifecycleError) return { ok: false, status: error.status, error: error.message };
+    if (!(error instanceof StaleMemberError)) throw error;
+    count = 0;
+  }
   if (count === 0) {
     return { ok: false, status: 409, error: "This member changed since you loaded this page. Refresh and try again." };
   }

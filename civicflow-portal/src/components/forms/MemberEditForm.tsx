@@ -90,6 +90,8 @@ export function MemberEditForm({ member, membershipCategories }: MemberEditFormP
     commsSmsEnabled: member.commsSmsEnabled,
     statusChangeReason: "",
   });
+  // What is stored, not what is selected: the way back is Reinstate, not this form.
+  const closed = member.membershipStatus === "suspended" || member.membershipStatus === "deactivated";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -240,6 +242,18 @@ export function MemberEditForm({ member, membershipCategories }: MemberEditFormP
               </select>
               <p className={helperTextClassName}>Use the Reinstate action on the member profile page to restore membership.</p>
             </>
+          ) : closed ? (
+            <>
+              <select
+                className={fieldClassName}
+                value={form.membershipStatus}
+                onChange={(event) => setFieldValue("membershipStatus", event.target.value as MemberStatus)}
+              >
+                <option value="suspended">Suspended</option>
+                <option value="deactivated">Deactivated</option>
+              </select>
+              <p className={helperTextClassName}>Use the Reinstate action on the member profile page to make this member active again.</p>
+            </>
           ) : (
             <select
               className={classNames(fieldClassName, fieldErrors.membershipStatus && fieldErrorClassName)}
@@ -255,7 +269,9 @@ export function MemberEditForm({ member, membershipCategories }: MemberEditFormP
             </select>
           )}
           {form.membershipStatus !== "terminated" ? (
-            <p className={helperTextClassName}>Use the Terminate action on the member profile page to terminate membership.</p>
+            <p className={helperTextClassName}>
+              Suspended and Deactivated close the member&apos;s sign-in at once. Use the Terminate action on the member profile page to terminate membership.
+            </p>
           ) : null}
         </label>
 

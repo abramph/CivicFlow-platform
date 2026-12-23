@@ -27,6 +27,14 @@ function membershipDelegate() {
   };
 }
 
+// Nobody in these tests has left; member-standing has its own database test.
+vi.mock("@/lib/member-standing", async (original) => ({
+  ...(await original<typeof import("@/lib/member-standing")>()),
+  closedOrganizationsFor: async () => ({ ended: new Set(), staleHouseholdLink: new Set() }),
+  findEndedPeople: async () => new Set(),
+  inviteRefusals: async () => new Map(),
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     organizationMembership: membershipDelegate(),
@@ -158,7 +166,7 @@ describe("POST /api/organization-memberships — admin-seat enforcement", () => 
 describe("PATCH /api/organization-memberships/[id] — admin-seat enforcement", () => {
   it("rejects a promotion from a non-seat-consuming role into a seat-consuming one at the seat limit", async () => {
     organizationMembershipCount = 10;
-    findFirstMembership.mockResolvedValueOnce({
+    findFirstMembership.mockResolvedValue({
       id: "m1",
       role: "READ_ONLY",
       userId: "target-1",
@@ -175,7 +183,7 @@ describe("PATCH /api/organization-memberships/[id] — admin-seat enforcement", 
 
   it("allows a lateral move between two seat-consuming roles even at the seat limit (seat-neutral)", async () => {
     organizationMembershipCount = 10;
-    findFirstMembership.mockResolvedValueOnce({
+    findFirstMembership.mockResolvedValue({
       id: "m1",
       role: "STAFF",
       userId: "target-1",
@@ -186,12 +194,12 @@ describe("PATCH /api/organization-memberships/[id] — admin-seat enforcement", 
 
     expect(response.status).toBe(200);
     expect(updateMembership).toHaveBeenCalled();
-    expect(queryRaw).not.toHaveBeenCalled(); // never even attempts the lock — seat-neutral
+    expect(queryRaw).toHaveBeenCalledTimes(1); // the owner check's lock only, never the seat check's
   });
 
   it("always allows a demotion into a non-seat-consuming role, even at the seat limit (frees a seat)", async () => {
     organizationMembershipCount = 10;
-    findFirstMembership.mockResolvedValueOnce({
+    findFirstMembership.mockResolvedValue({
       id: "m1",
       role: "STAFF",
       userId: "target-1",
@@ -206,7 +214,7 @@ describe("PATCH /api/organization-memberships/[id] — admin-seat enforcement", 
 
   it("allows a promotion into a seat-consuming role when a seat is available", async () => {
     organizationMembershipCount = 9;
-    findFirstMembership.mockResolvedValueOnce({
+    findFirstMembership.mockResolvedValue({
       id: "m1",
       role: "READ_ONLY",
       userId: "target-1",

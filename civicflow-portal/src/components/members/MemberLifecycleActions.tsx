@@ -6,8 +6,10 @@ import { TERMINATION_REASONS } from "@/lib/member-lifecycle-reasons";
 
 type FieldErrors = Record<string, string[]>;
 
+/** Today on this device's calendar; toISOString() would already say tomorrow in the evening. */
 function todayIsoDate() {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
 }
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
@@ -135,6 +137,7 @@ export function TerminateMemberButton({ memberId, memberName }: { memberId: stri
               <input
                 type="date"
                 value={effectiveDate}
+                max={todayIsoDate()}
                 onChange={(e) => setEffectiveDate(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
@@ -230,8 +233,8 @@ export function ReinstateMemberButton({ memberId, memberName }: { memberId: stri
         <Modal title={`Reinstate ${memberName}'s membership`} onClose={close}>
           <div className="space-y-4">
             <p className="text-sm text-slate-700">
-              This restores the member to active status. It does not automatically restore app login access — grant
-              that separately from Settings → Users &amp; Roles if this member previously had it.
+              This restores the member to active status, together with the sign-in they had. A staff role comes back
+              only if you may assign it and a seat is free; otherwise they return as an ordinary member.
             </p>
             <label className="block space-y-1 text-sm font-medium text-slate-900">
               <span>Reason</span>
@@ -248,6 +251,7 @@ export function ReinstateMemberButton({ memberId, memberName }: { memberId: stri
               <input
                 type="date"
                 value={effectiveDate}
+                max={todayIsoDate()}
                 onChange={(e) => setEffectiveDate(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />

@@ -5,6 +5,14 @@ const updateSignup = vi.fn();
 const sendEmail = vi.fn();
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
+// Nobody in these tests has left; member-standing has its own database test.
+vi.mock("@/lib/member-standing", async (original) => ({
+  ...(await original<typeof import("@/lib/member-standing")>()),
+  closedOrganizationsFor: async () => ({ ended: new Set(), staleHouseholdLink: new Set() }),
+  findEndedPeople: async () => new Set(),
+  inviteRefusals: async () => new Map(),
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     ptaVolunteerSignup: {

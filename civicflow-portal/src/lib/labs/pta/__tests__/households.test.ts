@@ -270,35 +270,6 @@ describe("household status → billing OrgMember membershipStatus sync", () => {
   });
 });
 
-describe("resolvePtaHouseholdAdultUserIds — push-notification fallback for the billing OrgMember", () => {
-  it("returns every linked adult's userId, filtering out adults with no linked login", async () => {
-    findFirstHousehold.mockResolvedValueOnce({
-      adults: [{ userId: "adult-user-1" }, { userId: null }, { userId: "adult-user-2" }],
-    });
-    const { resolvePtaHouseholdAdultUserIds } = await import("../households");
-    const result = await resolvePtaHouseholdAdultUserIds("org-a", "member-1");
-
-    expect(findFirstHousehold).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: "org-a", orgMemberId: "member-1", status: "ACTIVE" } })
-    );
-    expect(result).toEqual(["adult-user-1", "adult-user-2"]);
-  });
-
-  it("returns an empty list when the OrgMember isn't a household billing identity at all", async () => {
-    findFirstHousehold.mockResolvedValueOnce(null);
-    const { resolvePtaHouseholdAdultUserIds } = await import("../households");
-    const result = await resolvePtaHouseholdAdultUserIds("org-a", "not-a-household-member");
-    expect(result).toEqual([]);
-  });
-
-  it("returns an empty list for a deactivated household, even if it has linked adults", async () => {
-    findFirstHousehold.mockResolvedValueOnce(null); // the ACTIVE-only where-clause excludes it
-    const { resolvePtaHouseholdAdultUserIds } = await import("../households");
-    const result = await resolvePtaHouseholdAdultUserIds("org-a", "member-1");
-    expect(result).toEqual([]);
-  });
-});
-
 describe("addPtaHouseholdAdult — billing-identity contact sync", () => {
   it("fills the OrgMember's empty email/phone when makePrimaryContact is set", async () => {
     findFirstHousehold.mockResolvedValueOnce({ id: "household-1", organizationId: "org-a", orgMemberId: "member-1" });
@@ -420,35 +391,45 @@ describe("setPtaHouseholdPrimaryContact — designating/reassigning a primary co
   });
 });
 
-describe("resolvePtaHouseholdAdultUserIdsBatch — bulk campaign push fallback", () => {
-  it("maps every requested billing OrgMember id to its household's linked adult userIds in one query", async () => {
-    findManyHousehold.mockResolvedValueOnce([
-      { orgMemberId: "member-1", adults: [{ userId: "adult-user-1" }, { userId: null }] },
-      { orgMemberId: "member-2", adults: [{ userId: "adult-user-2" }, { userId: "adult-user-3" }] },
-    ]);
-    const { resolvePtaHouseholdAdultUserIdsBatch } = await import("../households");
-    const result = await resolvePtaHouseholdAdultUserIdsBatch("org-a", ["member-1", "member-2", "member-3"]);
+const loadHouseholdContacts = vi.fn();
+vi.mock("@/lib/household-recipients", () => ({ loadHouseholdContacts: (...a: unknown[]) => loadHouseholdContacts(...a) }));
 
-    expect(findManyHousehold).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: "org-a", orgMemberId: { in: ["member-1", "member-2", "member-3"] }, status: "ACTIVE" } })
+describe("resolvePtaHouseholdAdultUserIdsBatch — push to a family", () => {
+  const adult = (userId: string | null, wantsPush = true) => ({ userId, wantsPush });
+
+  it("returns the current adults who have a login and want push; a household without any is left out", async () => {
+    loadHouseholdContacts.mockResolvedValueOnce(
+      new Map([
+        ["member-1", [adult("user-1"), adult(null), adult("user-quiet", false)]],
+        ["member-2", [adult(null)]],
+      ])
     );
-    expect(result.get("member-1")).toEqual(["adult-user-1"]);
-    expect(result.get("member-2")).toEqual(["adult-user-2", "adult-user-3"]);
-    expect(result.has("member-3")).toBe(false); // no matching household came back — not in the result map at all
+    const { resolvePtaHouseholdAdultUserIdsBatch } = await import("../households");
+    expect(await resolvePtaHouseholdAdultUserIdsBatch("org-a", ["member-1", "member-2", "member-3"])).toEqual(new Map([["member-1", ["user-1"]]]));
   });
 
-  it("returns an empty map without querying at all when given no ids", async () => {
-    const { resolvePtaHouseholdAdultUserIdsBatch } = await import("../households");
-    const result = await resolvePtaHouseholdAdultUserIdsBatch("org-a", []);
-    expect(result.size).toBe(0);
-    expect(findManyHousehold).not.toHaveBeenCalled();
+  it("reaches them all for a required notice", async () => {
+    loadHouseholdContacts.mockResolvedValueOnce(new Map([["member-1", [adult("user-1"), adult("user-quiet", false)]]]));
+    const { resolvePtaHouseholdAdultUserIds } = await import("../households");
+    expect(await resolvePtaHouseholdAdultUserIds("org-a", "member-1", { required: true })).toEqual(["user-1", "user-quiet"]);
   });
+});
 
-  it("omits a household from the map entirely when none of its adults have a linked login", async () => {
-    findManyHousehold.mockResolvedValueOnce([{ orgMemberId: "member-1", adults: [{ userId: null }] }]);
-    const { resolvePtaHouseholdAdultUserIdsBatch } = await import("../households");
-    const result = await resolvePtaHouseholdAdultUserIdsBatch("org-a", ["member-1"]);
-    expect(result.has("member-1")).toBe(false);
+describe("toParentSafeHousehold", () => {
+  it("sends parents neither officers' notes nor background-check results", async () => {
+    const { toParentSafeHousehold } = await import("../households");
+    const reply = JSON.stringify(
+      toParentSafeHousehold({
+        id: "household-1",
+        displayName: "The Test Household",
+        notes: "secret-note",
+        orgMemberId: "secret-billing-id",
+        adults: [{ id: "adult-1", name: "Parent", backgroundCheckStatus: "secret-check", userId: "secret-user" }],
+        students: [{ id: "student-1", displayName: "Kid", notes: "secret-student-note" }],
+      } as never)
+    );
+    expect(reply).toContain("The Test Household");
+    expect(reply).not.toContain("secret");
   });
 });
 

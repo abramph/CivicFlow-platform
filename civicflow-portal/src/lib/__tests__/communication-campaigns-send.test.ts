@@ -18,6 +18,18 @@ const findManyAttachment = vi.fn().mockResolvedValue([]);
 const findManyDeviceToken = vi.fn().mockResolvedValue([]);
 const createCommunicationLog = vi.fn().mockResolvedValue(undefined);
 
+const loadHouseholdContacts = vi.fn().mockResolvedValue(new Map());
+// No PTA families unless a test adds one; household-recipients has its own database test.
+vi.mock("@/lib/household-recipients", async (original) => ({
+  ...(await original<typeof import("@/lib/household-recipients")>()),
+  loadHouseholdContacts: (...args: unknown[]) => loadHouseholdContacts(...args),
+  phoneBelongsToCurrentContact: async () => true,
+  currentEmailAddresses: async (_organizationId: string, members: { id: string; email: string | null }[]) => ({
+    addresses: new Map(members.map((member) => [member.id, member.email ? [member.email] : []])),
+    households: new Map(),
+  }),
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     communicationCampaign: {
@@ -75,11 +87,6 @@ vi.mock("@/lib/sms-service", () => ({
 vi.mock("@/lib/storage", () => ({ getSignedObjectUrl: vi.fn().mockResolvedValue("https://signed.example/file") }));
 vi.mock("@/lib/env", () => ({ getMobileAppWebBaseUrl: () => "https://app.getunestra.com" }));
 
-const resolvePtaHouseholdAdultUserIdsBatch = vi.fn().mockResolvedValue(new Map());
-vi.mock("@/lib/labs/pta/households", () => ({
-  resolvePtaHouseholdAdultUserIdsBatch: (...args: unknown[]) => resolvePtaHouseholdAdultUserIdsBatch(...args),
-}));
-
 import { processScheduledCampaigns, sendCommunicationCampaign } from "@/lib/communication-campaigns";
 
 function makeCampaign(overrides: Record<string, unknown> = {}) {
@@ -104,7 +111,7 @@ function makeRecipient(id: string, overrides: Record<string, unknown> = {}) {
     memberId: `member-${id}`,
     email: `${id}@example.com`,
     phone: null,
-    member: null,
+    member: { email: `${id}@example.com`, commsEmailEnabled: true, membershipStatus: "active" },
     ...overrides,
   };
 }
@@ -130,8 +137,7 @@ describe("sendCommunicationCampaign", () => {
     sendEmail.mockResolvedValue({ sent: true, skipped: false });
     sendMemberSms.mockClear();
     sendPushToTokens.mockClear();
-    resolvePtaHouseholdAdultUserIdsBatch.mockClear();
-    resolvePtaHouseholdAdultUserIdsBatch.mockResolvedValue(new Map());
+    loadHouseholdContacts.mockReset().mockResolvedValue(new Map());
     resolveOrganizationAccess.mockReset();
     resolveOrganizationAccess.mockResolvedValue(ALLOWED_ACCESS);
   });
@@ -228,7 +234,9 @@ describe("sendCommunicationCampaign", () => {
     findManyRecipient.mockResolvedValueOnce([
       makeRecipient("r1", { memberId: "household-member-1", member: { userId: null, commsPushEnabled: true, requiredNoticesOnly: false } }),
     ]);
-    resolvePtaHouseholdAdultUserIdsBatch.mockResolvedValueOnce(new Map([["household-member-1", ["adult-user-1", "adult-user-2"]]]));
+    loadHouseholdContacts.mockResolvedValueOnce(
+      new Map([["household-member-1", ["adult-user-1", "adult-user-2"].map((userId) => ({ userId, email: null, wantsEmail: true, wantsPush: true }))]])
+    );
     findManyDeviceToken.mockResolvedValueOnce([
       { userId: "adult-user-1", token: "token-a" },
       { userId: "adult-user-2", token: "token-b" },
@@ -237,7 +245,7 @@ describe("sendCommunicationCampaign", () => {
 
     await sendCommunicationCampaign({ organizationId: "org-a", campaignId: "campaign-1" });
 
-    expect(resolvePtaHouseholdAdultUserIdsBatch).toHaveBeenCalledWith("org-a", ["household-member-1"]);
+    expect(loadHouseholdContacts).toHaveBeenCalledWith("org-a", ["household-member-1"]);
     expect(findManyDeviceToken).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: { in: ["adult-user-1", "adult-user-2"] } } })
     );
@@ -249,7 +257,7 @@ describe("sendCommunicationCampaign", () => {
     findManyRecipient.mockResolvedValueOnce([
       makeRecipient("r1", { memberId: "household-member-1", member: { userId: null, commsPushEnabled: true, requiredNoticesOnly: false } }),
     ]);
-    resolvePtaHouseholdAdultUserIdsBatch.mockResolvedValueOnce(new Map()); // no adult has a linked login
+    loadHouseholdContacts.mockResolvedValueOnce(new Map([["household-member-1", []]])); // no adult has a linked login
     countRecipient.mockResolvedValueOnce(0);
 
     await sendCommunicationCampaign({ organizationId: "org-a", campaignId: "campaign-1" });
@@ -260,7 +268,7 @@ describe("sendCommunicationCampaign", () => {
     );
   });
 
-  it("never queries the household push fallback when the campaign doesn't have push enabled", async () => {
+  it("never looks up push devices when the campaign doesn't have push enabled", async () => {
     findFirstCampaign.mockResolvedValueOnce(makeCampaign({ pushEnabled: false }));
     findManyRecipient.mockResolvedValueOnce([
       makeRecipient("r1", { memberId: "household-member-1", member: { userId: null, commsPushEnabled: true, requiredNoticesOnly: false } }),
@@ -269,7 +277,7 @@ describe("sendCommunicationCampaign", () => {
 
     await sendCommunicationCampaign({ organizationId: "org-a", campaignId: "campaign-1" });
 
-    expect(resolvePtaHouseholdAdultUserIdsBatch).not.toHaveBeenCalled();
+    expect(findManyDeviceToken).not.toHaveBeenCalled();
   });
 
   it("defaults the push deep link to the announcement's own detail screen when staff didn't set one", async () => {
@@ -377,14 +385,40 @@ describe("sendCommunicationCampaign", () => {
     );
   });
 
-  it("still sends email to a recipient with no linked member record (manual/non-member recipient)", async () => {
-    findFirstCampaign.mockResolvedValueOnce(makeCampaign());
-    findManyRecipient.mockResolvedValueOnce([makeRecipient("r1", { member: null })]);
-    countRecipient.mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValueOnce(0);
+  it("sends nothing to a recipient who is no longer a member, however the address got onto the list", async () => {
+    findFirstCampaign.mockResolvedValueOnce(makeCampaign({ pushEnabled: true, channel: "EMAIL_AND_SMS" }));
+    findManyRecipient.mockResolvedValueOnce([
+      makeRecipient("deleted", { member: null, phone: "+15550100" }),
+      makeRecipient("left", { phone: "+15550101", member: { email: "left@example.com", userId: "user-1", commsEmailEnabled: true, commsPushEnabled: true, membershipStatus: "terminated" } }),
+    ]);
 
     await sendCommunicationCampaign({ organizationId: "org-a", campaignId: "campaign-1" });
 
-    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(sendMemberSms).not.toHaveBeenCalled();
+    expect(sendPushToTokens).not.toHaveBeenCalled();
+    expect(updateRecipient).toHaveBeenCalledTimes(2);
+    expect(updateRecipient).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ deliveryStatus: "SKIPPED", errorMessage: "No longer a current member" }) })
+    );
+  });
+
+  it("uses the member's address of today and every current adult of a household, not the address noted earlier", async () => {
+    findFirstCampaign.mockResolvedValueOnce(makeCampaign());
+    findManyRecipient.mockResolvedValueOnce([
+      makeRecipient("r1", { email: "old@example.com", member: { email: "new@example.com", commsEmailEnabled: true, membershipStatus: "active" } }),
+      makeRecipient("r2", { email: "removed@example.com" }),
+    ]);
+    loadHouseholdContacts.mockResolvedValueOnce(
+      new Map([["member-r2", [{ email: "one@example.com", wantsEmail: true }, { email: "two@example.com", wantsEmail: true }, { email: "quiet@example.com", wantsEmail: false }]]])
+    );
+
+    await sendCommunicationCampaign({ organizationId: "org-a", campaignId: "campaign-1" });
+
+    expect(sendEmail.mock.calls.map(([message]) => (message as { to: string }).to).sort()).toEqual(["new@example.com", "one@example.com", "two@example.com"]);
+    expect(updateRecipient).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ email: "one@example.com, two@example.com" }) })
+    );
   });
 
   it("blocks an EMAIL-channel send and marks the campaign FAILED (not retried) when the org has since been downgraded off emailCampaigns", async () => {

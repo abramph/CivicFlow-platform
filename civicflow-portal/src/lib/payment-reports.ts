@@ -56,7 +56,7 @@ export async function createPaymentReportAndNotify(params: {
   const [member, treasurers] = await Promise.all([
     prisma.orgMember.findFirst({ where: { id: params.memberId }, select: { firstName: true, lastName: true } }),
     prisma.organizationMembership.findMany({
-      where: { organizationId: params.organizationId, role: { in: ["FINANCE", "ORG_ADMIN", "ORG_OWNER"] } },
+      where: { organizationId: params.organizationId, status: "active", role: { in: ["FINANCE", "ORG_ADMIN", "ORG_OWNER"] } },
       include: { user: { select: { email: true } } },
     }),
   ]);

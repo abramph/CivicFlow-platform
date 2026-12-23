@@ -1,5 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// No PTA families in these tests; household-recipients has its own database test.
+vi.mock("@/lib/household-recipients", async (original) => ({
+  ...(await original<typeof import("@/lib/household-recipients")>()),
+  loadHouseholdContacts: async () => new Map(),
+  phoneBelongsToCurrentContact: async () => true,
+  currentEmailAddresses: async (_organizationId: string, members: { id: string; email: string | null }[]) => ({
+    addresses: new Map(members.map((member) => [member.id, member.email ? [member.email] : []])),
+    households: new Map(),
+  }),
+}));
+
 vi.mock("@/lib/auth-guards", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/auth-guards")>();
   return {

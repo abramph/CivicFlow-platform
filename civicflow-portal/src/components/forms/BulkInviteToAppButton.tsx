@@ -5,6 +5,7 @@ import { useState } from "react";
 type PreviewSummary = {
   matching: number;
   eligible: number;
+  notCurrent: number;
   alreadyLinked: number;
   noEmail: number;
   alreadyPending: number;
@@ -92,6 +93,7 @@ export function BulkInviteToAppButton({ filters }: { filters: Record<string, str
           <ul className="mt-2 space-y-1 text-slate-600">
             {preview.alreadyLinked > 0 ? <li>{preview.alreadyLinked} already have app access.</li> : null}
             {preview.alreadyPending > 0 ? <li>{preview.alreadyPending} already have a pending invite.</li> : null}
+            {preview.notCurrent > 0 ? <li>{preview.notCurrent} are left out: no longer current members, or a family&apos;s shared record.</li> : null}
             {preview.noEmail > 0 ? <li>{preview.noEmail} have no email on file.</li> : null}
           </ul>
           <div className="mt-3 flex gap-2">

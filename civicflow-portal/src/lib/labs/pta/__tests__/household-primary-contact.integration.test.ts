@@ -59,7 +59,7 @@ describe.skipIf(!RUN_INTEGRATION)("Household primary-contact billing sync — re
     await prisma?.$disconnect();
   });
 
-  it("deleting the primary contact adult clears primaryContactAdultId but leaves the already-synced OrgMember email untouched", async () => {
+  it("deleting the primary contact adult clears primaryContactAdultId and the address copied onto the shared record", async () => {
     const { createPtaHousehold, addPtaHouseholdAdult, removePtaHouseholdAdult } = await import("../households");
 
     const household = await createPtaHousehold({
@@ -87,7 +87,7 @@ describe.skipIf(!RUN_INTEGRATION)("Household primary-contact billing sync — re
     expect(householdAfterDelete.primaryContactAdultId).toBeNull(); // SetNull, not a dangling reference
 
     const memberAfterDelete = await prisma.orgMember.findUnique({ where: { id: household.orgMemberId! } });
-    expect(memberAfterDelete.email).toBe("departing-guardian@example.test"); // deliberately not cleared
+    expect(memberAfterDelete.email).toBeNull(); // a removed parent must not get the family's mail
   });
 
   it("reassigning primary contact to a second guardian fills email only if it was still empty", async () => {
@@ -148,7 +148,7 @@ describe.skipIf(!RUN_INTEGRATION)("Household primary-contact billing sync — re
    * organization whose OrgMember rows follow this same household/billing
    * pattern, not just PTA's own targeting rules.
    */
-  it("a newly-synced email makes the household's billing OrgMember a real EMAIL-channel recipient", async () => {
+  it("a household is an EMAIL-channel recipient through any adult's address, primary contact or not", async () => {
     const { createPtaHousehold, addPtaHouseholdAdult, setPtaHouseholdPrimaryContact } = await import("../households");
     const { resolveCommunicationRecipients } = await import("@/lib/communication-campaigns");
 
@@ -167,7 +167,7 @@ describe.skipIf(!RUN_INTEGRATION)("Household primary-contact billing sync — re
     });
 
     const beforeSync = await resolveCommunicationRecipients(organizationId, { selector: "active_with_email" }, "EMAIL");
-    expect(beforeSync.find((m: { id: string }) => m.id === household.orgMemberId)).toBeUndefined();
+    expect(beforeSync.find((m: { id: string }) => m.id === household.orgMemberId)?.email).toBe("recipient-resolution-test@example.test");
 
     await setPtaHouseholdPrimaryContact(organizationId, household.id, adult.id, actorUserId);
     // membershipStatus defaults to "active" on OrgMember.create, so no

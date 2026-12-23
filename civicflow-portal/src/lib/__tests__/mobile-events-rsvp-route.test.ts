@@ -9,6 +9,14 @@ const findFirstEvent = vi.fn();
 const findManyEvent = vi.fn();
 const upsertEventRsvp = vi.fn();
 
+// Nobody in these tests has left; member-standing has its own database test.
+vi.mock("@/lib/member-standing", async (original) => ({
+  ...(await original<typeof import("@/lib/member-standing")>()),
+  closedOrganizationsFor: async () => ({ ended: new Set(), staleHouseholdLink: new Set() }),
+  findEndedPeople: async () => new Set(),
+  inviteRefusals: async () => new Map(),
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: (...args: unknown[]) => findUniqueUser(...args) },

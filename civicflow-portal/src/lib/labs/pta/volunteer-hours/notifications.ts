@@ -1,3 +1,4 @@
+import { emailAddressesOf, loadHouseholdContacts } from "@/lib/household-recipients";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { isPtaVolunteerHoursOrgAllowed, isPtaVolunteerHoursPlatformEnabled } from "@/lib/env";
@@ -59,6 +60,34 @@ async function logNotification(params: {
   }
 }
 
+type Adult = { name: string; email: string };
+
+/** Every current adult per household (see household-recipients.ts), each address once. */
+async function loadAdultsByHousehold(organizationId: string, householdIds: string[]): Promise<Map<string, Adult[]>> {
+  const households = await prisma.ptaHousehold.findMany({
+    where: { organizationId, id: { in: householdIds }, orgMember: { commsEmailEnabled: true } },
+    select: { id: true, orgMemberId: true },
+  });
+  const contacts = await loadHouseholdContacts(organizationId, households.map((h) => h.orgMemberId).filter((id): id is string => Boolean(id)));
+  return new Map(
+    households.map((household) => {
+      const adults = contacts.get(household.orgMemberId ?? "") ?? [];
+      return [
+        household.id,
+        emailAddressesOf(adults).map((email) => ({ email, name: adults.find((adult) => adult.wantsEmail && adult.email?.toLowerCase() === email.toLowerCase())?.name ?? "there" })),
+      ];
+    })
+  );
+}
+
+/** One message per adult. Returns the addresses that were written to; throws only if every one failed. */
+async function sendToEach(adults: Adult[], message: (adult: Adult) => { subject: string; text: string }): Promise<string> {
+  const results = await Promise.allSettled(adults.map((adult) => sendEmail({ to: adult.email, ...message(adult) })));
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure && results.every((result) => result.status === "rejected")) throw failure.reason;
+  return adults.filter((_, index) => results[index].status === "fulfilled").map((adult) => adult.email).join(", ");
+}
+
 /** Deadline-reminder sweep: one email per household still short on hours as
  * the period's volunteerDeadline approaches, sent at most once per
  * household per period regardless of how many times this runs. */
@@ -77,6 +106,7 @@ export async function sendVolunteerHoursDeadlineReminders(
 
   const period = await getVolunteerRequirementPeriod(organizationId, periodId).catch(() => null);
   if (!period || !period.volunteerDeadline || period.status !== "ACTIVE") return result;
+  const deadlineLabel = period.volunteerDeadline.toLocaleDateString("en-US", { dateStyle: "long" });
 
   const lookaheadDays = options.lookaheadDays ?? DEFAULT_DEADLINE_LOOKAHEAD_DAYS;
   const now = new Date();
@@ -95,39 +125,33 @@ export async function sendVolunteerHoursDeadlineReminders(
   const candidates = notMet.filter((c) => !alreadySentIds.has(c.householdId));
   if (candidates.length === 0) return result;
 
-  const households = await prisma.ptaHousehold.findMany({
-    where: { id: { in: candidates.map((c) => c.householdId) } },
-    select: { id: true, primaryContact: { select: { name: true, email: true } } },
-  });
-  const householdById = new Map(households.map((h) => [h.id, h]));
+  const adultsByHousehold = await loadAdultsByHousehold(organizationId, candidates.map((c) => c.householdId));
 
   for (const ctx of candidates) {
-    const household = householdById.get(ctx.householdId);
-    const email = household?.primaryContact?.email?.trim();
-    if (!email) {
+    const recipients = adultsByHousehold.get(ctx.householdId) ?? [];
+    if (recipients.length === 0) {
       result.skippedNoContact += 1;
       continue;
     }
     try {
-      await sendEmail({
-        to: email,
+      const sentTo = await sendToEach(recipients, (adult) => ({
         subject: `Volunteer hours due soon — ${period.name}`,
         text: [
-          `Hi ${household?.primaryContact?.name ?? "there"},`,
+          `Hi ${adult.name},`,
           "",
           `Your family still has ${(ctx.remainingMinutes / 60).toFixed(2)} volunteer hour(s) remaining for ${period.name}.`,
-          `Deadline: ${period.volunteerDeadline.toLocaleDateString("en-US", { dateStyle: "long" })}`,
+          `Deadline: ${deadlineLabel}`,
           "",
           "Log in to your Unestra portal to record hours or explore buyout options if available.",
         ].join("\n"),
-      });
+      }));
       await logNotification({
         organizationId,
         requirementPeriodId: periodId,
         householdId: ctx.householdId,
         notificationType: "DEADLINE_REMINDER",
         sourceId: periodId,
-        recipientEmail: email,
+        recipientEmail: sentTo,
       });
       result.sent += 1;
     } catch {
@@ -181,39 +205,33 @@ export async function sendVolunteerHoursAssessmentPostedNotices(
   const candidates = charges.filter((c) => !alreadySentIds.has(c.id));
   if (candidates.length === 0) return result;
 
-  const households = await prisma.ptaHousehold.findMany({
-    where: { id: { in: candidates.map((c) => c.householdId) } },
-    select: { id: true, primaryContact: { select: { name: true, email: true } } },
-  });
-  const householdById = new Map(households.map((h) => [h.id, h]));
+  const adultsByHousehold = await loadAdultsByHousehold(organizationId, candidates.map((c) => c.householdId));
 
   for (const charge of candidates) {
-    const household = householdById.get(charge.householdId);
-    const email = household?.primaryContact?.email?.trim();
-    if (!email) {
+    const recipients = adultsByHousehold.get(charge.householdId) ?? [];
+    if (recipients.length === 0) {
       result.skippedNoContact += 1;
       continue;
     }
     try {
-      await sendEmail({
-        to: email,
+      const sentTo = await sendToEach(recipients, (adult) => ({
         subject: "A remaining-hours assessment has been posted to your account",
         text: [
-          `Hi ${household?.primaryContact?.name ?? "there"},`,
+          `Hi ${adult.name},`,
           "",
           `A volunteer-hours assessment of ${(charge.amountCents / 100).toLocaleString(undefined, { style: "currency", currency: "USD" })} has been posted to your family's account for hours not completed or purchased this period.`,
           ...(charge.dueDate ? [`Due: ${charge.dueDate.toLocaleDateString("en-US", { dateStyle: "long" })}`] : []),
           "",
           "Log in to your Unestra portal to review or pay this assessment.",
         ].join("\n"),
-      });
+      }));
       await logNotification({
         organizationId,
         requirementPeriodId: charge.requirementPeriodId,
         householdId: charge.householdId,
         notificationType: "ASSESSMENT_POSTED",
         sourceId: charge.id,
-        recipientEmail: email,
+        recipientEmail: sentTo,
       });
       result.sent += 1;
     } catch {
@@ -268,11 +286,7 @@ export async function sendVolunteerHoursRateChangeNotices(
   const notMet = contexts.filter((c) => !c.requirement.exempt && c.remainingMinutes > 0);
   if (notMet.length === 0) return result;
 
-  const households = await prisma.ptaHousehold.findMany({
-    where: { id: { in: notMet.map((c) => c.householdId) } },
-    select: { id: true, primaryContact: { select: { name: true, email: true } } },
-  });
-  const householdById = new Map(households.map((h) => [h.id, h]));
+  const adultsByHousehold = await loadAdultsByHousehold(organizationId, notMet.map((c) => c.householdId));
 
   for (const window of upcoming) {
     const alreadySent = await prisma.ptaVolunteerNotificationLog.findMany({
@@ -283,25 +297,23 @@ export async function sendVolunteerHoursRateChangeNotices(
     const candidates = notMet.filter((c) => !alreadySentIds.has(c.householdId));
 
     for (const ctx of candidates) {
-      const household = householdById.get(ctx.householdId);
-      const email = household?.primaryContact?.email?.trim();
-      if (!email) {
+      const recipients = adultsByHousehold.get(ctx.householdId) ?? [];
+      if (recipients.length === 0) {
         result.skippedNoContact += 1;
         continue;
       }
       try {
-        await sendEmail({
-          to: email,
+        const sentTo = await sendToEach(recipients, (adult) => ({
           subject: `Volunteer-hour buyout pricing is changing — ${period.name}`,
           text: [
-            `Hi ${household?.primaryContact?.name ?? "there"},`,
+            `Hi ${adult.name},`,
             "",
             `A new volunteer-hour buyout rate ("${window.name}") takes effect ${window.startAt.toLocaleDateString("en-US", { dateStyle: "long" })}.`,
             "If you're considering buying out remaining hours, you may want to do so before this change.",
             "",
             "Log in to your Unestra portal for current pricing and options.",
           ].join("\n"),
-        });
+        }));
         await logNotification({
           organizationId,
           requirementPeriodId: periodId,
@@ -309,7 +321,7 @@ export async function sendVolunteerHoursRateChangeNotices(
           notificationType: "RATE_CHANGE_UPCOMING",
           sourceId: periodId,
           pricingWindowId: window.id,
-          recipientEmail: email,
+          recipientEmail: sentTo,
         });
         result.sent += 1;
       } catch {

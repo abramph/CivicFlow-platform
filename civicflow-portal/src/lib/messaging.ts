@@ -1,3 +1,4 @@
+import { getUserOrgMemberships } from "@/lib/org-context";
 import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/mail";
 import { sendOrganizationMemberPush, sendOrganizationTokensPush } from "@/lib/notifications/send";
@@ -48,6 +49,10 @@ export async function notifyNewMessageParticipants(params: {
   const emailText = `${senderLabel} sent you a message in Unestra:\n\n${params.body}\n\nOpen Unestra to reply.`;
 
   for (const participant of participants) {
+    // Someone who left is still listed in old conversations, but can't open
+    // them any more, and must not get them by e-mail either.
+    const organizations = await getUserOrgMemberships(participant.userId);
+    if (!organizations.some((row) => row.organizationId === params.organizationId)) continue;
     if (participant.role === "MEMBER") {
       const member = await prisma.orgMember.findFirst({
         where: { organizationId: params.organizationId, userId: participant.userId },

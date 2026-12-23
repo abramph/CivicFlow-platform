@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const consumePtaHouseholdAdultInvite = vi.fn();
+const householdAdultInviteRefusal = vi.fn().mockResolvedValue(null);
 vi.mock("@/lib/labs/pta/household-adult-invites", () => ({
+  householdAdultInviteRefusal: (...args: unknown[]) => householdAdultInviteRefusal(...args),
   consumePtaHouseholdAdultInvite: (...args: unknown[]) => consumePtaHouseholdAdultInvite(...args),
 }));
 

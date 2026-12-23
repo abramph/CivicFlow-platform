@@ -14,9 +14,11 @@ export const MEMBER_LIFECYCLE_ERROR_CODES = [
   /** Terminating this member's linked login would leave the organization with
    * no active ORG_OWNER/SUPER_ADMIN. */
   "LAST_OWNER_CANNOT_BE_TERMINATED",
+  /** The member's login holds a higher role than the person ending it. */
+  "MEMBER_OUTRANKS_ACTOR",
   "REINSTATEMENT_REASON_REQUIRED",
-  /** Compare-and-swap loss on reinstate: the member is no longer "terminated"
-   * (e.g. someone else already reinstated them). */
+  /** Nothing to restore: the membership has not ended and its sign-in is not
+   * suspended (e.g. someone else already reinstated them). */
   "MEMBER_NOT_TERMINATED",
 ] as const;
 
@@ -29,6 +31,7 @@ const STATUS_FOR_CODE: Record<MemberLifecycleErrorCode, number> = {
   INVALID_EFFECTIVE_DATE: 400,
   MEMBER_ALREADY_TERMINATED: 409,
   LAST_OWNER_CANNOT_BE_TERMINATED: 409,
+  MEMBER_OUTRANKS_ACTOR: 403,
   REINSTATEMENT_REASON_REQUIRED: 400,
   MEMBER_NOT_TERMINATED: 409,
 };

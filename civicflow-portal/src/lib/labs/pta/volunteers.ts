@@ -374,12 +374,17 @@ export async function listPtaVolunteerOpportunities(organizationId: string, filt
       slots: {
         orderBy: { sortOrder: "asc" },
         include: {
-          signups: { where: { status: { in: ["SIGNED_UP", "WAITLISTED"] } }, include: { householdAdult: { select: { id: true, name: true } } } },
+          signups: { where: { status: { in: ["SIGNED_UP", "WAITLISTED"] } }, include: { householdAdult: { select: { id: true, name: true, userId: true } } } },
         },
       },
     },
     orderBy: { createdAt: "desc" },
   });
+}
+
+/** For somebody who only looks for a shift: how many places are taken, but not by whom. */
+export function withoutOtherVolunteers(row: Awaited<ReturnType<typeof listPtaVolunteerOpportunities>>[number], userId: string) {
+  return { ...row, slots: row.slots.map(({ signups, ...slot }) => ({ ...slot, claimedCount: signups.length, signups: signups.filter((signup) => signup.householdAdult.userId === userId) })) };
 }
 
 /** Full detail for a single opportunity — every signup regardless of status, with attendance and hour-entry data, for the officer management screen. */

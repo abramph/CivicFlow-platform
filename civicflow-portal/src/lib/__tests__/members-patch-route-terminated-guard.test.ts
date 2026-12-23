@@ -16,6 +16,7 @@ const updateManyOrgMember = vi.fn();
 const findUniqueOrThrowOrgMember = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $transaction: (work: (tx: unknown) => unknown) => work({ orgMember: { updateMany: (...a: unknown[]) => updateManyOrgMember(...a) } }),
     orgMember: {
       findFirst: (...a: unknown[]) => findFirstOrgMember(...a),
       updateMany: (...a: unknown[]) => updateManyOrgMember(...a),

@@ -16,6 +16,7 @@ import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment
 import { GiftAmount } from "@/components/giving/GiftAmount";
 import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { totalNetGifts } from "@/lib/giving/gift-totals";
+import { INVITE_REFUSALS, hasEnded, inviteRefusals } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import {
   formatCurrency,
@@ -187,6 +188,14 @@ export default async function MemberProfilePage({
     methodLabels[method.method] = method.label;
   }
   const memberName = formatPersonName(member);
+  const ended = hasEnded(member.membershipStatus);
+  const [refusals, suspendedLogins] = await Promise.all([
+    inviteRefusals(organizationId, [member]),
+    member.userId ? prisma.organizationMembership.count({ where: { organizationId, userId: member.userId, status: "suspended" } }) : 0,
+  ]);
+  const inviteRefusal = refusals.get(member.id);
+  // Also for members reinstated before the sign-in was restored along with the status.
+  const canReinstate = ended || suspendedLogins > 0;
   const intakeProvenance = await getMemberIntakeProvenance(organizationId, member.id);
 
   return (
@@ -261,11 +270,10 @@ export default async function MemberProfilePage({
             <div className="mt-4 flex flex-wrap gap-2">
               <EvaluateMemberCategoryButton memberId={member.id} canWrite={can("members:write")} />
               {can("members:terminate") ? (
-                member.membershipStatus === "terminated" ? (
-                  <ReinstateMemberButton memberId={member.id} memberName={memberName} />
-                ) : (
-                  <TerminateMemberButton memberId={member.id} memberName={memberName} />
-                )
+                <>
+                  {canReinstate ? <ReinstateMemberButton memberId={member.id} memberName={memberName} /> : null}
+                  {member.membershipStatus !== "terminated" ? <TerminateMemberButton memberId={member.id} memberName={memberName} /> : null}
+                </>
               ) : null}
             </div>
             <div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -298,8 +306,18 @@ export default async function MemberProfilePage({
             <div className="grid gap-4 md:grid-cols-2">
               <StatCard
                 label="App Login"
-                value={member.userId ? "Linked" : "Not set up"}
-                helper={member.userId ? "This member can log into the mobile app." : "Send an invite to let them set up a password."}
+                value={!member.userId ? "Not set up" : canReinstate ? "Closed" : "Linked"}
+                helper={
+                  inviteRefusal === "household_record"
+                    ? INVITE_REFUSALS.household_record
+                    : canReinstate
+                      ? "This member can't sign in to this organization. Reinstate Membership restores their access."
+                      : member.userId
+                        ? "This member can log into the mobile app."
+                        : inviteRefusal
+                          ? INVITE_REFUSALS[inviteRefusal]
+                          : "Send an invite to let them set up a password."
+                }
               />
               <StatCard
                 label="Push Notifications"
@@ -307,7 +325,7 @@ export default async function MemberProfilePage({
                 helper={member.requiredNoticesOnly ? "Required notices only" : "Marketing + required notices"}
               />
             </div>
-            {!member.userId && can("members:write") ? (
+            {!member.userId && !inviteRefusal && can("members:write") ? (
               <div className="mt-4">
                 <InviteMemberToAppButton memberId={member.id} />
               </div>

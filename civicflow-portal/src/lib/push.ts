@@ -2,6 +2,7 @@ import { Expo, type ExpoPushMessage } from "expo-server-sdk";
 import { prisma } from "@/lib/prisma";
 import { validateDeepLink } from "@/lib/deep-links";
 import { resolvePtaHouseholdAdultUserIds } from "@/lib/labs/pta/households";
+import { HOUSEHOLD_BILLING_LAST_NAME, hasEnded } from "@/lib/member-standing";
 
 const expo = new Expo();
 
@@ -144,13 +145,27 @@ export async function sendPushToMember(params: {
 }) {
   const member = await prisma.orgMember.findFirst({
     where: { id: params.memberId, organizationId: params.organizationId },
-    select: { userId: true, commsPushEnabled: true, requiredNoticesOnly: true },
+    select: {
+      userId: true,
+      commsPushEnabled: true,
+      requiredNoticesOnly: true,
+      membershipStatus: true,
+      lastName: true,
+      ptaHouseholdBilling: { select: { id: true } },
+    },
   });
   if (!member) return { sent: 0, failed: 0, skipped: true, reason: "Member not found" };
 
-  const userIds = member.userId
-    ? [member.userId]
-    : await resolvePtaHouseholdAdultUserIds(params.organizationId, params.memberId);
+  if (!params.required && hasEnded(member.membershipStatus)) {
+    return { sent: 0, failed: 0, skipped: true, reason: "No longer a current member" };
+  }
+  // A household's shared record is answered by its current adults, even if a
+  // login was once linked to the record itself.
+  const isHousehold = member.lastName === HOUSEHOLD_BILLING_LAST_NAME || member.ptaHouseholdBilling !== null;
+  const userIds =
+    member.userId && !isHousehold
+      ? [member.userId]
+      : await resolvePtaHouseholdAdultUserIds(params.organizationId, params.memberId, { required: params.required });
   if (userIds.length === 0) return { sent: 0, failed: 0, skipped: true, reason: "No linked mobile login" };
 
   if (!params.required && !member.commsPushEnabled) {

@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const findFirstOrgMember = vi.fn();
 const updateManyOrgMember = vi.fn();
 const findUniqueOrThrowOrgMember = vi.fn();
-const findManyOrganizationMembership = vi.fn();
+let memberships: { id: string; userId: string; role: string; status: string }[] = [];
+const ACTOR = { id: "membership-actor", userId: "user-staff", role: "ORG_ADMIN", status: "active" };
 const updateOrganizationMembership = vi.fn();
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 const createMemberTimelineEvent = vi.fn().mockResolvedValue(undefined);
@@ -15,8 +16,14 @@ const txClient = {
     updateMany: (...a: unknown[]) => updateManyOrgMember(...a),
     findUniqueOrThrow: (...a: unknown[]) => findUniqueOrThrowOrgMember(...a),
   },
+  $queryRaw: vi.fn().mockResolvedValue([]),
+  memberInvite: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
   organizationMembership: {
-    findMany: (...a: unknown[]) => findManyOrganizationMembership(...a),
+    findFirst: ({ where }: { where: { userId: string } }) => memberships.find((row) => row.userId === where.userId) ?? null,
+    count: ({ where }: { where: { role?: unknown; userId: string | { not: string } } }) =>
+      where.role && typeof where.userId === "object"
+        ? memberships.filter((row) => row.role === "ORG_OWNER" && row.userId !== (where.userId as { not: string }).not).length
+        : memberships.filter((row) => row.status === "suspended" && row.userId === where.userId).length,
     update: (...a: unknown[]) => updateOrganizationMembership(...a),
   },
 };
@@ -24,6 +31,7 @@ const transaction = vi.fn((fn: (tx: typeof txClient) => unknown) => fn(txClient)
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     $transaction: (...a: Parameters<typeof transaction>) => transaction(...a),
   },
 }));
@@ -35,7 +43,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   transaction.mockImplementation((fn: (tx: typeof txClient) => unknown) => fn(txClient));
   updateManyOrgMember.mockResolvedValue({ count: 1 });
-  findManyOrganizationMembership.mockResolvedValue([]);
+  memberships = [ACTOR];
 });
 
 function member(overrides: Partial<{ id: string; organizationId: string; userId: string | null; membershipStatus: string }> = {}) {
@@ -128,6 +136,22 @@ describe("terminateMember", () => {
     });
   });
 
+  it("refuses a date in the future, but accepts today in the browser's and in universal time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-31T23:30:00-05:00") }); // already 1 January in UTC
+    try {
+      const { terminateMember, reinstateMember } = await import("../member-lifecycle");
+      const refused = { code: "INVALID_EFFECTIVE_DATE", message: expect.stringMatching(/future/) };
+      await expect(terminateMember({ ...baseTerminateInput, effectiveDate: "2027-01-02" })).rejects.toMatchObject(refused);
+      await expect(reinstateMember({ ...baseReinstateInput, effectiveDate: "2027-01-02" })).rejects.toMatchObject(refused);
+      for (const effectiveDate of ["2026-12-31", "2027-01-01"]) {
+        findFirstOrgMember.mockResolvedValueOnce(null);
+        await expect(terminateMember({ ...baseTerminateInput, effectiveDate })).rejects.toMatchObject({ code: "MEMBER_NOT_FOUND" });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects with INVALID_EFFECTIVE_DATE when more than 5 years away", async () => {
     const { terminateMember } = await import("../member-lifecycle");
     await expect(terminateMember({ ...baseTerminateInput, effectiveDate: "2040-01-01" })).rejects.toMatchObject({
@@ -137,9 +161,10 @@ describe("terminateMember", () => {
 
   it("suspends the linked OrganizationMembership when the member has app login access in this org", async () => {
     findFirstOrgMember.mockResolvedValueOnce(member({ userId: "user-linked" }));
-    findManyOrganizationMembership.mockResolvedValueOnce([
-      { id: "membership-1", userId: "user-linked", role: "STAFF" },
-    ]);
+    memberships = [
+      ACTOR,
+      { id: "membership-1", userId: "user-linked", role: "STAFF", status: "active" },
+    ];
     findUniqueOrThrowOrgMember.mockResolvedValueOnce(member({ userId: "user-linked", membershipStatus: "terminated" }));
     const { terminateMember } = await import("../member-lifecycle");
 
@@ -155,15 +180,15 @@ describe("terminateMember", () => {
 
     await terminateMember(baseTerminateInput);
 
-    expect(findManyOrganizationMembership).not.toHaveBeenCalled();
     expect(updateOrganizationMembership).not.toHaveBeenCalled();
   });
 
   it("rejects with LAST_OWNER_CANNOT_BE_TERMINATED when this is the sole active owner", async () => {
     findFirstOrgMember.mockResolvedValueOnce(member({ userId: "user-owner" }));
-    findManyOrganizationMembership.mockResolvedValueOnce([
-      { id: "membership-owner", userId: "user-owner", role: "ORG_OWNER" },
-    ]);
+    memberships = [
+      ACTOR,
+      { id: "membership-owner", userId: "user-owner", role: "ORG_OWNER", status: "active" },
+    ];
     const { terminateMember } = await import("../member-lifecycle");
 
     await expect(terminateMember({ ...baseTerminateInput, memberId: "member-1" })).rejects.toMatchObject({
@@ -174,22 +199,23 @@ describe("terminateMember", () => {
 
   it("allows terminating an owner when another active owner exists", async () => {
     findFirstOrgMember.mockResolvedValueOnce(member({ userId: "user-owner-1" }));
-    findManyOrganizationMembership.mockResolvedValueOnce([
-      { id: "membership-owner-1", userId: "user-owner-1", role: "ORG_OWNER" },
-      { id: "membership-owner-2", userId: "user-owner-2", role: "ORG_OWNER" },
-    ]);
+    memberships = [
+      { id: "membership-owner-1", userId: "user-owner-1", role: "ORG_OWNER", status: "active" },
+      { id: "membership-owner-2", userId: "user-owner-2", role: "ORG_OWNER", status: "active" },
+    ];
     findUniqueOrThrowOrgMember.mockResolvedValueOnce(member({ userId: "user-owner-1", membershipStatus: "terminated" }));
     const { terminateMember } = await import("../member-lifecycle");
 
-    await expect(terminateMember(baseTerminateInput)).resolves.toBeDefined();
+    await expect(terminateMember({ ...baseTerminateInput, actorUserId: "user-owner-2" })).resolves.toBeDefined();
     expect(updateOrganizationMembership).toHaveBeenCalledWith({ where: { id: "membership-owner-1" }, data: { status: "suspended" } });
   });
 
   it("does not block termination when the linked login holds a non-owner role, even if it's the only active membership", async () => {
     findFirstOrgMember.mockResolvedValueOnce(member({ userId: "user-staff-2" }));
-    findManyOrganizationMembership.mockResolvedValueOnce([
-      { id: "membership-staff", userId: "user-staff-2", role: "STAFF" },
-    ]);
+    memberships = [
+      ACTOR,
+      { id: "membership-staff", userId: "user-staff-2", role: "STAFF", status: "active" },
+    ];
     findUniqueOrThrowOrgMember.mockResolvedValueOnce(member({ userId: "user-staff-2", membershipStatus: "terminated" }));
     const { terminateMember } = await import("../member-lifecycle");
 
@@ -239,14 +265,14 @@ describe("reinstateMember", () => {
     });
   });
 
-  it("does not touch OrganizationMembership on reinstate (access restoration is a separate, explicit action)", async () => {
+  it("gives the sign-in back along with the status", async () => {
+    memberships = [ACTOR, { id: "membership-1", userId: "user-linked", role: "MEMBER", status: "suspended" }];
     findFirstOrgMember.mockResolvedValueOnce(member({ membershipStatus: "terminated", userId: "user-linked" }));
     findUniqueOrThrowOrgMember.mockResolvedValueOnce(member({ membershipStatus: "active", userId: "user-linked" }));
     const { reinstateMember } = await import("../member-lifecycle");
 
     await reinstateMember(baseReinstateInput);
 
-    expect(findManyOrganizationMembership).not.toHaveBeenCalled();
-    expect(updateOrganizationMembership).not.toHaveBeenCalled();
+    expect(updateOrganizationMembership).toHaveBeenCalledWith({ where: { id: "membership-1" }, data: { status: "active", role: "MEMBER" } });
   });
 });

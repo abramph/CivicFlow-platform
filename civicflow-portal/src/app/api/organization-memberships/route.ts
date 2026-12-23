@@ -8,6 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
 import { lockAndAssertAdminSeatAvailable } from "@/lib/admin-seats";
 import { roleRequiresAdministrativeSeat } from "@/lib/admin-seat-policy";
+import { ENDED_PERSON_MESSAGE, findEndedPeople } from "@/lib/member-standing";
 
 const createMembershipSchema = z.object({
   email: z.string().trim().email(),
@@ -60,6 +61,11 @@ export async function POST(request: Request) {
     let user = await prisma.user.findUnique({
       where: { email: input.email.trim().toLowerCase() },
     });
+
+    // Staff access is not a way around reinstatement either.
+    if ((await findEndedPeople(organizationId, [{ userId: user?.id, email: input.email }])).size > 0) {
+      throw new ValidationError(ENDED_PERSON_MESSAGE);
+    }
 
     if (!user) {
       user = await prisma.user.create({

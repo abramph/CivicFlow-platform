@@ -4,6 +4,17 @@ const findFirstPaymentReport = vi.fn();
 const updateManyPaymentReport = vi.fn().mockResolvedValue({ count: 1 });
 const findUniqueOrThrowPaymentReport = vi.fn().mockResolvedValue({ id: "report-1", status: "rejected" });
 
+// No PTA families in these tests; household-recipients has its own database test.
+vi.mock("@/lib/household-recipients", async (original) => ({
+  ...(await original<typeof import("@/lib/household-recipients")>()),
+  loadHouseholdContacts: async () => new Map(),
+  phoneBelongsToCurrentContact: async () => true,
+  currentEmailAddresses: async (_organizationId: string, members: { id: string; email: string | null }[]) => ({
+    addresses: new Map(members.map((member) => [member.id, member.email ? [member.email] : []])),
+    households: new Map(),
+  }),
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     paymentReport: {

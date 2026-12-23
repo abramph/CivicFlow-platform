@@ -1,6 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePtaHouseholdSelfAccess } from "@/lib/labs/pta/guard";
-import { getPtaHousehold } from "@/lib/labs/pta/households";
+import { getPtaHousehold, toParentSafeHousehold } from "@/lib/labs/pta/households";
 
 /**
  * Parent self-service — returns ONLY the caller's own household, never a
@@ -13,6 +13,6 @@ export async function GET() {
   return withApiErrorHandling(async () => {
     const { organizationId, adult } = await requirePtaHouseholdSelfAccess();
     const household = await getPtaHousehold(organizationId, adult.householdId);
-    return Response.json({ ok: true, data: household });
+    return Response.json({ ok: true, data: toParentSafeHousehold(household) });
   });
 }

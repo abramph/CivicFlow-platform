@@ -17,6 +17,7 @@
  */
 import { SignJWT, jwtVerify } from "jose";
 import { getServerEnv } from "@/lib/env";
+import { closedOrganizationsFor, hasEnded } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { getEffectivePermissions } from "@/lib/role-permissions";
 import type { Permission, Role } from "@/lib/rbac";
@@ -134,12 +135,24 @@ export async function completeMobileLogin(user: {
   | { ok: true; data: { accessToken: string; refreshToken: string; expiresIn: number; user: { id: string; email: string; displayName: string | null } } }
   | { ok: false; status: number; error: string }
 > {
+  const closed = await closedOrganizationsFor(user.id);
   const [membershipCount, ptaHouseholdAdultCount, staffMembershipCount] = await Promise.all([
     prisma.organizationMembership.count({
-      where: { userId: user.id, role: "MEMBER", organization: { status: "active" } },
+      where: {
+        userId: user.id,
+        role: "MEMBER",
+        status: "active",
+        organization: { status: "active" },
+        organizationId: { notIn: [...closed.ended, ...closed.staleHouseholdLink] },
+      },
     }),
     prisma.ptaHouseholdAdult.count({
-      where: { userId: user.id, organization: { status: "active" }, household: { status: "ACTIVE" } },
+      where: {
+        userId: user.id,
+        organization: { status: "active" },
+        household: { status: "ACTIVE" },
+        organizationId: { notIn: [...closed.ended] },
+      },
     }),
     prisma.organizationMembership.count({
       where: { userId: user.id, role: { not: "MEMBER" }, status: "active", organization: { status: "active" } },
@@ -230,7 +243,8 @@ export interface MobileMembership {
  * `requireMobileOrgAccess()` so the two cannot drift apart.
  */
 async function hasActiveOrgTie(userId: string, organizationId: string): Promise<boolean> {
-  const [membership, householdAdult, staffMembership] = await Promise.all([
+  const [closed, membership, householdAdult, staffMembership] = await Promise.all([
+    closedOrganizationsFor(userId),
     prisma.organizationMembership.findFirst({
       where: { userId, organizationId, role: "MEMBER", status: "active", organization: { status: "active" } },
     }),
@@ -241,7 +255,9 @@ async function hasActiveOrgTie(userId: string, organizationId: string): Promise<
       where: { userId, organizationId, role: { not: "MEMBER" }, status: "active", organization: { status: "active" } },
     }),
   ]);
-  return Boolean(membership || householdAdult || staffMembership);
+  if (staffMembership) return true;
+  if (closed.ended.has(organizationId)) return false;
+  return Boolean(householdAdult || (membership && !closed.staleHouseholdLink.has(organizationId)));
 }
 
 /**
@@ -277,9 +293,9 @@ export async function requireMobileMembership(
 
   const member = await prisma.orgMember.findFirst({
     where: { userId: session.userId, organizationId },
-    select: { id: true },
+    select: { id: true, membershipStatus: true },
   });
-  if (!member) throw new MobileForbiddenError("No linked member record for this organization");
+  if (!member || hasEnded(member.membershipStatus)) throw new MobileForbiddenError("No linked member record for this organization");
 
   return { session, organizationId, memberId: member.id };
 }
@@ -322,6 +338,9 @@ export async function requireMobilePtaHouseholdAccess(
   });
   if (!adult) throw new MobileForbiddenError("Your account is not linked to a PTA household in this organization");
   if (adult.household.status !== "ACTIVE") throw new MobileForbiddenError("Your household's PTA membership is not currently active");
+  if ((await closedOrganizationsFor(session.userId)).ended.has(organizationId)) {
+    throw new MobileForbiddenError("Your membership in this organization is not currently active");
+  }
 
   await assertOrganizationAccess(organizationId);
 
@@ -363,10 +382,10 @@ export async function requireMobileOrgAccess(request: Request, organizationId: s
   // thing that matters; the login's role is irrelevant to it.
   const member = await prisma.orgMember.findFirst({
     where: { userId: session.userId, organizationId },
-    select: { id: true },
+    select: { id: true, membershipStatus: true },
   });
 
-  return { session, organizationId, memberId: member?.id ?? null };
+  return { session, organizationId, memberId: member && !hasEnded(member.membershipStatus) ? member.id : null };
 }
 
 export interface MobileStaffAccess {

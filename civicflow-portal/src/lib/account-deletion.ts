@@ -1,4 +1,6 @@
 import crypto from "crypto";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { OWNER_ROLES, hasAnotherActiveOwner, lockOrganizationOwners } from "@/lib/last-owner";
 import { prisma } from "@/lib/prisma";
 import { SUPPORT_EMAIL } from "@/lib/brand";
 
@@ -59,24 +61,24 @@ export class AccountDeletionError extends Error {
  * to ORG_OWNER, or have an existing ORG_OWNER take over) before deletion can
  * proceed for that organization's membership.
  */
-export async function findSoleOwnerOrganizations(userId: string): Promise<{ id: string; name: string }[]> {
-  const ownedMemberships = await prisma.organizationMembership.findMany({
-    where: { userId, role: "ORG_OWNER", status: "active" },
+export async function findSoleOwnerOrganizations(
+  userId: string,
+  db: PrismaClient | Prisma.TransactionClient = prisma,
+  /** Inside the deleting transaction: two owners deleting at once take turns. */
+  lock = false
+): Promise<{ id: string; name: string }[]> {
+  const ownedMemberships = await db.organizationMembership.findMany({
+    where: { userId, role: { in: [...OWNER_ROLES] }, status: "active" },
+    // Always the same order, so that two deletions can't wait for each other.
+    orderBy: { organizationId: "asc" },
     select: { organizationId: true, organization: { select: { name: true } } },
   });
   if (ownedMemberships.length === 0) return [];
 
   const blocked: { id: string; name: string }[] = [];
   for (const membership of ownedMemberships) {
-    const otherOwnerCount = await prisma.organizationMembership.count({
-      where: {
-        organizationId: membership.organizationId,
-        role: "ORG_OWNER",
-        status: "active",
-        userId: { not: userId },
-      },
-    });
-    if (otherOwnerCount === 0) {
+    if (lock) await lockOrganizationOwners(db, membership.organizationId);
+    if (!(await hasAnotherActiveOwner(db, membership.organizationId, userId))) {
       blocked.push({ id: membership.organizationId, name: membership.organization.name });
     }
   }
@@ -208,13 +210,14 @@ export async function deleteUserAccountDetailed(input: {
   }
   if (user.deletedAt) return { outcome: "ALREADY_DELETED", cancelledRecurringGifts: [] };
 
-  const blockedByOrganizations = await findSoleOwnerOrganizations(input.userId);
-  if (blockedByOrganizations.length > 0) {
+  const refuseSoleOwner = (blockedByOrganizations: { id: string; name: string }[]) => {
+    if (blockedByOrganizations.length === 0) return;
     throw new AccountDeletionError(
       `You're the only owner of ${blockedByOrganizations.length === 1 ? "an organization" : "organizations"} (${blockedByOrganizations.map((o) => o.name).join(", ")}). To transfer ownership, sign in to the web portal, open Settings → Users and give another person the Owner role; then return to this page and confirm again — nothing has been deleted and your link is still valid until it expires. If nobody else can take over, or you want the organization closed, contact ${SUPPORT_EMAIL}.`,
       { code: "SOLE_ORG_OWNER", status: 409, blockedByOrganizations }
     );
-  }
+  };
+  refuseSoleOwner(await findSoleOwnerOrganizations(input.userId));
 
   const { cancelRecurringGiftsForAccountDeletion } = await import("@/lib/giving/recurring-account-deletion");
   const recurring = await cancelRecurringGiftsForAccountDeletion(input.userId);
@@ -267,6 +270,7 @@ export async function deleteUserAccountDetailed(input: {
   const unusablePasswordHash = `deleted:${crypto.randomBytes(32).toString("hex")}`;
 
   await prisma.$transaction(async (tx) => {
+    refuseSoleOwner(await findSoleOwnerOrganizations(input.userId, tx, true));
     await tx.organizationMembership.deleteMany({ where: { userId: input.userId } });
     await tx.mfaChallengeToken.deleteMany({ where: { userId: input.userId } });
     await tx.accountVerificationToken.deleteMany({ where: { userId: input.userId } });

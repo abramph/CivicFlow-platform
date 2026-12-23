@@ -39,7 +39,7 @@ export async function notifyOrgAdminsOfSmsUsageThresholds(): Promise<{ notified:
     const [organization, admins] = await Promise.all([
       prisma.organization.findUnique({ where: { id: settings.organizationId }, select: { name: true } }),
       prisma.organizationMembership.findMany({
-        where: { organizationId: settings.organizationId, role: { in: ["ORG_OWNER", "ORG_ADMIN"] } },
+        where: { organizationId: settings.organizationId, status: "active", role: { in: ["ORG_OWNER", "ORG_ADMIN"] } },
         include: { user: { select: { email: true } } },
       }),
     ]);

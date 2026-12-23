@@ -1,3 +1,5 @@
+import { phoneBelongsToCurrentContact } from "@/lib/household-recipients";
+import { hasEnded } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { normalizeToE164 } from "@/lib/phone";
 import { getSmsEntitlement } from "@/lib/sms-entitlement";
@@ -50,7 +52,9 @@ export type SmsSendAuthorization =
  *      tenant-scoped member row.
  *   5. consent state: smsOptIn (hard), smsOptedOutAt/STOP (hard, no
  *      exceptions), commsSmsEnabled (preference — bypassable only via
- *      `required`).
+ *      `required`);
+ *   6. the member is still current, and a household's number still belongs to
+ *      one of the household's adults.
  *
  * SCOPE, deliberately: this guards ORGANIZATION/member messaging — the SMS
  * add-on surface. MFA sign-in codes, login verification, and user-requested
@@ -93,10 +97,13 @@ export async function authorizeSmsSend(input: SmsSendAuthorizationInput): Promis
   // old queued row follow a recipient who was moved/removed.
   const member = await prisma.orgMember.findFirst({
     where: { id: memberId, organizationId },
-    select: { commsSmsEnabled: true, smsOptedOutAt: true, smsOptIn: true },
+    select: { commsSmsEnabled: true, smsOptedOutAt: true, smsOptIn: true, membershipStatus: true },
   });
   if (!member) {
     return { allowed: false, reason: "Recipient is no longer a member of this organization." };
+  }
+  if (hasEnded(member.membershipStatus)) {
+    return { allowed: false, reason: "Recipient is no longer a current member of this organization." };
   }
   if (!member.smsOptIn) {
     return { allowed: false, reason: "Member has not opted in to SMS." };
@@ -106,6 +113,10 @@ export async function authorizeSmsSend(input: SmsSendAuthorizationInput): Promis
   }
   if (!required && !member.commsSmsEnabled) {
     return { allowed: false, reason: "Member has SMS notifications turned off." };
+  }
+
+  if (!(await phoneBelongsToCurrentContact(organizationId, memberId, normalizedPhone))) {
+    return { allowed: false, reason: "This number does not belong to a current adult of the household." };
   }
 
   return { allowed: true, normalizedPhone };

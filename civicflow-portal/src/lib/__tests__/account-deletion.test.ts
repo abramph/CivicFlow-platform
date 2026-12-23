@@ -14,7 +14,12 @@ const updateManyOrgMember = vi.fn().mockResolvedValue({ count: 0 });
 const updateManyPtaHouseholdAdult = vi.fn().mockResolvedValue({ count: 0 });
 
 const txClient = {
-  organizationMembership: { deleteMany: (...a: unknown[]) => deleteManyOrganizationMembership(...a) },
+  $queryRaw: vi.fn().mockResolvedValue([]),
+  organizationMembership: {
+    findMany: (...a: unknown[]) => findManyOrganizationMembership(...a),
+    count: (...a: unknown[]) => countOrganizationMembership(...a),
+    deleteMany: (...a: unknown[]) => deleteManyOrganizationMembership(...a),
+  },
   mfaChallengeToken: { deleteMany: (...a: unknown[]) => deleteManyMfaChallengeToken(...a) },
   accountVerificationToken: { deleteMany: (...a: unknown[]) => deleteManyAccountVerificationToken(...a) },
   mobileDeviceToken: { deleteMany: (...a: unknown[]) => deleteManyMobileDeviceToken(...a) },
@@ -110,10 +115,10 @@ describe("findSoleOwnerOrganizations", () => {
 
     // Tenant isolation: each org's owner count is scoped to that organizationId.
     expect(countOrganizationMembership).toHaveBeenNthCalledWith(1, {
-      where: { organizationId: "org-a", role: "ORG_OWNER", status: "active", userId: { not: "user-1" } },
+      where: expect.objectContaining({ organizationId: "org-a", status: "active", userId: { not: "user-1" } }),
     });
     expect(countOrganizationMembership).toHaveBeenNthCalledWith(2, {
-      where: { organizationId: "org-b", role: "ORG_OWNER", status: "active", userId: { not: "user-1" } },
+      where: expect.objectContaining({ organizationId: "org-b", status: "active", userId: { not: "user-1" } }),
     });
   });
 });
@@ -287,6 +292,16 @@ describe("deleteUserAccount", () => {
       blockedByOrganizations: [{ id: "org-a", name: "Org A" }],
     });
     expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it("checks once more inside the transaction: the other owner may have left in between", async () => {
+    findUniqueUser.mockResolvedValueOnce(activeUser());
+    findManyOrganizationMembership.mockResolvedValue([{ organizationId: "org-a", organization: { name: "Org A" } }]);
+    countOrganizationMembership.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+
+    await expect(deleteUserAccount({ userId: "user-1" })).rejects.toMatchObject({ code: "SOLE_ORG_OWNER" });
+    expect(deleteManyOrganizationMembership).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalled();
   });
 
   it("is idempotent: a second deletion request on an already-deleted user is a safe no-op", async () => {

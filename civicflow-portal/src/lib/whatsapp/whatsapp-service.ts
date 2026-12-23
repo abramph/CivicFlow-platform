@@ -1,4 +1,6 @@
 import type { WhatsAppMessage } from "@prisma/client";
+import { phoneBelongsToCurrentContact } from "@/lib/household-recipients";
+import { hasEnded } from "@/lib/member-standing";
 import { prisma } from "@/lib/prisma";
 import { normalizeToE164 } from "@/lib/phone";
 import { getWhatsAppEntitlement, recordWhatsAppUsage } from "@/lib/whatsapp/entitlement";
@@ -76,7 +78,7 @@ export async function sendMemberWhatsApp(params: SendMemberWhatsAppParams): Prom
   if (memberId) {
     const member = await prisma.orgMember.findUnique({
       where: { id: memberId },
-      select: { whatsappEnabled: true, whatsappOptedOutAt: true, whatsappOptInStatus: true },
+      select: { whatsappEnabled: true, whatsappOptedOutAt: true, whatsappOptInStatus: true, membershipStatus: true },
     });
     if (member) {
       if (member.whatsappOptInStatus !== "OPTED_IN") {
@@ -87,6 +89,12 @@ export async function sendMemberWhatsApp(params: SendMemberWhatsAppParams): Prom
       }
       if (!required && !member.whatsappEnabled) {
         return failedRow(params, "Member has WhatsApp notifications turned off.");
+      }
+      if (hasEnded(member.membershipStatus)) {
+        return failedRow(params, "Recipient is no longer a current member of this organization.");
+      }
+      if (!(await phoneBelongsToCurrentContact(organizationId, memberId, normalizedPhone))) {
+        return failedRow(params, "This number does not belong to a current adult of the household.");
       }
     }
   }

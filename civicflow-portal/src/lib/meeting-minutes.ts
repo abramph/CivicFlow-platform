@@ -1,3 +1,4 @@
+import { currentEmailAddresses } from "@/lib/household-recipients";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { sendOrganizationMemberPush } from "@/lib/notifications/send";
@@ -213,14 +214,15 @@ export async function requestMeetingMinutesChanges(params: {
 async function notifyMembersOfApprovedMinutes(params: { organizationId: string; meetingTitle: string }) {
   const members = await prisma.orgMember.findMany({
     where: { organizationId: params.organizationId, membershipStatus: "active" },
-    select: { id: true, email: true },
+    select: { id: true, email: true, commsEmailEnabled: true },
   });
+  const { addresses } = await currentEmailAddresses(params.organizationId, members.filter((member) => member.commsEmailEnabled));
 
   await Promise.all(
     members.map(async (member) => {
-      if (member.email) {
+      for (const to of addresses.get(member.id) ?? []) {
         await sendEmail({
-          to: member.email,
+          to,
           subject: `Meeting minutes approved: ${params.meetingTitle}`,
           text: `The minutes for "${params.meetingTitle}" have been approved and are now available to view.`,
         }).catch(() => null);
