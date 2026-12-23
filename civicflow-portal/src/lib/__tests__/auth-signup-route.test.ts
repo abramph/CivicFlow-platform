@@ -79,6 +79,20 @@ describe("POST /api/auth/signup", () => {
     expect(response.status).toBe(201);
   });
 
+  it("keeps the account and says so when the e-mail can't be sent, so that the form can offer it again", async () => {
+    userFindUnique.mockResolvedValueOnce(null);
+    userCreate.mockResolvedValueOnce({ id: "user-3", email: "new@example.com" });
+    sendVerificationEmail.mockRejectedValueOnce(new Error("mail server down"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const response = await POST(signupRequest({ email: "new@example.com", password: "password123" }));
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ ok: true, emailSent: false });
+    expect(quiet.mock.calls.join()).not.toContain("new@example.com");
+    quiet.mockRestore();
+  });
+
   it("rejects signup for an email that already exists", async () => {
     userFindUnique.mockResolvedValueOnce({ id: "existing-user" });
 
