@@ -148,6 +148,27 @@ describe("verification mail", () => {
   });
 });
 
+describe("verification mail while mail doesn't work", () => {
+  it("answers the same for every address, with no error and no claim that a link was sent", async () => {
+    const answers: string[] = [];
+    const ask = async (user: object | null) => {
+      const email = `${unique("mail-down")}@example.org`;
+      h.findUniqueUser.mockResolvedValue(user && { ...user, email });
+      const response = await resendVerification(post("resend-verification", { email }, newAddress()));
+      answers.push(`${response.status} ${JSON.stringify(await response.json())}`);
+    };
+    await ask({ id: "u1", emailVerified: false });
+    h.sendVerificationEmail.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    await ask({ id: "u1", emailVerified: false });
+    await ask({ id: "u2", emailVerified: true });
+    await ask(null);
+    expect(h.sendVerificationEmail).toHaveBeenCalledTimes(2);
+    expect(new Set(answers).size).toBe(1);
+    expect(answers[0]).toMatch(/^200 /);
+    expect(answers[0]).not.toMatch(/\bsent\b/);
+  });
+});
+
 describe("web sign-in per address", () => {
   it("stops one address trying a password against many accounts", async () => {
     const req = { headers: { "cf-connecting-ip": newAddress() } };

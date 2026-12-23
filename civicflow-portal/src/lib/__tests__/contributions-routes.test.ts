@@ -23,7 +23,16 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     // The entry is made in a transaction that first looks for the same entry.
     $transaction: (fn: (tx: unknown) => unknown) =>
-      fn({ $executeRaw: async () => 0, contribution: { findFirst: async () => null, create: (...args: unknown[]) => createContribution(...args) } }),
+      fn({
+        $executeRaw: async () => 0,
+        contributionRefundEvent: { count: async () => 0 },
+        contribution: {
+          // By its own id: the gift that is being changed. Otherwise: the search for the same entry.
+          findFirst: async (args: { where: { id?: unknown } }) => (typeof args.where.id === "string" ? findFirstContribution(args) : null),
+          create: (...args: unknown[]) => createContribution(...args),
+          update: (...args: unknown[]) => updateContribution(...args),
+        },
+      }),
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },
     campaign: { findFirst: (...args: unknown[]) => findFirstCampaign(...args) },
     event: { findFirst: (...args: unknown[]) => findFirstEvent(...args) },

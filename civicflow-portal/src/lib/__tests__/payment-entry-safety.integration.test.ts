@@ -179,7 +179,7 @@ describe.skipIf(!RUN)("payment entry safety (fault 12)", () => {
       expect(await prisma.contribution.count({ where: { organizationId: a.id, amount: 15, contributionDate: base.contributionDate } })).toBe(2);
     });
 
-    it("two different corrections of the same gift at once: only one stands, the other is voided, nothing is deleted", async () => {
+    it("two different corrections of the same gift at once: only one stands, the other changes nothing, nothing is deleted", async () => {
       const { recordOfflineContribution, correctOfflineContribution } = await import("@/lib/giving/offline");
       const original = await recordOfflineContribution({
         organizationId: a.id, fundId: a.fundId, amount: 70, method: "CHECK", contributionDate: new Date("2026-03-08T00:00:00Z"), memberId: a.memberId, reference: `orig-${stamp}`, actorUserId: a.admin,
@@ -195,8 +195,10 @@ describe.skipIf(!RUN)("payment entry safety (fault 12)", () => {
       const results = await Promise.allSettled([fix(75), fix(80)]);
       expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       const rows = await prisma.contribution.findMany({ where: { organizationId: a.id, notes: { contains: `-${stamp}` }, OR: [{ id: original.id }, { notes: { startsWith: "Ref: fix-" } }] } });
-      expect(rows).toHaveLength(3);
-      // Only one gift is counted: one replacement stands, the original and the other replacement are voided.
+      expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ status: 409 });
+      expect(rows).toHaveLength(2);
+      // Only one gift is counted: one replacement stands, and the original is voided and points to it.
+      expect(rows.find((r: { id: string }) => r.id === original.id)).toMatchObject({ correctedById: rows.find((r: { id: string }) => r.id !== original.id)!.id });
       expect(rows.filter((r: { voidedAt: Date | null }) => r.voidedAt === null)).toHaveLength(1);
     });
 

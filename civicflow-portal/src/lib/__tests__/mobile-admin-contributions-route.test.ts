@@ -43,7 +43,16 @@ const findFirstEvent = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     $transaction: (fn: (tx: unknown) => unknown) =>
-      fn({ $executeRaw: async () => 0, contribution: { findFirst: async () => null, create: (...a: unknown[]) => createContributionPrisma(...a) } }),
+      fn({
+        $executeRaw: async () => 0,
+        contributionRefundEvent: { count: async () => 0 },
+        contribution: {
+          // By its own id: the gift that is being changed. Otherwise: the search for the same entry.
+          findFirst: async (args: { where: { id?: unknown } }) => (typeof args.where.id === "string" ? findFirstContribution(args) : null),
+          create: (...a: unknown[]) => createContributionPrisma(...a),
+          update: (...a: unknown[]) => updateContributionPrisma(...a),
+        },
+      }),
     contribution: {
       findMany: (...a: unknown[]) => findManyContribution(...a),
       findFirst: (...a: unknown[]) => findFirstContribution(...a),

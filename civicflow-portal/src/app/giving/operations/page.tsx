@@ -51,6 +51,7 @@ export default async function GivingOperationsPage() {
         contributorName: true,
         anonymityMode: true,
         voidedAt: true,
+        refundedAmount: true,
         fund: { select: { name: true } },
         member: { select: { firstName: true, lastName: true } },
       },
@@ -114,6 +115,7 @@ export default async function GivingOperationsPage() {
                   : (row.contributorName ?? "—"),
             fundName: row.fund?.name ?? "—",
             voided: Boolean(row.voidedAt),
+            refunded: Number(row.refundedAmount ?? 0) > 0,
           }))}
           canReconcile={can("contributions:reconciliation:view")}
           households={households.map((household) => ({

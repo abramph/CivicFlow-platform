@@ -138,6 +138,11 @@ export async function POST(request: Request) {
       } catch (error) {
         // Everything this member gave was returned: there is nothing to state.
         if (error instanceof FinanceError && error.status === 404) continue;
+        // Somebody issued this one meanwhile.
+        if (error instanceof FinanceError && error.status === 409) {
+          skipped += 1;
+          continue;
+        }
         throw error;
       }
       generated += 1;

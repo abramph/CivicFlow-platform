@@ -15,11 +15,12 @@ const fake = vi.hoisted(() => ({
   mail: "sent" as "sent" | "off" | "fails",
   files: [] as Buffer[],
   mails: [] as Record<string, unknown>[],
+  hold: null as null | Promise<void>,
 }));
 vi.mock("@/lib/storage", () => ({
   buildSafeObjectKey: (prefix: string, name: string) => `${prefix}/${name}`,
   uploadBufferToSpaces: async ({ buffer }: { buffer: Buffer }) => {
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await fake.hold;
     if (fake.storage === "down") throw new Error("storage is down");
     fake.files.push(buffer);
   },
@@ -51,6 +52,23 @@ function pdfText(file: Buffer): string {
     }
   }
   return text;
+}
+
+/** Asks several times at once, and keeps the first one waiting at the file storage until all the others have been answered: no luck with timing needed. */
+async function atOnce<T>(asks: (() => Promise<T>)[]): Promise<T[]> {
+  let release = () => {};
+  fake.hold = new Promise<void>((resolve) => (release = resolve));
+  let left = asks.length - 1;
+  try {
+    return await Promise.all(asks.map(async (ask) => {
+      const answer = await ask();
+      if (--left <= 0) release();
+      return answer;
+    }));
+  } finally {
+    release();
+    fake.hold = null;
+  }
 }
 
 describe.skipIf(!RUN)("honest receipts — real database", () => {
@@ -107,7 +125,7 @@ describe.skipIf(!RUN)("honest receipts — real database", () => {
     expect(fake.mails).toEqual([]);
 
     fake.storage = "ok";
-    const both = await Promise.all([issue(id), issue(id)]);
+    const both = await atOnce([() => issue(id), () => issue(id)]);
     expect(both.map((result) => result.status).sort()).toEqual([201, 409]);
     expect([fake.files.length, fake.mails.length]).toEqual([1, 1]);
     expect(await prisma.contributionReceipt.count({ where: { contributionId: id } })).toBe(1);

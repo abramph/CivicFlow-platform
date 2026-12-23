@@ -1,6 +1,7 @@
-import type { DuesPaymentMethod } from "@prisma/client";
+import type { Contribution, DuesPaymentMethod } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
+import { lockGift } from "./gift-history";
 import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "./module";
 import { entryLock, normalizeReference, recentEntryCutoff, SAME_ENTRY_MESSAGE, SAME_REFERENCE_MESSAGE } from "@/lib/payments/duplicate-entry";
 
@@ -37,13 +38,15 @@ export interface OfflineContributionInput extends ActorInput {
 
 export async function recordOfflineContribution(
   input: OfflineContributionInput,
-  /** A correction: the gift being replaced is not a duplicate of its replacement. */
-  replacing?: { contributionId: string }
+  /** A correction: the gift that is taken out in the same step, and why. */
+  replacing?: { original: Contribution; reason: string }
 ) {
-  const notThe = replacing ? { NOT: { id: replacing.contributionId } } : {};
+  const original = replacing?.original;
+  // It is not a duplicate of its replacement.
+  const notThe = original ? { NOT: { id: original.id } } : {};
   await ensureContributionsEnabled(input.organizationId);
   if (!Number.isFinite(input.amount) || input.amount <= 0) throw new FinanceError("Amount must be greater than zero.");
-  if (!OFFLINE_METHODS.includes(input.method)) throw new FinanceError("That payment method is not an offline method.");
+  if (!OFFLINE_METHODS.includes(input.method) && input.method !== original?.paymentMethod) throw new FinanceError("That payment method is not an offline method.");
   if (!input.anonymous && !input.memberId && !input.contributorName?.trim()) {
     throw new FinanceError("Attribute the contribution to a member or a name, or mark it anonymous.");
   }
@@ -90,6 +93,20 @@ export async function recordOfflineContribution(
     ? null
     : (input.contributorName?.trim() || (member ? `${member.firstName} ${member.lastName}`.trim() : null));
   const notes = [reference ? `Ref: ${reference}` : null, input.memo?.trim() || null].filter(Boolean).join(" — ") || null;
+  // What a correction has no field for stays as it was.
+  const kept = original && {
+    campaignId: original.campaignId,
+    eventId: original.eventId,
+    source: original.source,
+    receiptRequested: original.receiptRequested,
+    statementEligible: original.statementEligible,
+    taxDeductibilityClassification: original.taxDeductibilityClassification,
+    goodsServicesValue: original.goodsServicesValue,
+    ...((input.memberId ?? null) === original.memberId ? { contributorUserId: original.contributorUserId } : {}),
+    ...(input.anonymous && original.anonymityMode !== "NONE" ? { anonymityMode: original.anonymityMode } : {}),
+    correctionOfId: original.id,
+    revisionNumber: original.revisionNumber + 1,
+  };
   const giver = input.memberId
     ? { memberId: input.memberId }
     : { memberId: null, contributorName: contributorName ? { equals: contributorName, mode: "insensitive" as const } : null };
@@ -121,7 +138,13 @@ export async function recordOfflineContribution(
         select: { id: true },
       });
       if (sameEntry) throw new FinanceError(SAME_ENTRY_MESSAGE, 409);
-      return tx.contribution.create({
+      if (original) {
+        // Two officers, or a refund, at the same moment: whoever comes second is told, and nothing changes.
+        const now = await lockGift(tx, input.organizationId, original.id);
+        if (!now || now.voidedAt || now.correctedById) throw new FinanceError("This contribution was already corrected or voided.", 409);
+        if (now.refusal) throw new FinanceError(now.refusal, 409);
+      }
+      const created = await tx.contribution.create({
       data: {
         organizationId: input.organizationId,
         contributionNumber,
@@ -139,8 +162,16 @@ export async function recordOfflineContribution(
         notes,
         createdByUserId: input.actorUserId,
         receiptRequested: false,
+        ...kept,
       },
       });
+      if (original) {
+        await tx.contribution.update({
+          where: { id: original.id },
+          data: { voidedAt: new Date(), voidedByUserId: input.actorUserId, voidReason: replacing.reason, correctedById: created.id },
+        });
+      }
+      return created;
     })
   );
 
@@ -174,7 +205,8 @@ export async function correctOfflineContribution(input: ActorInput & {
   organizationId: string;
   contributionId: string;
   reason: string;
-  corrected: Omit<OfflineContributionInput, keyof ActorInput | "organizationId">;
+  /** What is left out stays as it was on the original. */
+  corrected: Partial<Omit<OfflineContributionInput, keyof ActorInput | "organizationId" | "source">>;
 }) {
   await ensureGivingRecordsAccessible(input.organizationId);
   const reason = input.reason.trim();
@@ -189,39 +221,37 @@ export async function correctOfflineContribution(input: ActorInput & {
     throw new FinanceError("Provider-processed contributions are corrected through refunds, not offline correction.", 409);
   }
 
+  // Asked again inside the transaction; here so that nobody waits for a refusal.
+  const { refusal } = (await prisma.$transaction((tx) => lockGift(tx, input.organizationId, original.id))) ?? { refusal: null };
+  if (refusal) throw new FinanceError(refusal, 409);
+
+  const { corrected } = input;
+  const fundId = corrected.fundId ?? original.fundId;
+  const method = corrected.method ?? original.paymentMethod;
+  if (!fundId) throw new FinanceError("Choose the fund of this gift.");
+  if (!method) throw new FinanceError("Choose how this gift was paid.");
+  const giverKept = corrected.memberId === undefined && corrected.contributorName === undefined && corrected.anonymous === undefined;
+  const sameMember = corrected.memberId === undefined || (corrected.memberId ?? null) === original.memberId;
+  const notesKept = corrected.reference === undefined && corrected.memo === undefined;
   const replacement = await recordOfflineContribution(
     {
-      ...input.corrected,
       organizationId: input.organizationId,
       actorUserId: input.actorUserId,
       actorEmail: input.actorEmail,
+      fundId,
+      method,
+      amount: corrected.amount ?? Number(original.amount),
+      contributionDate: corrected.contributionDate ?? original.contributionDate,
+      ...(giverKept
+        ? { memberId: original.memberId, contributorName: original.contributorName, anonymous: original.anonymityMode !== "NONE" }
+        : { memberId: corrected.memberId, contributorName: corrected.contributorName, anonymous: corrected.anonymous }),
+      ...(notesKept ? { memo: original.notes } : { reference: corrected.reference, memo: corrected.memo }),
+      // A program and a pledge belong to one fund, a pledge also to one person.
+      programId: corrected.programId !== undefined ? corrected.programId : fundId === original.fundId ? original.contributionProgramId : null,
+      pledgeId: corrected.pledgeId !== undefined ? corrected.pledgeId : fundId === original.fundId && sameMember ? original.pledgeId : null,
     },
-    { contributionId: original.id }
+    { original, reason }
   );
-
-  // Fault 12: only one correction can void the original. If another one got
-  // there first (a second press, a second officer), this replacement is
-  // voided too, so the gift isn't counted twice, and the officer is told.
-  const voided = await prisma.contribution.updateMany({
-    where: { id: original.id, organizationId: input.organizationId, voidedAt: null, correctedById: null },
-    data: {
-      voidedAt: new Date(),
-      voidedByUserId: input.actorUserId,
-      voidReason: reason,
-      correctedById: replacement.id,
-    },
-  });
-  if (voided.count !== 1) {
-    await prisma.contribution.update({
-      where: { id: replacement.id },
-      data: { voidedAt: new Date(), voidedByUserId: input.actorUserId, voidReason: "Second correction of the same contribution; the first one stands." },
-    });
-    throw new FinanceError("This contribution was already corrected.", 409);
-  }
-  await prisma.contribution.update({
-    where: { id: replacement.id },
-    data: { correctionOfId: original.id, revisionNumber: (original.revisionNumber ?? 1) + 1 },
-  });
 
   // Pledge progress on the ORIGINAL's pledge may have shrunk — nothing to
   // do: sums are live. But a FULFILLED pledge may no longer be fulfilled;
@@ -234,7 +264,12 @@ export async function correctOfflineContribution(input: ActorInput & {
     action: "giving.contribution_corrected",
     entityType: "contribution",
     entityId: original.id,
-    metadata: { replacementId: replacement.id, reason },
+    metadata: {
+      replacementId: replacement.id,
+      reason,
+      before: { amount: original.amount.toString(), contributionDate: original.contributionDate.toISOString(), fundId: original.fundId, memberId: original.memberId, paymentMethod: original.paymentMethod },
+      after: { amount: replacement.amount.toString(), contributionDate: replacement.contributionDate.toISOString(), fundId: replacement.fundId, memberId: replacement.memberId, paymentMethod: replacement.paymentMethod },
+    },
   });
   return { original: { id: original.id }, replacement };
 }

@@ -5,11 +5,12 @@ import { parseJsonBody, z } from "@/lib/validation";
 
 const bodySchema = z.object({
   reason: z.string().min(1).max(500),
+  // What is left out stays as it was on the gift.
   corrected: z.object({
-    fundId: z.string().min(1).max(64),
-    amount: z.number().positive().max(1_000_000),
-    method: z.enum(OFFLINE_METHODS as [string, ...string[]]),
-    contributionDate: z.coerce.date(),
+    fundId: z.string().min(1).max(64).optional(),
+    amount: z.number().positive().max(1_000_000).optional(),
+    method: z.enum(OFFLINE_METHODS as [string, ...string[]]).optional(),
+    contributionDate: z.coerce.date().optional(),
     memberId: z.string().max(64).nullable().optional(),
     contributorName: z.string().max(200).nullable().optional(),
     anonymous: z.boolean().optional(),
@@ -31,7 +32,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ con
       organizationId,
       contributionId,
       reason: input.reason,
-      corrected: { ...input.corrected, method: input.corrected.method as (typeof OFFLINE_METHODS)[number] },
+      corrected: { ...input.corrected, method: input.corrected.method as (typeof OFFLINE_METHODS)[number] | undefined },
       actorUserId: session.userId,
       actorEmail: session.userEmail,
     });

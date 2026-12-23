@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -60,7 +60,7 @@ function checkingHelpers(source: string) {
 
 describe("API routes", () => {
   const files = routes();
-  const name = (file: string) => relative(API, file).replace(/\/route\.ts$/, "");
+  const name = (file: string) => relative(API, file).split(sep).join("/").replace(/\/route\.ts$/, "");
 
   it("all check who is calling, unless they are public on purpose", () => {
     expect(files.length).toBeGreaterThan(400);

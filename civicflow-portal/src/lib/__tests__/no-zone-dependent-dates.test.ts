@@ -52,7 +52,7 @@ function findings(text: string): string[] {
 
 describe("dates never depend on the clock of the server or browser", () => {
   const root = process.cwd();
-  const found = new Map(sources(path.join(root, "src")).map((file) => [path.relative(root, file), findings(readFileSync(file, "utf8"))]));
+  const found = new Map(sources(path.join(root, "src")).map((file) => [path.relative(root, file).split(path.sep).join("/"), findings(readFileSync(file, "utf8"))]));
 
   it("finds what it looks for", () => {
     const bad = [

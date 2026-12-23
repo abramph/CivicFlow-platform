@@ -11,10 +11,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const RUN = Boolean(process.env.DATABASE_URL) && process.env.HOA_RUN_DB_INTEGRATION_TEST === "1";
 const YEAR = 2025;
 
-const stored = vi.hoisted(() => ({ last: null as Buffer | null }));
+const stored = vi.hoisted(() => ({ last: null as Buffer | null, hold: null as null | Promise<void>, arrived: 0, kept: new Set<string>(), files: 0 }));
 vi.mock("@/lib/storage", () => ({
-  buildSafeObjectKey: (prefix: string, name: string) => `${prefix}/${name}`,
-  uploadBufferToSpaces: async ({ buffer }: { buffer: Uint8Array }) => void (stored.last = Buffer.from(buffer)),
+  buildSafeObjectKey: (prefix: string, name: string) => `${prefix}/${++stored.files}-${name}`,
+  uploadBufferToSpaces: async ({ key, buffer }: { key: string; buffer: Uint8Array }) => {
+    stored.last = Buffer.from(buffer);
+    stored.kept.add(key);
+    stored.arrived++;
+    await stored.hold;
+  },
+  deleteObjectFromSpaces: async (key: string) => void stored.kept.delete(key),
 }));
 vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: async () => null }));
 const signedIn = vi.hoisted(() => ({ organizationId: "", userId: "" }));
@@ -185,5 +191,45 @@ describe.skipIf(!RUN)("statements after refunds — real database", () => {
     await prisma.contributionRefundEvent.create({ data: { organizationId: org, contributionId: given.id, providerRefundId: `re_failed_${org}`, amountCents: 4000, status: "failed", source: "portal" } });
     await prisma.contribution.update({ where: { id: given.id }, data: { refundedAmount: null } });
     expect((await outdated())[0].description).toContain("$60.00 instead of $100.00");
+  });
+
+  /** All of them have their finished file before the first one is filed: no luck with timing needed. */
+  async function atOnce<T>(asks: (() => Promise<T>)[]) {
+    let release = () => {};
+    Object.assign(stored, { arrived: 0, hold: new Promise<void>((resolve) => (release = resolve)) });
+    const answers = Promise.allSettled(asks.map((ask) => ask()));
+    try {
+      await vi.waitFor(() => expect(stored.arrived).toBe(asks.length), { timeout: 10_000 });
+    } finally {
+      release();
+      stored.hold = null;
+    }
+    return answers;
+  }
+  it.each([["first ones", 0, 2], ["replacements", 1, 2], ["replacements", 1, 5]])("%s at the same moment (%i issued before, %i at once): one current statement", async (_, before, count) => {
+    const ann = await member("Ann");
+    await gift(ann.id, 125);
+    for (const ask of [(reason?: string) => issue(ann.id, reason), (reason?: string) => issueHousehold("HOUSEHOLD_SHARED", reason)]) {
+      stored.kept.clear();
+      if (before) await ask();
+      const answers = await atOnce(Array.from({ length: count }, () => () => ask("Pressed at once")));
+      expect(answers.filter((answer) => answer.status === "fulfilled")).toHaveLength(1);
+      for (const answer of answers) if (answer.status === "rejected") expect(answer.reason).toMatchObject({ status: 409 });
+      const rows = await prisma.contributionStatement.findMany({ where: { organizationId: org, objectKey: { in: [...stored.kept] } }, orderBy: { version: "asc" } });
+      expect(rows.map((row) => [row.version, row.status, Number(row.totalAmount)])).toEqual([...(before ? [[1, "SUPERSEDED", 125]] : []), [before + 1, "GENERATED", 125]]);
+      // The files of the refused ones are gone, the others are all there.
+      expect(stored.kept.size).toBe(before + 1);
+    }
+    expect(await prisma.contributionStatement.count({ where: { organizationId: org } })).toBe(2 * (before + 1));
+  });
+  it("a replacement clears up several current statements left by the earlier fault", async () => {
+    const ann = await member("Ann");
+    await gift(ann.id, 125);
+    const first = await issue(ann.id);
+    const copy = { ...first, id: undefined };
+    await prisma.contributionStatement.create({ data: { ...copy, objectKey: "left-over" } });
+    const next = await issue(ann.id, "Two were current");
+    const rows = await prisma.contributionStatement.findMany({ where: { organizationId: org }, orderBy: { version: "asc" } });
+    expect(rows.map((row) => [row.version, row.status, row.supersededById])).toEqual([[1, "SUPERSEDED", next.id], [1, "SUPERSEDED", next.id], [2, "GENERATED", null]]);
   });
 });

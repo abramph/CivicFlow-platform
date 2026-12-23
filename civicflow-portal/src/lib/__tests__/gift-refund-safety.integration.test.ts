@@ -21,6 +21,7 @@ const fake = vi.hoisted(() => ({
   answer: "ok" as "ok" | "lost" | "lost, and not made" | "refused",
   listFails: false,
   during: null as null | ((refund: FakeRefund) => Promise<unknown>),
+  hold: null as null | Promise<void>,
 }));
 vi.mock("stripe", async () => {
   const actual = await vi.importActual<typeof import("stripe")>("stripe");
@@ -31,7 +32,7 @@ vi.mock("stripe", async () => {
     webhooks = actual.default.webhooks;
     refunds = {
       create: async (params: { payment_intent: string; amount: number; metadata: Record<string, string> }, options?: { idempotencyKey?: string }) => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
+        await fake.hold;
         if (fake.answer === "refused") throw Object.assign(new Error("Insufficient funds"), { statusCode: 400 });
         if (fake.answer === "lost, and not made") throw new Error("connection reset");
         const key = options?.idempotencyKey;
@@ -63,6 +64,23 @@ vi.mock("@/lib/auth-guards", async (original) => ({
   ...(await original<object>()),
   requirePermission: async () => ({ organizationId: signedIn.organizationId, session: { userId: signedIn.userId, userEmail: "staff@example.test" }, can: () => true, role: "ORG_ADMIN" }),
 }));
+
+/** Asks several times at once, and keeps the first one waiting at Stripe until all the others have been answered: no luck with timing needed. */
+async function atOnce<T>(asks: (() => Promise<T>)[]): Promise<T[]> {
+  let release = () => {};
+  fake.hold = new Promise<void>((resolve) => (release = resolve));
+  let left = asks.length - 1;
+  try {
+    return await Promise.all(asks.map(async (ask) => {
+      const answer = await ask();
+      if (--left <= 0) release();
+      return answer;
+    }));
+  } finally {
+    release();
+    fake.hold = null;
+  }
+}
 
 describe.skipIf(!RUN)("gift refunds — real database", () => {
   let prisma: (typeof import("@/lib/prisma"))["prisma"];
@@ -147,7 +165,7 @@ describe.skipIf(!RUN)("gift refunds — real database", () => {
     ])("pressed five times at once, %s", async (_name, keyed) => {
       const g = await gift();
       const body = { amount: 20, ...(keyed ? { requestKey: requestKey() } : {}) };
-      const answers = await Promise.all(Array.from({ length: 5 }, () => press(g, body)));
+      const answers = await atOnce(Array.from({ length: 5 }, () => () => press(g, body)));
       expect(answers.filter((a) => a.status === 200)).toHaveLength(1);
       expect(answers.filter((a) => a.status === 409)).toHaveLength(4);
       expect(fake.made).toHaveLength(1);
@@ -196,7 +214,7 @@ describe.skipIf(!RUN)("gift refunds — real database", () => {
 
     it("different refunds at once never add up to more than the gift", async () => {
       const g = await gift();
-      await Promise.all([1, 2, 3].map(() => press(g, { amount: 60, requestKey: requestKey() })));
+      await atOnce([1, 2, 3].map(() => () => press(g, { amount: 60, requestKey: requestKey() })));
       expect(fake.made).toHaveLength(1);
       expect(await refunded(g)).toBe(60);
     });

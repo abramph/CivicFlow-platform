@@ -53,6 +53,7 @@ export function GivingOperations({
     attribution: string;
     fundName: string;
     voided: boolean;
+    refunded: boolean;
   }[];
   canReconcile: boolean;
   households?: { id: string; name: string; members: { id: string; name: string }[] }[];
@@ -145,24 +146,17 @@ export function GivingOperations({
     }
   }
 
-  async function correct(row: { id: string; amount: number; fundName: string }) {
+  async function correct(row: { id: string }) {
     setPending(true);
     setError(null);
     try {
-      const fund = funds.find((candidate) => candidate.name === row.fundName) ?? funds[0];
       const res = await fetch(`/api/giving/offline/${row.id}/correct`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           reason: correctReason.trim(),
-          corrected: {
-            fundId: fund?.id,
-            amount: Number(correctAmount),
-            method,
-            contributionDate: date,
-            memberId: memberId || null,
-            contributorName: contributorName.trim() || null,
-          },
+          // Giver, date, fund and method stay as they are on the gift.
+          corrected: { amount: Number(correctAmount) },
         }),
       });
       const data = await res.json().catch(() => null);
@@ -542,7 +536,9 @@ export function GivingOperations({
                   </span>
                   <span className="flex items-center gap-2">
                     <span className="font-semibold text-slate-900">{money(row.amount)}</span>
-                    {!row.voided ? (
+                    {row.refunded ? (
+                      <span className="text-xs text-amber-700">refund on record</span>
+                    ) : !row.voided ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -575,7 +571,7 @@ export function GivingOperations({
                       Void &amp; replace
                     </button>
                     <p className="w-full text-xs text-slate-500">
-                      The original entry stays on record as voided with your reason; the replacement links back to it.
+                      Only the amount changes. The original entry stays on record as voided with your reason; the replacement links back to it.
                     </p>
                   </div>
                 ) : null}

@@ -275,4 +275,58 @@ describe.skipIf(!RUN)("refunds count in the period in which they happen — real
     expect(sumNetGifts(ofYear)).toBe(60);
     expect((await month(org, "december")).gifts).toBe(100);
   });
+
+  describe("correcting a gift", () => {
+    const correct = async (row: { id: string; organizationId: string }, corrected: object) =>
+      (await import("@/lib/giving/offline")).correctOfflineContribution({ organizationId: row.organizationId, contributionId: row.id, reason: "Fictional", corrected, actorUserId: officer });
+    const withFund = async () => {
+      const org = await organization();
+      return { org, fund: (await prisma.fund.create({ data: { organizationId: org.id, name: "General" } as never })).id };
+    };
+    it.each([["in full", [40, 60]], ["in part", [40]]])("a gift refunded %s can't be replaced, voided or changed: gift, refunds and reports stay", async (_, parts) => {
+      const { org, fund } = await withFund();
+      const row = await gift(org, 100, "2025-12-10", { fundId: fund });
+      for (const [i, part] of parts.entries()) await refundByHand(row, part, `2026-01-${15 + 5 * i}`);
+      const books = async () => [await month(org, "december"), await month(org, "january"), await prisma.contribution.findMany({ where: { organizationId: org.id } }), await prisma.contributionRefundEvent.findMany({ where: { organizationId: org.id }, orderBy: { id: "asc" } })];
+      const before = await books();
+      expect(before[0]).toEqual({ gifts: 100, dues: 0 });
+      await expect(correct(row, { fundId: fund, amount: 5, method: "CASH", contributionDate: day("2025-12-10"), memberId: org.member })).rejects.toMatchObject({ status: 409 });
+      const { updateContribution, voidContribution } = await import("@/lib/contribution-mutations");
+      expect(await voidContribution(org.id, { userId: officer }, row.id, {})).toMatchObject({ ok: false, status: 409 });
+      expect(await updateContribution(org.id, { userId: officer }, row.id, { amount: 5 })).toMatchObject({ ok: false, status: 409 });
+      expect(await books()).toEqual(before);
+    });
+    it("a refund that the bank rejected is history too", async () => {
+      const { org, fund } = await withFund();
+      const row = await gift(org, 100, "2025-12-10", { fundId: fund });
+      await prisma.contributionRefundEvent.create({ data: { organizationId: org.id, contributionId: row.id, providerRefundId: `re_${tag}_${++n}`, amountCents: 100, status: "failed", source: "test" } });
+      await expect(correct(row, { amount: 5 })).rejects.toMatchObject({ status: 409 });
+    });
+    it("a refund and a correction at the same moment: one of them, never both", async () => {
+      for (let round = 0; round < 8; round++) {
+        const { org, fund } = await withFund();
+        const row = await gift(org, 100, "2025-12-10", { fundId: fund });
+        const [refund, correction] = await Promise.allSettled([refundByHand(row, 100, "2026-01-15"), correct(row, { amount: 5 })]);
+        expect([refund.status, correction.status].sort()).toEqual(["fulfilled", "rejected"]);
+        expect((await month(org, "december")).gifts).toBe(refund.status === "fulfilled" ? 100 : 5);
+        expect((await month(org, "january")).gifts).toBe(refund.status === "fulfilled" ? -100 : 0);
+      }
+    });
+    it("changes only what the officer changed: giver, day, fund, method, campaign and notes stay", async () => {
+      const { org, fund } = await withFund();
+      const other = await prisma.fund.create({ data: { organizationId: org.id, name: "Another" } as never });
+      const campaign = await prisma.campaign.create({ data: { organizationId: org.id, name: "Fictional roof" } as never });
+      const pledge = await prisma.pledge.create({ data: { organizationId: org.id, fundId: fund, memberId: org.member, pledgedAmount: 500, startDate: day("2025-01-01"), contributorUserId: officer } });
+      const row = await gift(org, 100, "2025-12-10", { fundId: fund, campaignId: campaign.id, pledgeId: pledge.id, paymentMethod: "CHECK", notes: "Ref: 77 — for the roof", contributorUserId: officer, statementEligible: false, goodsServicesValue: 12 });
+      const { replacement } = await correct(row, { amount: 90 });
+      const kept = ["memberId", "contributorName", "contributionDate", "fundId", "campaignId", "pledgeId", "paymentMethod", "notes", "contributorUserId", "statementEligible", "goodsServicesValue", "anonymityMode", "source"] as const;
+      expect(Object.fromEntries(kept.map((key) => [key, replacement[key]]))).toEqual({ ...Object.fromEntries(kept.map((key) => [key, row[key]])), contributorName: replacement.contributorName });
+      expect(await prisma.contribution.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ correctedById: replacement.id, voidReason: "Fictional" });
+      expect(replacement).toMatchObject({ correctionOfId: row.id, revisionNumber: 2 });
+      expect((await month(org, "december")).gifts).toBe(90);
+      // Another fund: the pledge belonged to the old one.
+      expect((await correct(replacement, { fundId: other.id })).replacement).toMatchObject({ fundId: other.id, pledgeId: null, memberId: org.member });
+      expect((await month(org, "december")).gifts).toBe(90);
+    });
+  });
 });

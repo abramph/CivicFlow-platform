@@ -65,9 +65,14 @@ export function SignupForm() {
         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 text-2xl">✉</div>
         <h1 className="text-xl font-bold text-slate-900">{emailSent || resendState === "sent" ? "Check your email" : "One more step"}</h1>
         <p className="mt-2 text-sm text-slate-600">
-          {emailSent || resendState === "sent" ? (
+          {resendState === "sent" ? (
             <>
-              We sent a verification link to <span className="font-medium text-slate-800">{email}</span>.
+              A new link to <span className="font-medium text-slate-800">{email}</span> should arrive within a few minutes.
+              If it doesn&apos;t, please try again later or contact support.
+            </>
+          ) : emailSent ? (
+            <>
+              A verification link is on its way to <span className="font-medium text-slate-800">{email}</span>.
               Click the link to activate your account.
             </>
           ) : (
@@ -82,7 +87,7 @@ export function SignupForm() {
           <p>
             {"Didn't receive it? Check your spam folder or "}
             {resendState === "sent" ? (
-              <span className="text-emerald-600 font-medium">link resent!</span>
+              <span className="text-emerald-600 font-medium">new link requested</span>
             ) : (
               <button
                 type="button"

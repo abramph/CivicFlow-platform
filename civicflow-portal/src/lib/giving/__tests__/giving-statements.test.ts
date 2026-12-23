@@ -15,6 +15,16 @@ const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // Filing: the statement that is current now, which here is always the one just looked up.
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({
+        $executeRaw: async () => 0,
+        contributionStatement: {
+          findMany: async () => [await findFirstStatement.mock.results.at(-1)?.value].filter(Boolean),
+          create: (...a: unknown[]) => createStatement(...a),
+          updateMany: (...a: unknown[]) => updateStatement(...a),
+        },
+      }),
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     // Giving is a church module: the organizations in these tests are churches.
     organization: {
@@ -29,8 +39,6 @@ vi.mock("@/lib/prisma", () => ({
     contributionStatement: {
       findFirst: (...a: unknown[]) => findFirstStatement(...a),
       findMany: (...a: unknown[]) => findManyStatements(...a),
-      create: (...a: unknown[]) => createStatement(...a),
-      update: (...a: unknown[]) => updateStatement(...a),
     },
   },
 }));
@@ -127,7 +135,7 @@ describe("versioning (§94)", () => {
     });
     expect(second.version).toBe(2);
     expect(updateStatement.mock.calls[0][0]).toMatchObject({
-      where: { id: "st-old" },
+      where: { id: { in: ["st-old"] } },
       data: { status: "SUPERSEDED", supersededById: "st-1" },
     });
     expect(createAuditEvent).toHaveBeenCalledWith(

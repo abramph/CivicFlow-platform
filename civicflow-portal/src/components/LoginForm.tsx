@@ -124,7 +124,7 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
         <div role="alert" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <p>Your password is right, but {unconfirmed} hasn&apos;t been confirmed yet. Open the link in the email we sent you, then sign in.</p>
           {resend === "sent" ? (
-            <p className="mt-2 font-medium">We sent a new link. Check your spam folder too. After several requests, wait 15 minutes.</p>
+            <p className="mt-2 font-medium">A new link should arrive within a few minutes. Check your spam folder too. If nothing comes, wait 15 minutes and ask again, or contact support.</p>
           ) : (
             <button type="button" disabled={resend === "sending"} onClick={sendNewLink} className="mt-2 font-semibold underline disabled:opacity-60">
               {resend === "sending" ? "Sending…" : "Send a new link"}
