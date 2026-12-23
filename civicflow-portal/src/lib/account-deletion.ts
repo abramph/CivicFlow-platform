@@ -1,4 +1,6 @@
 import crypto from "crypto";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { OWNER_ROLES, hasAnotherActiveOwner, lockOrganizationOwners } from "@/lib/last-owner";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -48,24 +50,24 @@ export class AccountDeletionError extends Error {
  * to ORG_OWNER, or have an existing ORG_OWNER take over) before deletion can
  * proceed for that organization's membership.
  */
-export async function findSoleOwnerOrganizations(userId: string): Promise<{ id: string; name: string }[]> {
-  const ownedMemberships = await prisma.organizationMembership.findMany({
-    where: { userId, role: "ORG_OWNER", status: "active" },
+export async function findSoleOwnerOrganizations(
+  userId: string,
+  db: PrismaClient | Prisma.TransactionClient = prisma,
+  /** Inside the deleting transaction: two owners deleting at once take turns. */
+  lock = false
+): Promise<{ id: string; name: string }[]> {
+  const ownedMemberships = await db.organizationMembership.findMany({
+    where: { userId, role: { in: [...OWNER_ROLES] }, status: "active" },
+    // Always the same order, so that two deletions can't wait for each other.
+    orderBy: { organizationId: "asc" },
     select: { organizationId: true, organization: { select: { name: true } } },
   });
   if (ownedMemberships.length === 0) return [];
 
   const blocked: { id: string; name: string }[] = [];
   for (const membership of ownedMemberships) {
-    const otherOwnerCount = await prisma.organizationMembership.count({
-      where: {
-        organizationId: membership.organizationId,
-        role: "ORG_OWNER",
-        status: "active",
-        userId: { not: userId },
-      },
-    });
-    if (otherOwnerCount === 0) {
+    if (lock) await lockOrganizationOwners(db, membership.organizationId);
+    if (!(await hasAnotherActiveOwner(db, membership.organizationId, userId))) {
       blocked.push({ id: membership.organizationId, name: membership.organization.name });
     }
   }
@@ -136,13 +138,14 @@ export async function deleteUserAccount(input: {
   }
   if (user.deletedAt) return "ALREADY_DELETED";
 
-  const blockedByOrganizations = await findSoleOwnerOrganizations(input.userId);
-  if (blockedByOrganizations.length > 0) {
+  const refuseSoleOwner = (blockedByOrganizations: { id: string; name: string }[]) => {
+    if (blockedByOrganizations.length === 0) return;
     throw new AccountDeletionError(
       `You're the only owner of ${blockedByOrganizations.length === 1 ? "an organization" : "organizations"} (${blockedByOrganizations.map((o) => o.name).join(", ")}). Transfer ownership to another member, or have an existing owner promote someone else, before deleting your account.`,
       { code: "SOLE_ORG_OWNER", status: 409, blockedByOrganizations }
     );
-  }
+  };
+  refuseSoleOwner(await findSoleOwnerOrganizations(input.userId));
 
   // Random, never-valid-as-a-real-hash placeholder — not derived from
   // anything guessable, and bcrypt.compare against it can never succeed for
@@ -150,6 +153,7 @@ export async function deleteUserAccount(input: {
   const unusablePasswordHash = `deleted:${crypto.randomBytes(32).toString("hex")}`;
 
   await prisma.$transaction(async (tx) => {
+    refuseSoleOwner(await findSoleOwnerOrganizations(input.userId, tx, true));
     await tx.organizationMembership.deleteMany({ where: { userId: input.userId } });
     await tx.mfaChallengeToken.deleteMany({ where: { userId: input.userId } });
     await tx.accountVerificationToken.deleteMany({ where: { userId: input.userId } });

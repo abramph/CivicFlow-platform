@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { requirePermission, roleRank } from "@/lib/auth-guards";
 import type { Role } from "@/lib/rbac";
 import { withApiErrorHandling } from "@/lib/api-route";
@@ -6,10 +7,23 @@ import { prisma } from "@/lib/prisma";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
 import { lockAndAssertAdminSeatAvailable } from "@/lib/admin-seats";
 import { roleRequiresAdministrativeSeat } from "@/lib/admin-seat-policy";
+import { LAST_OWNER_MESSAGE, hasAnotherActiveOwner, isOwnerRole, lockOrganizationOwners } from "@/lib/last-owner";
 
 const updateMembershipSchema = z.object({
   role: z.enum(["ORG_OWNER", "ORG_ADMIN", "FINANCE", "STAFF", "READ_ONLY"]).optional(),
 });
+
+/** Refuses a change that would leave the organization without an active owner. */
+async function assertOwnerRemains(tx: Prisma.TransactionClient, organizationId: string, membershipId: string, staysOwner: boolean) {
+  if (staysOwner) return;
+  await lockOrganizationOwners(tx, organizationId);
+  // Read again under the lock: the row may have changed since it was checked.
+  const target = await tx.organizationMembership.findFirst({ where: { id: membershipId, organizationId }, select: { userId: true, role: true } });
+  if (!target) throw new ValidationError("This person's access was just changed by someone else. Refresh and try again.", undefined, 409);
+  if (isOwnerRole(target.role) && !(await hasAnotherActiveOwner(tx, organizationId, target.userId))) {
+    throw new ValidationError(LAST_OWNER_MESSAGE, undefined, 409);
+  }
+}
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   return withApiErrorHandling(async () => {
@@ -53,6 +67,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const isNewSeatConsumption = !existingRequiresSeat && nextRequiresSeat;
 
     const updated = await prisma.$transaction(async (tx) => {
+      await assertOwnerRemains(tx, organizationId, id, isOwnerRole(input.role!));
       if (isNewSeatConsumption) {
         await lockAndAssertAdminSeatAvailable(tx, organizationId);
       }
@@ -111,8 +126,9 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
       throw new ValidationError("You cannot remove a member whose role is higher than your own.");
     }
 
-    await prisma.organizationMembership.delete({
-      where: { id },
+    await prisma.$transaction(async (tx) => {
+      await assertOwnerRemains(tx, organizationId, id, false);
+      await tx.organizationMembership.delete({ where: { id } });
     });
 
     await createAuditEvent({

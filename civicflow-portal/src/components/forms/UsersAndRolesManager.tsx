@@ -67,6 +67,8 @@ export function UsersAndRolesManager({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [rowBusyId, setRowBusyId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
+  // Changing your own role can lock you out of this very page, so it waits for a confirmation.
+  const [ownRoleChange, setOwnRoleChange] = useState<{ membershipId: string; role: RoleOption } | null>(null);
 
   function setInviteValue<K extends keyof typeof inviteForm>(key: K, value: (typeof inviteForm)[K]) {
     setInviteForm((current) => ({ ...current, [key]: value }));
@@ -277,6 +279,36 @@ export function UsersAndRolesManager({
         </div>
       ) : null}
 
+      {ownRoleChange ? (
+        <div role="alertdialog" aria-labelledby="own-role-title" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <p id="own-role-title" className="font-semibold">
+            Change your own role to {ownRoleChange.role}?
+          </p>
+          <p className="mt-1">This takes effect at once. You may lose access to this page, and someone else will have to change it back.</p>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              disabled={rowBusyId !== null}
+              onClick={async () => {
+                await updateRole(ownRoleChange.membershipId, ownRoleChange.role);
+                setOwnRoleChange(null);
+              }}
+              className="rounded-lg bg-amber-700 px-3 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-60"
+            >
+              Change my role
+            </button>
+            <button
+              type="button"
+              disabled={rowBusyId !== null}
+              onClick={() => setOwnRoleChange(null)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50"
+            >
+              Keep my role
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="overflow-x-auto">
         <table className="min-w-full text-sm">
           <thead className="bg-slate-50 text-left text-slate-700">
@@ -304,9 +336,14 @@ export function UsersAndRolesManager({
                     }
                     return (
                       <select
-                        defaultValue={membership.role}
+                        value={ownRoleChange?.membershipId === membership.id ? ownRoleChange.role : membership.role}
                         disabled={rowBusyId === membership.id}
-                        onChange={(event) => updateRole(membership.id, event.target.value as RoleOption)}
+                        aria-label={`Role of ${membership.user.displayName ?? membership.user.email}`}
+                        onChange={(event) => {
+                          const role = event.target.value as RoleOption;
+                          if (membership.user.id !== currentUserId) void updateRole(membership.id, role);
+                          else setOwnRoleChange(role === membership.role ? null : { membershipId: membership.id, role });
+                        }}
                         className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950"
                       >
                         {!assignableRoleOptions.includes(membership.role as RoleOption) ? (
