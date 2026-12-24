@@ -313,6 +313,21 @@ describe.skipIf(!RUN)("stage 1 Stripe event ledger — real database", () => {
       expect(await row(old.id)).toMatchObject({ status: "NEEDS_REVIEW" });
     });
 
+    it("a first gift is recorded at the first notice when its checkout follows within a moment", async () => {
+      const g = await recurring();
+      const now = { created: Math.floor(Date.now() / 1000) };
+      const paid = deliver(g.on("invoice.paid", g.invoice, now), "stripe-connect");
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(await prisma.contribution.count({ where: { organizationId: g.org.id } })).toBe(0);
+      expect((await deliver(g.on("checkout.session.completed", g.checkout, now), "stripe-connect")).status).toBe(200);
+      expect((await paid).status).toBe(200);
+      expect(await prisma.contribution.count({ where: { organizationId: g.org.id } })).toBe(1);
+      // Without the checkout, Stripe still has to send it again.
+      const alone = await recurring();
+      expect((await deliver(alone.on("invoice.paid", alone.invoice, now), "stripe-connect")).status).toBe(500);
+      expect(await prisma.contribution.count({ where: { organizationId: alone.org.id } })).toBe(0);
+    }, 15_000);
+
     it("an organization's own subscriptions, unrelated to us, are not waited for", async () => {
       const c = await connected();
       const id = `sub_${tag}_theirs`;

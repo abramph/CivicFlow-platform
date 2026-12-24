@@ -22,6 +22,10 @@ export const CONNECT_EVENT_TYPES = [
   "refund.updated",
 ] as const;
 
+/** How long a first payment waits for its checkout; well below the time Stripe gives us to answer. */
+const SETUP_WAITS = 4;
+const SETUP_WAIT_MS = 1000;
+
 /** An organization's own Stripe account can hold subscriptions that have
  *  nothing to do with us; only ours are worth waiting for. */
 async function invoiceIsOurs(invoice: Stripe.Invoice, subscriptionId: string, account: { stripeAccountId: string; accountMode: string | null }) {
@@ -831,25 +835,36 @@ export async function processConnectEvent(
       }
       if (subId) {
         const { recordRecurringInvoicePaid } = await import("@/lib/giving/recurring");
-        const result = await serializeOn(`recurring-invoice:${invoice.id}`, async () =>
-          recordRecurringInvoicePaid({
-          paidAt: new Date(event.created * 1000),
-          providerSubscriptionId: subId,
-          providerInvoiceId: invoice.id,
-          amountPaidCents: invoice.amount_paid ?? 0,
-          currency: invoice.currency ?? "usd",
-          periodEnd: invoice.lines?.data?.[0]?.period?.end ?? null,
-          paymentIntentId:
-            typeof (invoice as { payment_intent?: unknown }).payment_intent === "string"
-              ? ((invoice as { payment_intent?: string }).payment_intent ?? null)
-              : null,
-        }, eventAccount)
-        );
+        const record = () =>
+          serializeOn(`recurring-invoice:${invoice.id}`, async () =>
+            recordRecurringInvoicePaid({
+              paidAt: new Date(event.created * 1000),
+              providerSubscriptionId: subId,
+              providerInvoiceId: invoice.id,
+              amountPaidCents: invoice.amount_paid ?? 0,
+              currency: invoice.currency ?? "usd",
+              periodEnd: invoice.lines?.data?.[0]?.period?.end ?? null,
+              paymentIntentId:
+                typeof (invoice as { payment_intent?: unknown }).payment_intent === "string"
+                  ? ((invoice as { payment_intent?: string }).payment_intent ?? null)
+                  : null,
+            }, eventAccount)
+          );
+        let result = await record();
+        // The first payment and the checkout that set it up are announced within
+        // the same second, in either order. A short wait here spares the
+        // organization the minutes or the hour until Stripe repeats the notice.
+        const ours = result.outcome === "NOT_GIVING" && (await invoiceIsOurs(invoice, subId, accountRow));
+        const mostWaits = Date.now() - event.created * 1000 < 60_000 ? SETUP_WAITS : 0;
+        for (let waits = 0; ours && result.outcome === "NOT_GIVING" && waits < mostWaits; waits += 1) {
+          await new Promise((resolve) => setTimeout(resolve, SETUP_WAIT_MS));
+          result = await record();
+        }
         if (result.outcome === "REJECTED") {
           console.error(JSON.stringify({ event: "giving_recurring_invoice_connect_webhook_rejected", stripeInvoiceId: invoice.id }));
           context.review("A recurring gift was paid but not recorded");
         }
-        if (result.outcome === "NOT_GIVING" && (await invoiceIsOurs(invoice, subId, accountRow))) waitForRelatedEvent(context, "A recurring gift's checkout hasn't been recorded yet");
+        if (ours && result.outcome === "NOT_GIVING") waitForRelatedEvent(context, "A recurring gift's checkout hasn't been recorded yet");
       }
       break;
     }
