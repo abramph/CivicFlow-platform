@@ -15,6 +15,7 @@ let retrieveFails = 0;
 const checkoutSessions = new Map<string, Record<string, unknown>>(); // by payment intent
 let stripeEvents: Record<string, unknown>[] = [];
 const charges = new Map<string, Record<string, unknown>>();
+const invoices = new Map<string, Record<string, unknown>>();
 vi.mock("stripe", async () => {
   const actual = await vi.importActual<typeof import("stripe")>("stripe");
   class FakeStripe {
@@ -40,6 +41,7 @@ vi.mock("stripe", async () => {
       },
     };
     charges = { retrieve: async (id: string) => structuredClone(charges.get(id)) };
+    invoices = { retrieve: async (id: string) => structuredClone(invoices.get(id)) };
     subscriptions = {
       retrieve: async (id: string) => {
         if (retrieveFails > 0) {
@@ -384,6 +386,60 @@ describe.skipIf(!RUN)("stage 1 Stripe event ledger — real database", () => {
       expect((await deliver(opened, "stripe-connect")).status).toBe(200);
       expect((await prisma.contribution.findUniqueOrThrow({ where: { id: gift.id } })).providerDisputeStatus).toBe("needs_response");
       expect(await row(opened.id)).toMatchObject({ status: "PROCESSED" });
+    });
+
+    it.each(["campaign", "event", ""])("a dispute or refund that arrives before its payment-link payment (%s) waits for it", async (paymentType) => {
+      const c = await connected();
+      const link = await prisma.paymentLink.create({ data: { organizationId: c.org.id, slug: `${tag}-l${++seq}`, title: "Link" } });
+      const pi = `pi_${tag}_link${seq}`;
+      const charge = { id: `ch_link${seq}`, payment_intent: pi, metadata: {}, invoice: null, amount_refunded: 0 };
+      const checkout = { id: `cs_${pi}`, mode: "payment", payment_status: "paid", amount_total: 2500, currency: "usd", payment_intent: pi, metadata: { organizationId: c.org.id, paymentLinkId: link.id, paymentType } };
+      charges.set(charge.id, charge);
+      checkoutSessions.set(pi, checkout);
+      const opened = c.on("charge.dispute.created", { id: `dp_${pi}`, charge: charge.id, amount: 2500, payment_intent: pi, status: "needs_response" });
+      expect((await deliver(opened, "stripe-connect")).status).toBe(500);
+      expect((await deliver(c.on("charge.refunded", charge), "stripe-connect")).status).toBe(500);
+      expect((await deliver(c.on("checkout.session.completed", checkout), "stripe-connect")).status).toBe(200);
+      expect((await deliver(opened, "stripe-connect")).status).toBe(200);
+      expect((await prisma.contribution.findFirstOrThrow({ where: { organizationId: c.org.id } })).providerDisputeStatus).toBe("needs_response");
+      expect(await row(opened.id)).toMatchObject({ status: "PROCESSED" });
+    });
+
+    it("a payment-link payment recorded without its payment number goes to a person at once", async () => {
+      const c = await connected();
+      const pi = `pi_${tag}_nolink`;
+      charges.set("ch_nolink", { id: "ch_nolink", payment_intent: pi, metadata: {} });
+      checkoutSessions.set(pi, { id: `cs_${pi}`, metadata: { paymentLinkId: "link", paymentType: "campaign" } });
+      await prisma.stripeProcessedEffect.create({ data: { key: `payment-link:cs_${pi}`, stripeEventId: `evt_${pi}` } });
+      const opened = c.on("charge.dispute.created", { id: "dp_nolink", charge: "ch_nolink", amount: 900, payment_intent: pi, status: "needs_response" });
+      expect((await deliver(opened, "stripe-connect")).status).toBe(200);
+      expect(await row(opened.id)).toMatchObject({ status: "NEEDS_REVIEW" });
+    });
+
+    it("a dispute that arrives before its monthly gift waits for it; one about their own subscription does not", async () => {
+      const g = await recurring();
+      const pi = `pi_${tag}_monthly`;
+      invoices.set(g.invoice.id, g.invoice);
+      charges.set("ch_monthly", { id: "ch_monthly", payment_intent: pi, metadata: {}, invoice: g.invoice.id });
+      const opened = g.on("charge.dispute.created", { id: "dp_monthly", charge: "ch_monthly", amount: 2500, payment_intent: pi, status: "needs_response" });
+      expect((await deliver(opened, "stripe-connect")).status).toBe(500);
+      await deliver(g.on("checkout.session.completed", g.checkout), "stripe-connect");
+      expect((await deliver(g.on("invoice.paid", { ...g.invoice, payment_intent: pi }), "stripe-connect")).status).toBe(200);
+      expect((await deliver(opened, "stripe-connect")).status).toBe(200);
+      expect((await prisma.contribution.findFirstOrThrow({ where: { organizationId: g.org.id } })).providerDisputeStatus).toBe("needs_response");
+
+      invoices.set("in_theirs", { id: "in_theirs", subscription: "sub_theirs", subscription_details: { metadata: {} } });
+      charges.set("ch_theirs", { id: "ch_theirs", payment_intent: `${pi}_theirs`, metadata: {}, invoice: "in_theirs" });
+      const theirs = g.on("charge.dispute.created", { id: "dp_theirs", charge: "ch_theirs", amount: 900, payment_intent: `${pi}_theirs`, status: "needs_response" });
+      expect((await deliver(theirs, "stripe-connect")).status).toBe(200);
+      expect(await row(theirs.id)).toMatchObject({ status: "NEEDS_REVIEW" });
+    });
+
+    it("a dispute without a payment number goes to a person", async () => {
+      const c = await connected();
+      const opened = c.on("charge.dispute.created", { id: "dp_none", charge: "ch_none", amount: 900, payment_intent: null, status: "needs_response" });
+      expect((await deliver(opened, "stripe-connect")).status).toBe(200);
+      expect(await row(opened.id)).toMatchObject({ status: "NEEDS_REVIEW" });
     });
 
     it("a dispute about a payment that isn't a gift or dues goes to a person at once", async () => {

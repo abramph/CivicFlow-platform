@@ -57,20 +57,45 @@ async function flagVolunteerPayment(session: Stripe.Checkout.Session, organizati
 
 const idOf = (value: string | { id: string } | null | undefined) => (typeof value === "string" ? value : (value?.id ?? null));
 
-/** What a charge we can't match was for, if our own checkout made it. */
-async function purposeOfCharge(charge: Stripe.Charge, paymentIntentId: string, account: { organizationId: string; stripeAccountId: string; accountMode: string | null }) {
-  if (charge.metadata?.paymentType) return charge.metadata.paymentType;
-  const invoice = (charge as { invoice?: unknown }).invoice;
-  if (typeof invoice === "string") {
-    const gift = await prisma.contribution.findFirst({ where: { organizationId: account.organizationId, providerInvoiceId: invoice }, select: { id: true } });
-    return gift ? "giving-recurring" : null;
-  }
-  // Checkouts for dues and payment links didn't always label the charge.
+/**
+ * What a charge we can't match was for, if our own checkout made it, and
+ * whether its payment is still to be recorded. One that was recorded without
+ * its payment number never will match, so waiting for it is no use.
+ */
+async function purposeOfCharge(
+  charge: Stripe.Charge,
+  paymentIntentId: string,
+  account: { organizationId: string; stripeAccountId: string; accountMode: string | null }
+): Promise<{ purpose: string; expected: boolean } | null> {
+  const { organizationId, stripeAccountId } = account;
+  const label = charge.metadata?.paymentType;
+  if (label) return { purpose: label, expected: ["giving", "public-giving", "dues"].includes(label) };
+
   const { getStripeForMode } = await import("@/lib/payments/stripe-connect");
   const stripe = await getStripeForMode((account.accountMode as "test" | "live") ?? "live");
-  const sessions = await stripe.checkout.sessions.list({ payment_intent: paymentIntentId, limit: 1 }, { stripeAccount: account.stripeAccountId });
-  const metadata = sessions.data[0]?.metadata;
-  return metadata?.paymentType || (metadata?.paymentLinkId ? "payment-link" : null);
+  // Recorded while we were looking: the next attempt finds it.
+  const recordedMeanwhile = async () =>
+    (await prisma.contribution.count({ where: { organizationId, providerPaymentIntentId: paymentIntentId, stripeConnectedAccountId: stripeAccountId } })) > 0;
+
+  const invoiceId = idOf((charge as { invoice?: string | { id: string } | null }).invoice);
+  if (invoiceId) {
+    if (await prisma.contribution.count({ where: { organizationId, providerInvoiceId: invoiceId } })) {
+      return { purpose: "giving-recurring", expected: await recordedMeanwhile() };
+    }
+    const invoice = await stripe.invoices.retrieve(invoiceId, {}, { stripeAccount: stripeAccountId });
+    const subscriptionId = invoiceSubscriptionId(invoice);
+    return subscriptionId && (await invoiceIsOurs(invoice, subscriptionId, account)) ? { purpose: "giving-recurring", expected: true } : null;
+  }
+
+  // Checkouts for dues and payment links don't label the charge.
+  const sessions = await stripe.checkout.sessions.list({ payment_intent: paymentIntentId, limit: 1 }, { stripeAccount: stripeAccountId });
+  const session = sessions.data[0];
+  if (session?.metadata?.paymentLinkId) {
+    const recorded = await prisma.stripeProcessedEffect.count({ where: { key: `payment-link:${session.id}` } });
+    return { purpose: session.metadata.paymentType || "payment-link", expected: !recorded || (await recordedMeanwhile()) };
+  }
+  const purpose = session?.metadata?.paymentType;
+  return purpose ? { purpose, expected: ["giving", "public-giving", "dues"].includes(purpose) } : null;
 }
 
 /**
@@ -609,12 +634,10 @@ export async function processConnectEvent(
             returnedCents: charge.amount_refunded,
           });
         }
-        const purpose = contribution ? null : await purposeOfCharge(charge, paymentIntentId, accountRow);
-        if (purpose) {
-          if (["giving", "public-giving"].includes(purpose)) {
-            waitForRelatedEvent(context, "A refunded gift hasn't been recorded");
-          } else if (purpose === "dues") {
-            waitForRelatedEvent(context, "Refunded dues haven't been recorded");
+        const known = contribution ? null : await purposeOfCharge(charge, paymentIntentId, accountRow);
+        if (known) {
+          if (known.expected) {
+            waitForRelatedEvent(context, known.purpose === "dues" ? "Refunded dues haven't been recorded" : "A refunded payment hasn't been recorded");
           } else {
             context.review("A payment was refunded in Stripe; our record of it must be corrected by hand");
           }
@@ -670,8 +693,8 @@ export async function processConnectEvent(
           // to a person at once would leave the money looking undisputed.
           const chargeId = idOf(dispute.charge);
           const charge = chargeId ? await (await accountStripe()).charges.retrieve(chargeId, {}, { stripeAccount: connectedAccountId }) : null;
-          const purpose = charge ? await purposeOfCharge(charge, paymentIntentId, accountRow) : null;
-          if (purpose && ["giving", "public-giving", "dues"].includes(purpose)) {
+          const known = charge ? await purposeOfCharge(charge, paymentIntentId, accountRow) : null;
+          if (known?.expected) {
             waitForRelatedEvent(context, "A disputed payment hasn't been recorded");
           } else {
             context.review("A disputed payment doesn't match any gift we have recorded");
@@ -687,6 +710,8 @@ export async function processConnectEvent(
             });
           }
         }
+      } else {
+        context.review("A disputed payment has no payment number, so it can't be matched");
       }
       break;
     }
