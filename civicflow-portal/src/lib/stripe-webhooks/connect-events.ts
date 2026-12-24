@@ -666,7 +666,16 @@ export async function processConnectEvent(
           const { applyProviderDuesDispute } = await import("@/lib/dues-corrections");
           await applyProviderDuesDispute(duesPaymentId, duesDispute(event, dispute));
         } else {
-          context.review("A disputed payment doesn't match any gift we have recorded");
+          // The notice can overtake the one that records the payment. Handing it
+          // to a person at once would leave the money looking undisputed.
+          const chargeId = idOf(dispute.charge);
+          const charge = chargeId ? await (await accountStripe()).charges.retrieve(chargeId, {}, { stripeAccount: connectedAccountId }) : null;
+          const purpose = charge ? await purposeOfCharge(charge, paymentIntentId, accountRow) : null;
+          if (purpose && ["giving", "public-giving", "dues"].includes(purpose)) {
+            waitForRelatedEvent(context, "A disputed payment hasn't been recorded");
+          } else {
+            context.review("A disputed payment doesn't match any gift we have recorded");
+          }
           if (event.type === "charge.dispute.created") {
             const { flagMoneyReturned } = await import("@/lib/labs/pta/volunteer-hours/payment-review");
             await flagMoneyReturned({

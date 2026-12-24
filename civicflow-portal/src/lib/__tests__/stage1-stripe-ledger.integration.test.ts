@@ -372,6 +372,28 @@ describe.skipIf(!RUN)("stage 1 Stripe event ledger — real database", () => {
       expect((await prisma.contribution.findUniqueOrThrow({ where: { id: gift.id } })).providerDisputeStatus).toBe("won");
     });
 
+    it("a dispute that arrives before its gift is applied once the gift is recorded", async () => {
+      const c = await connected();
+      const pi = `pi_${tag}_early`;
+      charges.set("ch_early", { id: "ch_early", payment_intent: pi, metadata: { paymentType: "public-giving", organizationId: c.org.id } });
+      const opened = c.on("charge.dispute.created", { id: "dp_early", charge: "ch_early", amount: 4000, payment_intent: pi, status: "needs_response" });
+      expect((await deliver(opened, "stripe-connect")).status).toBe(500);
+      const gift = await prisma.contribution.create({
+        data: { organizationId: c.org.id, amount: 40, contributionDate: new Date(), paymentMethod: "STRIPE", providerPaymentIntentId: pi, stripeConnectedAccountId: c.account },
+      });
+      expect((await deliver(opened, "stripe-connect")).status).toBe(200);
+      expect((await prisma.contribution.findUniqueOrThrow({ where: { id: gift.id } })).providerDisputeStatus).toBe("needs_response");
+      expect(await row(opened.id)).toMatchObject({ status: "PROCESSED" });
+    });
+
+    it("a dispute about a payment that isn't a gift or dues goes to a person at once", async () => {
+      const c = await connected();
+      charges.set("ch_other", { id: "ch_other", metadata: {} });
+      const theirs = c.on("charge.dispute.created", { id: "dp_other", charge: "ch_other", amount: 900, payment_intent: `pi_${tag}_other`, status: "needs_response" });
+      expect((await deliver(theirs, "stripe-connect")).status).toBe(200);
+      expect(await row(theirs.id)).toMatchObject({ status: "NEEDS_REVIEW" });
+    });
+
     it("a refund we have no record of is flagged; that of a gift or of dues is waited for", async () => {
       const c = await connected();
       const dues = c.on("charge.refunded", { id: "ch_1", payment_intent: `pi_${tag}_r1`, metadata: { paymentType: "pta-volunteer-buyout" } });
