@@ -26,7 +26,7 @@ export interface PhoneDay {
 export async function phonePaymentDay(request: Request, organizationId: string, received: Date, now = new Date()): Promise<PhoneDay> {
   const asReceived: PhoneDay = { date: received, correction: null };
   if (request.headers.get("x-app-version") || received.getTime() % 86_400_000 !== 0) return asReceived;
-  const receivedDay = received.toISOString().slice(0, 10);
+  const receivedDay = momentDay(received, "UTC");
   if (receivedDay !== momentDay(now, "UTC")) return asReceived;
   const timeZone = await paymentTimeZone(organizationId);
   const recordedDay = todayIn(timeZone, now);
