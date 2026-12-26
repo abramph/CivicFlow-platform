@@ -70,7 +70,7 @@ describe("POST /api/members/export — pdfExport plan gate", () => {
     expect(requirePlanFeature).not.toHaveBeenCalled();
   });
 
-  it("no longer answers the print format: Print View opens its page directly", async () => {
+  it("no longer answers the print format: Print View has its own address", async () => {
     const response = await POST(membersExportRequest("print"));
     expect(response.status).toBe(400);
     expect(orgMemberFindMany).not.toHaveBeenCalled();

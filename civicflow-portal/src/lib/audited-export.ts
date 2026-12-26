@@ -23,6 +23,7 @@ const isRefusal = (error: unknown) => {
  *   failed     something broke. Nothing was handed out.
  * Only a completed one has the action "export"; the others are named
  * "export.refused" and "export.failed", because most lists show the action alone.
+ * A list made for printing is named "print_view" instead of "export".
  * Entries without an outcome are from before December 2026 and may stand for
  * a page that was only opened. A file that can't be recorded is not handed out.
  *
@@ -30,16 +31,17 @@ const isRefusal = (error: unknown) => {
  */
 export async function auditedExport(
   permission: Permission,
-  entry: { entityType: string; entityId?: string; metadata?: Metadata },
+  entry: { action?: string; entityType: string; entityId?: string; metadata?: Metadata },
   make: (access: Access, note: (metadata: Metadata) => void) => Promise<Response>
 ): Promise<Response> {
+  const action = entry.action ?? "export";
   let metadata: Metadata = { ...entry.metadata };
   const record = (who: { organizationId: string; userId: string; userEmail?: string | null }, outcome: "completed" | "refused" | "failed") =>
     createAuditEvent({
       organizationId: who.organizationId,
       actorUserId: who.userId,
       actorEmail: who.userEmail,
-      action: outcome === "completed" ? "export" : `export.${outcome}`,
+      action: outcome === "completed" ? action : `${action}.${outcome}`,
       entityType: entry.entityType,
       entityId: entry.entityId,
       metadata: { ...metadata, outcome },

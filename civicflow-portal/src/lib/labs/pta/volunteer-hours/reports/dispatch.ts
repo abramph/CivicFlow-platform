@@ -42,9 +42,10 @@ export function isVolunteerReportType(value: string): value is VolunteerReportTy
 /** Report E is the one report in this program gated on the stricter
  * financial-reports permission (spec: money-sensitive, unlike A-D/F/G's
  * general reports permission) — mirrors the JSON/export route gating
- * decided in VH-J and applied here for the queue/status/download routes. */
+ * decided in VH-J and applied here for the queue/status/download routes.
+ * These are files, so seeing reports on the screen is not enough. */
 export function permissionForVolunteerReportType(reportType: VolunteerReportType): Permission {
-  return reportType === "PTA_VOLUNTEER_FINANCIAL" ? PERMISSIONS.PTA_VOLUNTEER_FINANCIAL_REPORTS_VIEW : PERMISSIONS.PTA_VOLUNTEER_REPORTS_VIEW;
+  return reportType === "PTA_VOLUNTEER_FINANCIAL" ? PERMISSIONS.PTA_VOLUNTEER_FINANCIAL_REPORTS_VIEW : PERMISSIONS.PTA_VOLUNTEER_REPORTS_EXPORT;
 }
 
 /** One place that maps a report type to its build function + xlsx columns

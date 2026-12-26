@@ -45,7 +45,7 @@ describe("GET /api/admin/data-health/export", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/csv");
     expect(csv).toBe("Severity,Finding,Detail,Affected Entity Type,Affected Entity Id,Affected Entity Label,Link");
-    expect(createAuditEvent).not.toHaveBeenCalled();
+    expect(createAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ action: "data_health.exported", actorUserId: "platform-admin-1", metadata: { format: "csv", count: 0 } }));
   });
 
   it("exports the same logical finding fields with CSV escaping and formula protection", async () => {
@@ -70,6 +70,6 @@ describe("GET /api/admin/data-health/export", () => {
     expect(csv).toContain(`\"'=starts with formula, includes comma\"`);
     expect(csv).toContain("'+household-label");
     expect(csv).toContain("/labs/pta/households/household-1");
-    expect(createAuditEvent).not.toHaveBeenCalled();
+    expect(createAuditEvent).toHaveBeenCalledTimes(1);
   });
 });

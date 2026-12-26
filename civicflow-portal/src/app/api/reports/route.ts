@@ -32,9 +32,10 @@ function parseRange(startDate?: string | null, endDate?: string | null) {
 
 export async function GET(request: Request) {
   return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("reports:read", "throw");
     const url = new URL(request.url);
     const reportType = url.searchParams.get("reportType");
+    // With a type this answers whole records, more than any page shows.
+    const { session, organizationId } = await requirePermission(reportType ? "reports:export" : "reports:read", "throw");
 
     if (reportType) {
       const range = validateReportDateRange(url.searchParams.get("startDate"), url.searchParams.get("endDate"));

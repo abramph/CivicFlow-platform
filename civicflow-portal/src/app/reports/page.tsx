@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
+import { isVolunteerReportType } from "@/lib/labs/pta/volunteer-hours/reports/dispatch";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { ReportsManager } from "@/components/forms/ReportsManager";
@@ -81,7 +82,7 @@ export default async function ReportsPage({
     prisma.orgMember.findMany({
       where: { organizationId },
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
-      select: { id: true, firstName: true, lastName: true, preferredName: true, email: true },
+      select: { id: true, firstName: true, lastName: true, preferredName: true, email: canSend },
       take: 5000,
     }),
     prisma.category.findMany({
@@ -210,7 +211,7 @@ export default async function ReportsPage({
             ...row,
             requestedAt: row.requestedAt.toISOString(),
             completedAt: row.completedAt?.toISOString() ?? null,
-            attachmentId: attachmentByReportId.get(row.id)?.id ?? null,
+            attachmentId: canExport && !isVolunteerReportType(row.reportType) ? (attachmentByReportId.get(row.id)?.id ?? null) : null,
           }))}
           members={members.map((member) => ({
             id: member.id,

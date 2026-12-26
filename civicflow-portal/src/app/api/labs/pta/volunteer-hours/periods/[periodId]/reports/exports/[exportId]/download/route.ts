@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createAuditEvent } from "@/lib/audit";
 import { PERMISSIONS } from "@/lib/rbac";
 import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guard";
 import { isVolunteerReportType, permissionForVolunteerReportType } from "@/lib/labs/pta/volunteer-hours/reports/dispatch";
@@ -43,7 +44,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ per
     const mightContainFinancials =
       (exportJob.filters as { _includeFinancialsAtEnqueue?: boolean } | null)?._includeFinancialsAtEnqueue === true;
     const permission = mightContainFinancials ? PERMISSIONS.PTA_VOLUNTEER_FINANCIAL_REPORTS_VIEW : permissionForVolunteerReportType(exportJob.reportType);
-    const { organizationId } = await requireVolunteerHoursAccess(permission, "reports");
+    const { organizationId, session } = await requireVolunteerHoursAccess(permission, "reports");
     if (organizationId !== exportJob.organizationId) {
       return NextResponse.json({ ok: false, error: "Export not found." }, { status: 404 });
     }
@@ -69,6 +70,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ per
       return NextResponse.json({ ok: false, error: "This export is not ready yet." }, { status: 409 });
     }
 
+    await createAuditEvent({ organizationId, actorUserId: session.userId, actorEmail: session.userEmail, action: "report_export.downloaded", entityType: "report_export", entityId: exportId, metadata: { reportType: exportJob.reportType, mightContainFinancials } });
     const url = await getSignedObjectUrl(exportJob.fileUrl, 300);
     return NextResponse.redirect(url);
   });

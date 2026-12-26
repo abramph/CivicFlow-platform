@@ -16,9 +16,12 @@ const financialReportTypes = new Set<ReportType>([
   "CAMPAIGNS",
   "EVENTS",
   "MONTHLY_DUES_COLLECTION",
+  "DUES_PAYMENT_DETAIL",
   "OUTSTANDING_DUES",
+  "DUES_CURRENT_MEMBERS",
   "FULL_YEAR_DUES_PAID",
   "DELINQUENT_MEMBERS",
+  "CAMPAIGN_PAYERS",
   "EXPENDITURES",
   "PAYMENT_RECONCILIATION",
   // Shows Outstanding Dues per member, same as DELINQUENT_MEMBERS above.

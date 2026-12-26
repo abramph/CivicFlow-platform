@@ -30,7 +30,6 @@ export default async function MembersPage({
   const resolvedSearchParams = await searchParams;
   const filters = parseMemberFilters(resolvedSearchParams);
   const where = buildMemberWhere(organizationId, filters, timeZone);
-  const printHref = `/members/print?${buildMemberFilterQuery(resolvedSearchParams)}`;
 
   const [members, membershipCategories, duesCategories, totalMembers, activeMembers, delinquentMembers, terminatedMembers, entitlements] = await Promise.all([
     prisma.orgMember.findMany({
@@ -311,15 +310,12 @@ export default async function MembersPage({
                     Export PDF (upgrade required)
                   </span>
                 )}
+                <button type="submit" form="member-export" formAction="/api/members/print" formTarget="_blank" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50">
+                  Print View
+                </button>
               </>
             ) : null}
             {canInviteBulk ? <BulkInviteToAppButton filters={filters} /> : null}
-            <Link
-              href={printHref}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50"
-            >
-              Print View
-            </Link>
             {isFiltered ? (
               <p className="text-sm text-slate-700">Filtered results are scoped to your current organization only.</p>
             ) : null}
