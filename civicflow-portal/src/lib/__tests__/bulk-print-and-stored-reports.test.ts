@@ -7,7 +7,7 @@ const { requirePermission, volunteerAccess, superAdmin, getServerSession, audit,
   superAdmin: vi.fn(),
   getServerSession: vi.fn(),
   audit: vi.fn(),
-  db: { members: vi.fn(), count: vi.fn(), attachment: vi.fn(), exportRow: vi.fn(), exportRows: vi.fn() },
+  db: { attendance: vi.fn(), members: vi.fn(), count: vi.fn(), attachment: vi.fn(), exportRow: vi.fn(), exportRows: vi.fn() },
 }));
 vi.mock("next-auth", () => ({ getServerSession }));
 vi.mock("next/navigation", async (original) => ({ ...(await original<typeof import("next/navigation")>()), redirect: (to: string) => { throw new Error(`REDIRECT ${to}`); } }));
@@ -21,6 +21,9 @@ vi.mock("@/lib/prisma", () => ({
     orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     organization: { findUnique: async () => ({ name: "Example <b>Club</b>" }) },
     orgMember: { count: db.count, findMany: db.members },
+    attendanceRecord: { findMany: db.attendance },
+    event: { findFirst: async () => ({ id: "e1", title: "Dinner" }) },
+    meeting: { findFirst: async () => ({ id: "e1", title: "Board" }) },
     attachment: { findFirst: db.attachment },
     reportExport: { findFirst: db.exportRow, findMany: db.exportRows },
   },
@@ -33,6 +36,14 @@ import * as reports from "@/app/api/reports/route";
 import * as dataHealth from "@/app/api/admin/data-health/export/route";
 import * as volunteerExports from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/route";
 import * as volunteerDownload from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/[exportId]/download/route";
+import * as memberExport from "@/app/api/members/export/route";
+import * as memberList from "@/app/api/members/route";
+import * as attendanceList from "@/app/api/attendance/route";
+import * as eventAttendance from "@/app/api/events/[id]/attendance/route";
+import * as meetingAttendance from "@/app/api/meetings/[id]/attendance/route";
+import * as eventAttendanceFile from "@/app/api/events/[id]/attendance/export/route";
+import * as meetingAttendanceFile from "@/app/api/meetings/[id]/attendance/export/route";
+import { canSeeReport } from "@/lib/reports/report-access";
 import MembersPrintPage from "@/app/members/print/page";
 
 const member = {
@@ -68,6 +79,7 @@ beforeEach(() => {
   db.count.mockResolvedValue(1);
   db.members.mockResolvedValue([member]);
   db.exportRows.mockResolvedValue([]);
+  db.attendance.mockResolvedValue([]);
 });
 
 describe("the printable member list", () => {
@@ -222,5 +234,59 @@ describe("other bulk answers", () => {
   it("e-mails and exports treat the same reports as financial", () => {
     const list = (file: string) => readFileSync(`${process.cwd()}/src/app/api/reports/${file}/route.ts`, "utf8").match(/financialReportTypes = new Set<ReportType>\(\[([\s\S]*?)\]\)/)![1].match(/"[A-Z_]+"/g)!.sort();
     expect(list("send")).toEqual(list("export"));
+  });
+});
+
+describe("attendance", () => {
+  const params = { params: Promise.resolve({ id: "e1" }) };
+  const file = (route: { POST: (request: Request, context: typeof params) => Promise<Response> }) => route.POST(new Request("https://portal.test/x", { method: "POST", body: new URLSearchParams() }), params);
+
+  it.each([["event", eventAttendanceFile], ["meeting", meetingAttendanceFile]])("%s: read-only staff can't get the file by asking for it directly; staff who keep the attendance can", async (_, route) => {
+    asRole("READ_ONLY");
+    expect((await file(route)).status).toBe(403);
+    expect(db.attendance).not.toHaveBeenCalled();
+    expect(actions()).toEqual(["export.refused"]);
+    asRole("STAFF");
+    expect((await file(route)).status).toBe(200);
+  });
+
+  it.each([["event", eventAttendance], ["meeting", meetingAttendance]])("%s: the page gets names, not whole member records", async (_, route) => {
+    asRole("READ_ONLY");
+    db.attendance.mockResolvedValue([{ id: "r1", notes: "was ill", correctionReason: "late", member: { id: "m1", firstName: "Ann", lastName: "Berg", email: "a@example.org" } }]);
+    const response = await route.GET(new Request("https://portal.test/x"), params);
+    expect(db.attendance.mock.calls[0][0].include).toEqual({ member: { select: { id: true, firstName: true, lastName: true, email: true } } });
+    expect(await response.text()).not.toContain("was ill");
+  });
+});
+
+describe("personal details and amounts", () => {
+  it("lists leave out birth date, emergency contact and notes for read-only staff", async () => {
+    asRole("READ_ONLY");
+    await memberList.GET();
+    expect(db.members.mock.calls[0][0].omit).toMatchObject({ dateOfBirth: true, emergencyContactPhone: true, notes: true });
+    await attendanceList.GET();
+    expect(db.attendance.mock.calls[0][0].include.member).toMatchObject({ omit: { dateOfBirth: true } });
+  });
+
+  it("a report preview needs the permissions of the pages its data comes from", () => {
+    const can = (role: Role) => (permission: Permission) => canDo(role, permission);
+    expect(canSeeReport("EXPENDITURES", can("STAFF"))).toBe(false);
+    expect(canSeeReport("GENERAL_FINANCIAL", can("STAFF"))).toBe(false);
+    expect(canSeeReport("EXPENDITURES", can("FINANCE"))).toBe(true);
+    expect(canSeeReport("EXPENDITURES", can("READ_ONLY"))).toBe(true);
+    expect(readFileSync(`${process.cwd()}/src/app/reports/page.tsx`, "utf8")).toContain("isReportType(reportType) && canSeeReport(reportType, can)");
+  });
+
+  it("the member file leaves the amounts out for somebody who may export but not see dues", async () => {
+    const csv = async () => (await memberExport.POST(new Request("https://portal.test/x", { method: "POST", body: new URLSearchParams({ format: "csv" }) }))).text();
+    db.members.mockResolvedValue([{ ...member, createdAt: new Date() }]);
+    expect(await csv()).toContain("$40.00");
+    asRole("ORG_ADMIN", ["dues:read"]);
+    expect(await csv()).not.toContain("$40.00");
+  });
+
+  it("a background report that failed isn't called an export", () => {
+    const source = readFileSync(`${process.cwd()}/src/lib/reports.ts`, "utf8");
+    for (const entry of source.match(/createAuditEvent\(\{[\s\S]*?\n\s+\}\);/g)!) expect(/"FAILED"/.test(entry)).toBe(entry.includes('"export.failed"'));
   });
 });

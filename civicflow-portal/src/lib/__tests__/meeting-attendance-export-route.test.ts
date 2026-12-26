@@ -38,14 +38,14 @@ describe("POST /api/meetings/[id]/attendance/export", () => {
     createAuditEvent.mockClear();
   });
 
-  it("uses the same permission as the roster (attendance:read)", async () => {
+  it("needs the permission to keep the attendance (attendance:write)", async () => {
     requirePermission.mockResolvedValueOnce({ session: { userId: "u1", userEmail: "a@b.com" }, organizationId: "org-a" });
     findFirstMeeting.mockResolvedValueOnce({ id: "m1", title: "Board Meeting" });
     findManyAttendanceRecord.mockResolvedValueOnce([]);
 
     await POST(new Request("https://portal.test"), ctx("m1"));
 
-    expect(requirePermission).toHaveBeenCalledWith("attendance:read", "throw");
+    expect(requirePermission).toHaveBeenCalledWith("attendance:write", "throw");
   });
 
   it("scopes to the requesting organization — a meeting from another org 404s, never leaking existence", async () => {

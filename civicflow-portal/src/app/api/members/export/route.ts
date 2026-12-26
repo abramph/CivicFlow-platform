@@ -37,7 +37,7 @@ function memberName(member: MemberExportRow) {
  * as-is and Excel treats a leading =/+/-/@ as a formula regardless of
  * whether the file arrived as .csv or .xlsx.
  */
-function buildRows(members: MemberExportRow[], timeZone: string) {
+function buildRows(members: MemberExportRow[], timeZone: string, showAmounts: boolean) {
   return members.map((member) => ({
     "Member ID": member.id,
     "First Name": sanitizeFormulaCell(member.firstName),
@@ -59,7 +59,7 @@ function buildRows(members: MemberExportRow[], timeZone: string) {
     Country: sanitizeFormulaCell(member.country ?? ""),
     "Join Date": calendarDay(member.joinDate, timeZone),
     Delinquent: member.isDelinquent ? "Yes" : "No",
-    "Outstanding Dues": formatCurrency(calculateMemberOutstandingDues(member)),
+    ...(showAmounts ? { "Outstanding Dues": formatCurrency(calculateMemberOutstandingDues(member)) } : {}),
     "Created At": formatDateTime(member.createdAt, timeZone),
   }));
 }
@@ -199,7 +199,7 @@ async function buildPdf(input: {
 
 /** The filters and the format come as form fields. See auditedExport for why this is not a GET. */
 export async function POST(request: Request) {
-  return withApiErrorHandling(() => auditedExport("reports:export", { entityType: "members_export" }, async ({ organizationId }, note) => {
+  return withApiErrorHandling(() => auditedExport("reports:export", { entityType: "members_export" }, async ({ organizationId, can }, note) => {
     const form = await request.formData().catch(() => null);
     // Without the filters this would be everybody.
     if (!form) return Response.json({ ok: false, error: "The export request could not be read." }, { status: 400 });
@@ -241,7 +241,7 @@ export async function POST(request: Request) {
 
     const filenameBase = `unestra-members-filtered-${exportDateStamp(timeZone)}`;
     if (format === "xlsx") {
-      const buffer = await buildXlsx(buildRows(members, timeZone));
+      const buffer = await buildXlsx(buildRows(members, timeZone, can("dues:read")));
       return new Response(new Uint8Array(buffer), {
         headers: {
           "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -277,7 +277,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const csv = buildCsv(buildRows(members, timeZone));
+    const csv = buildCsv(buildRows(members, timeZone, can("dues:read")));
     return new Response(csv, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

@@ -1,5 +1,6 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { visibleAttendance } from "@/lib/member-visibility";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
@@ -16,14 +17,15 @@ const bulkAttendanceSchema = z.object({
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePermission("attendance:read", "throw");
+    const { organizationId, can } = await requirePermission("attendance:read", "throw");
     const { id } = await params;
     const rows = await prisma.attendanceRecord.findMany({
       where: { organizationId, meetingId: id },
-      include: { member: true },
+      // What the page shows and searches, not the whole member record.
+      include: { member: { select: { id: true, firstName: true, lastName: true, email: can("members:read") } } },
       orderBy: [{ member: { lastName: "asc" } }, { member: { firstName: "asc" } }],
     });
-    return Response.json({ ok: true, data: rows });
+    return Response.json({ ok: true, data: rows.map((row) => visibleAttendance(row, can)) });
   });
 }
 

@@ -6,6 +6,7 @@ import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { ReportsManager } from "@/components/forms/ReportsManager";
 import { buildReport, isReportType, parseReportDate, reportRangeText, reportTitle, MAX_REPORT_ROWS } from "@/lib/reports/report-builder";
 import { formatDateTime, formatMomentDate } from "@/lib/formatting";
+import { REPORT_DENIED, canSeeReport } from "@/lib/reports/report-access";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { getOrganizationEntitlements } from "@/lib/plan-gate";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
@@ -108,7 +109,7 @@ export default async function ReportsPage({
       select: { id: true, title: true, meetingDate: true },
       take: 500,
     }),
-    isReportType(reportType)
+    isReportType(reportType) && canSeeReport(reportType, can)
       ? buildReport({
           organizationId,
           reportType,
@@ -227,6 +228,10 @@ export default async function ReportsPage({
           pdfExportEnabled={entitlements.features.pdfExport}
         />
       </SectionCard>
+
+      {isReportType(reportType) && !canSeeReport(reportType, can) ? (
+        <SectionCard title="Preview" description={REPORT_DENIED}>{null}</SectionCard>
+      ) : null}
 
       {previewReport ? (
         <SectionCard title="Preview" description={`${previewReport.title} generated ${formatDateTime(previewReport.metadata.generatedAt, timeZone)}. ${reportRangeText(previewReport)}. Showing up to 50 rows; the totals count all of them.`}>

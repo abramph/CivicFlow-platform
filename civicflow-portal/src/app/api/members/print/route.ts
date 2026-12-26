@@ -40,7 +40,7 @@ export async function POST(request: Request) {
       prisma.orgMember.findMany({ where, orderBy: buildMemberOrderBy(filters.sort), include: memberExportInclude, take: PRINT_LIMIT }),
     ]);
     const filtersSummary = describeMemberFilters(filters);
-    note({ count: members.length, filters: filtersSummary });
+    note({ count: members.length, matching: total, filters: filtersSummary });
 
     const columns: Array<[string, (member: (typeof members)[number]) => unknown]> = [
       ["Name", (member) => formatPersonName(member)],

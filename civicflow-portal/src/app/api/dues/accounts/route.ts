@@ -1,5 +1,6 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { memberInclude } from "@/lib/member-visibility";
 import { createAuditEvent } from "@/lib/audit";
 import { parseJsonBody, z } from "@/lib/validation";
 import { prisma } from "@/lib/prisma";
@@ -17,13 +18,13 @@ const createDuesAccountSchema = z.object({
 
 export async function GET() {
   return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("dues:read", "throw");
+    const { session, organizationId, can } = await requirePermission("dues:read", "throw");
 
     const rows = await prisma.duesAccount.findMany({
       where: { organizationId },
       orderBy: [{ isActive: "desc" }, { createdAt: "desc" }],
       include: {
-        member: true,
+        member: memberInclude(can),
         category: true,
         _count: {
           select: {
