@@ -103,6 +103,14 @@ describe("the printable member list", () => {
     expect(db.members.mock.calls[0][0].where).toMatchObject({ organizationId: "org-a" });
   });
 
+  it("neither it nor the file goes to somebody who may export reports but not see members", async () => {
+    asRole("FINANCE", ["members:read"]);
+    expect((await print()).status).toBe(403);
+    expect((await memberExport.POST(new Request("https://portal.test/x", { method: "POST", body: new URLSearchParams({ format: "csv" }) }))).status).toBe(403);
+    expect(db.members).not.toHaveBeenCalled();
+    expect(actions()).toEqual(["print_view.refused", "export.refused"]);
+  });
+
   it("is recorded as a list made for printing, never as printed", async () => {
     await print();
     expect(audit).toHaveBeenCalledTimes(1);

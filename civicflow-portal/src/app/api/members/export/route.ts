@@ -2,6 +2,7 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import ExcelJS from "exceljs";
 import { auditedExport } from "@/lib/audited-export";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { ForbiddenError } from "@/lib/auth-guards";
 import { requirePlanFeature } from "@/lib/plan-gate";
 import {
   buildMemberOrderBy,
@@ -200,6 +201,8 @@ async function buildPdf(input: {
 /** The filters and the format come as form fields. See auditedExport for why this is not a GET. */
 export async function POST(request: Request) {
   return withApiErrorHandling(() => auditedExport("reports:export", { entityType: "members_export" }, async ({ organizationId, can }, note) => {
+    // Being allowed to export the books is not being allowed to see the members.
+    if (!can("members:read")) throw new ForbiddenError("Permission denied: members:read");
     const form = await request.formData().catch(() => null);
     // Without the filters this would be everybody.
     if (!form) return Response.json({ ok: false, error: "The export request could not be read." }, { status: 400 });
