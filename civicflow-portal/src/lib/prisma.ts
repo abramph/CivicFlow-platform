@@ -1,10 +1,11 @@
 import { PrismaClient } from "@prisma/client";
+import { databaseUrl } from "@/lib/database-url";
 
 // Singleton pattern — required for Next.js hot-reload (dev) and serverless (prod).
 // See: https://www.prisma.io/docs/guides/other/troubleshooting-orm/help-articles/nextjs-prisma-client-dev-practices
 
 const globalForPrisma = globalThis as unknown as { prisma: PrismaClient };
-const runtimeDatabaseUrl = process.env.DATABASE_POOL_URL || process.env.DATABASE_URL;
+const runtimeDatabaseUrl = databaseUrl();
 
 export const prisma =
   globalForPrisma.prisma ??
