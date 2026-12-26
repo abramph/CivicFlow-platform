@@ -37,7 +37,7 @@ const exportAttendance = (route: unknown) => (route as { POST: (r: Request, p: t
 
 beforeEach(() => {
   vi.clearAllMocks();
-  requirePermission.mockResolvedValue({ session: { userId: "u1", userEmail: "a@example.org" }, organizationId: "org-a", role: "ORG_OWNER" });
+  requirePermission.mockResolvedValue({ session: { userId: "u1", userEmail: "a@example.org" }, organizationId: "org-a", role: "ORG_OWNER", can: () => true });
   getServerSession.mockResolvedValue({ userId: "u2", userEmail: "m@example.org", organizationId: "org-a", role: "MEMBER" });
   db.count.mockResolvedValue(0);
   db.members.mockResolvedValue([]);
