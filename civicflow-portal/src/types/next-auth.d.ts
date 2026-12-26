@@ -98,6 +98,8 @@ declare module "next-auth/jwt" {
     orgName?: string | null;
     role?: OrgRole | null;
     userEmail?: string;
+    /** See passwordMark() in src/lib/authOptions.ts. */
+    passwordMark?: string;
     // MFA pending state
     mfaPending?: boolean;
     mfaUserId?: string;

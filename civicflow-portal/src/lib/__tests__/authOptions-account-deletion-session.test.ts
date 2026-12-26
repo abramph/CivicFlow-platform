@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const findUniqueUser = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    user: { findUnique: (...args: unknown[]) => findUniqueUser(...args) },
+    user: {
+      findUnique: (args: { select?: Record<string, boolean> }) =>
+        // The session's check of the password it was made with; see authOptions-password-session.test.ts.
+        args.select?.passwordHash && !args.select.email ? Promise.resolve({ passwordHash: "hash" }) : findUniqueUser(args),
+    },
     mfaChallengeToken: { findUnique: vi.fn() },
     organization: { findUnique: vi.fn().mockResolvedValue({ primaryVertical: "COMMUNITY" }) },
   },
@@ -30,7 +34,7 @@ vi.mock("@/lib/impersonation", () => ({
 }));
 
 import type { Session } from "next-auth";
-import { authOptions } from "@/lib/authOptions";
+import { authOptions, passwordMark } from "@/lib/authOptions";
 
 const sessionCallback = authOptions.callbacks!.session! as unknown as (args: {
   session: Session;
@@ -56,7 +60,7 @@ describe("authOptions session callback -- account deletion", () => {
 
     const result = await sessionCallback({
       session: emptySession(),
-      token: { userId: "user-1", userEmail: "gone@example.com" } as never,
+      token: { userId: "user-1", userEmail: "gone@example.com", passwordMark: passwordMark("hash") } as never,
       user: undefined as never,
       trigger: undefined,
     });
@@ -80,7 +84,7 @@ describe("authOptions session callback -- account deletion", () => {
 
     const result = await sessionCallback({
       session: emptySession(),
-      token: { userId: "user-1", userEmail: "alive@example.com" } as never,
+      token: { userId: "user-1", userEmail: "alive@example.com", passwordMark: passwordMark("hash") } as never,
       user: undefined as never,
       trigger: undefined,
     });

@@ -15,6 +15,13 @@ export async function GET() {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    // Otherwise opening this address would replace a second factor in use,
+    // without the password that switching it off asks for.
+    const user = await prisma.user.findUnique({ where: { id: session.userId }, select: { mfaEnabled: true } });
+    if (user?.mfaEnabled) {
+      return Response.json({ error: "Two-step sign-in is already on. Switch it off before setting it up again." }, { status: 400 });
+    }
+
     const secret = totpGenerateSecret();
     const email = session.userEmail ?? session.userId;
     const otpauthUrl = totpKeyUri(email, "Unestra", secret);

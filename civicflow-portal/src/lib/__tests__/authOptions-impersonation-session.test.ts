@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const findUniqueUser = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    user: { findUnique: (...args: unknown[]) => findUniqueUser(...args) },
+    user: {
+      findUnique: (args: { select?: Record<string, boolean> }) =>
+        // The session's check of the password it was made with; see authOptions-password-session.test.ts.
+        args.select?.passwordHash && !args.select.email ? Promise.resolve({ passwordHash: "hash" }) : findUniqueUser(args),
+    },
     mfaChallengeToken: { findUnique: vi.fn() },
     // This file predates primaryVertical, which the session callback now
     // also resolves for the active org — stub a stable default so the
@@ -39,7 +43,7 @@ vi.mock("@/lib/impersonation", () => ({
 }));
 
 import type { Session } from "next-auth";
-import { authOptions } from "@/lib/authOptions";
+import { authOptions, passwordMark } from "@/lib/authOptions";
 
 const sessionCallback = authOptions.callbacks!.session! as unknown as (args: {
   session: Session;
@@ -72,7 +76,7 @@ describe("authOptions session callback — impersonation overlay", () => {
 
     const result = await sessionCallback({
       session: emptySession(),
-      token: { userId: "admin-1", userEmail: "admin@unestra.example" } as never,
+      token: { userId: "admin-1", userEmail: "admin@unestra.example", passwordMark: passwordMark("hash") } as never,
       user: undefined as never,
       trigger: undefined,
     });
@@ -112,7 +116,7 @@ describe("authOptions session callback — impersonation overlay", () => {
 
     const result = await sessionCallback({
       session: emptySession(),
-      token: { userId: "admin-1", userEmail: "admin@unestra.example" } as never,
+      token: { userId: "admin-1", userEmail: "admin@unestra.example", passwordMark: passwordMark("hash") } as never,
       user: undefined as never,
       trigger: undefined,
     });
@@ -154,7 +158,7 @@ describe("authOptions session callback — impersonation overlay", () => {
 
     await sessionCallback({
       session: emptySession(),
-      token: { userId: "real-user-42", userEmail: "user@example.com" } as never,
+      token: { userId: "real-user-42", userEmail: "user@example.com", passwordMark: passwordMark("hash") } as never,
       user: undefined as never,
       trigger: undefined,
     });
