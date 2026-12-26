@@ -86,6 +86,13 @@ export default async function AttendanceCheckInPage({ searchParams }: { searchPa
     );
   }
 
+  // proxy.ts lets a cookie through whose session has ended (password changed).
+  // Sign in first, and come back with the same code.
+  const viewer = await getServerSession(authOptions);
+  if (!viewer?.userId && !viewer?.mfaPending) {
+    redirect(`/login?redirectTo=${encodeURIComponent(`/attendance/check-in?token=${encodeURIComponent(token)}`)}`);
+  }
+
   const result = await submitCheckIn(token);
 
   if (!result.ok || !result.data) {

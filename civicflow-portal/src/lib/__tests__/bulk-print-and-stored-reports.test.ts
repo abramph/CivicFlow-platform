@@ -7,7 +7,7 @@ const { requirePermission, volunteerAccess, superAdmin, getServerSession, audit,
   superAdmin: vi.fn(),
   getServerSession: vi.fn(),
   audit: vi.fn(),
-  db: { attendance: vi.fn(), members: vi.fn(), count: vi.fn(), attachment: vi.fn(), exportRow: vi.fn(), exportRows: vi.fn() },
+  db: { attendance: vi.fn(), members: vi.fn(), count: vi.fn(), attachment: vi.fn(), exportRow: vi.fn(), exportRows: vi.fn(), charges: vi.fn(), payments: vi.fn(), messages: vi.fn() },
 }));
 vi.mock("next-auth", () => ({ getServerSession }));
 vi.mock("next/navigation", async (original) => ({ ...(await original<typeof import("next/navigation")>()), redirect: (to: string) => { throw new Error(`REDIRECT ${to}`); } }));
@@ -25,6 +25,9 @@ vi.mock("@/lib/prisma", () => ({
     event: { findFirst: async () => ({ id: "e1", title: "Dinner" }) },
     meeting: { findFirst: async () => ({ id: "e1", title: "Board" }) },
     attachment: { findFirst: db.attachment },
+    duesCharge: { findMany: db.charges },
+    duesPayment: { findMany: db.payments },
+    communicationLog: { findMany: db.messages },
     reportExport: { findFirst: db.exportRow, findMany: db.exportRows },
   },
 }));
@@ -37,6 +40,10 @@ import * as dataHealth from "@/app/api/admin/data-health/export/route";
 import * as volunteerExports from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/route";
 import * as volunteerDownload from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/[exportId]/download/route";
 import * as memberExport from "@/app/api/members/export/route";
+import * as reportFile from "@/app/api/reports/export/route";
+import * as duesCharges from "@/app/api/dues/charges/route";
+import * as duesPayments from "@/app/api/dues/payments/route";
+import * as messages from "@/app/api/communications/route";
 import * as memberList from "@/app/api/members/route";
 import * as attendanceList from "@/app/api/attendance/route";
 import * as eventAttendance from "@/app/api/events/[id]/attendance/route";
@@ -299,6 +306,27 @@ describe("personal details and amounts", () => {
     expect(await csv()).toContain("$40.00");
     asRole("ORG_ADMIN", ["dues:read"]);
     expect(await csv()).not.toContain("$40.00");
+  });
+
+  it.each([["charges", duesCharges, db.charges], ["payments", duesPayments, db.payments], ["messages", messages, db.messages]])("%s name the member without the personal details", async (_, route, rows) => {
+    asRole("FINANCE", ["members:write"]);
+    requirePermission.mockResolvedValue({ session, organizationId: "org-a", role: "FINANCE", can: (p: Permission) => p !== "members:write" });
+    rows.mockResolvedValue([]);
+    await route.GET();
+    expect(rows.mock.calls[0][0].include.member).toMatchObject({ omit: { dateOfBirth: true, emergencyContactPhone: true, notes: true } });
+  });
+
+  it("the member report is refused to somebody who may export but not see members, and personal details stay out of raw records", async () => {
+    asRole("FINANCE", ["members:read"]);
+    expect((await reportFile.GET(new Request("https://portal.test/x?reportType=ACTIVE_MEMBER_ROSTER&format=csv"))).status).toBe(403);
+    expect((await reports.GET(new Request("https://portal.test/x?reportType=members"))).status).toBe(403);
+    asRole("FINANCE");
+    expect((await reports.GET(new Request("https://portal.test/x?reportType=members"))).status).toBe(200);
+    expect(db.members.mock.calls[0][0].omit).toMatchObject({ dateOfBirth: true, emergencyContactPhone: true });
+  });
+
+  it("finance keeps the campaign and event reports it has today", () => {
+    for (const type of ["CAMPAIGNS", "EVENTS"]) expect(canSeeReport(type, (p) => canDo("FINANCE", p))).toBe(true);
   });
 
   it("a background report that failed isn't called an export", () => {

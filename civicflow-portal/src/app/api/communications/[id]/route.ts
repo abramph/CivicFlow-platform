@@ -1,6 +1,7 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
+import { memberInclude } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { momentText, parseJsonBody, z } from "@/lib/validation";
 import { momentFromInput } from "@/lib/calendar-dates";
@@ -34,11 +35,11 @@ function text(value: string | null | undefined) {
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePermission("communications:read", "throw");
+    const { organizationId, can } = await requirePermission("communications:read", "throw");
     const { id } = await params;
     const row = await prisma.communicationLog.findFirst({
       where: { id, organizationId },
-      include: { member: true, campaign: true, event: true, createdBy: { select: { id: true, displayName: true } } },
+      include: { member: memberInclude(can), campaign: true, event: true, createdBy: { select: { id: true, displayName: true } } },
     });
     if (!row) return Response.json({ ok: false, error: "Communication not found" }, { status: 404 });
     return Response.json({ ok: true, data: row });

@@ -1,4 +1,7 @@
 import { prisma } from "@/lib/prisma";
+import type { Role } from "@/lib/rbac";
+import { REPORT_DENIED, canSeeReport } from "@/lib/reports/report-access";
+import { getEffectivePermissions } from "@/lib/role-permissions";
 import { requirePlanFeature } from "@/lib/plan-gate";
 import { buildReport, isReportType, validateReportDateRange, type ReportType } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName } from "@/lib/reports/exporters";
@@ -67,6 +70,11 @@ export async function sendMobileReport(organizationId: string, actor: MobileRepo
 
   if (FINANCIAL_REPORT_TYPES.has(input.reportType) && !FINANCIAL_ROLES.has(actor.role)) {
     return { ok: false, status: 403, error: "Financial report sends require a finance or administrator role." };
+  }
+
+  const permissions = await getEffectivePermissions(organizationId, actor.role as Role);
+  if (!canSeeReport(input.reportType, (permission) => permissions.includes(permission))) {
+    return { ok: false, status: 403, error: REPORT_DENIED };
   }
 
   if (input.format === "pdf") {

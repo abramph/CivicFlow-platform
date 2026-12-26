@@ -1,6 +1,7 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
+import { memberInclude } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { momentText, parseJsonBody, z } from "@/lib/validation";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
@@ -62,12 +63,12 @@ async function ensureScopedReference(
 
 export async function GET() {
   return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("communications:read", "throw");
+    const { session, organizationId, can } = await requirePermission("communications:read", "throw");
 
     const rows = await prisma.communicationLog.findMany({
       where: { organizationId },
       orderBy: [{ communicationDate: "desc" }, { createdAt: "desc" }],
-      include: { member: true, campaign: true, event: true },
+      include: { member: memberInclude(can), campaign: true, event: true },
       take: 200,
     });
 

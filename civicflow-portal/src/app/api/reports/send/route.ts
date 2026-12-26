@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePlanFeature } from "@/lib/plan-gate";
+import { REPORT_DENIED, canSeeReport } from "@/lib/reports/report-access";
 import { prisma } from "@/lib/prisma";
 import { buildReport, isReportType, validateReportDateRange, type ReportType } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName } from "@/lib/reports/exporters";
@@ -47,7 +48,7 @@ const sendReportSchema = z.object({
 
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
-    const { session, organizationId, role } = await requirePermission("reports:export", "throw");
+    const { session, organizationId, role, can } = await requirePermission("reports:export", "throw");
     await requirePermission("communications:write", "throw");
     const payload = sendReportSchema.safeParse(await readJson(request));
     if (!payload.success) {
@@ -63,6 +64,7 @@ export async function POST(request: Request) {
     if (financialReportTypes.has(input.reportType) && !financialRoles.has(role)) {
       return Response.json({ error: "Financial report sends require a finance or administrator role." }, { status: 403 });
     }
+    if (!canSeeReport(input.reportType, can)) return Response.json({ error: REPORT_DENIED }, { status: 403 });
     if (input.recipientMode === "external" && !input.externalEmail) {
       return Response.json({ error: "External recipient email is required." }, { status: 400 });
     }

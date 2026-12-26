@@ -3,6 +3,7 @@ import { createAuditEvent } from "@/lib/audit";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePlanFeature } from "@/lib/plan-gate";
+import { REPORT_DENIED, canSeeReport } from "@/lib/reports/report-access";
 import { prisma } from "@/lib/prisma";
 import { buildReport, isReportType, validateReportDateRange, type ReportType } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName, type ReportExportFormat } from "@/lib/reports/exporters";
@@ -37,7 +38,7 @@ function parseFilters(params: URLSearchParams) {
 
 export async function GET(request: Request) {
   return withApiErrorHandling(async () => {
-    const { session, organizationId, role } = await requirePermission("reports:export", "throw");
+    const { session, organizationId, role, can } = await requirePermission("reports:export", "throw");
     const { searchParams } = new URL(request.url);
     const reportTypeParam = searchParams.get("reportType");
     const formatParam = searchParams.get("format") ?? "csv";
@@ -55,6 +56,7 @@ export async function GET(request: Request) {
     if (financialReportTypes.has(reportTypeParam) && !financialRoles.has(role)) {
       return NextResponse.json({ error: "Financial report export requires a finance or administrator role." }, { status: 403 });
     }
+    if (!canSeeReport(reportTypeParam, can)) return NextResponse.json({ error: REPORT_DENIED }, { status: 403 });
     if (formatParam === "pdf") {
       await requirePlanFeature(organizationId, "pdfExport");
     }

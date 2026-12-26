@@ -8,7 +8,7 @@ vi.mock("@/lib/prisma", () => ({
     user: {
       findUnique: async ({ where, select }: { where: { id: string }; select: Record<string, boolean> }) =>
         select.passwordHash ? hash(where.id) : select.mfaEnabled ? { mfaEnabled: enabled() } : { email: "a@example.org", deletedAt: null },
-      update,
+      updateMany: update,
     },
   },
 }));
@@ -74,7 +74,17 @@ describe("the two-step setup address", () => {
   it("still starts the setup when two-step sign-in is off", async () => {
     getServerSession.mockResolvedValue({ userId: "u1", userEmail: "a@example.org" });
     enabled.mockReturnValue(false);
+    update.mockResolvedValue({ count: 1 });
     expect((await setup()).status).toBe(200);
-    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][0].where).toEqual({ id: "u1", mfaEnabled: false });
+  });
+
+  it("hands out nothing when it was switched on in another tab meanwhile", async () => {
+    getServerSession.mockResolvedValue({ userId: "u1", userEmail: "a@example.org" });
+    enabled.mockReturnValue(false);
+    update.mockResolvedValue({ count: 0 });
+    const response = await setup();
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toContain("secret");
   });
 });

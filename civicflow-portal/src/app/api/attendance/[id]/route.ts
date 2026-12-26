@@ -1,6 +1,7 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
+import { memberInclude, visibleAttendance } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { momentText, parseJsonBody, z } from "@/lib/validation";
 import { momentFromInput } from "@/lib/calendar-dates";
@@ -35,14 +36,14 @@ function text(value: string | null | undefined) {
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePermission("attendance:read", "throw");
+    const { organizationId, can } = await requirePermission("attendance:read", "throw");
     const { id } = await params;
     const row = await prisma.attendanceRecord.findFirst({
       where: { id, organizationId },
-      include: { member: true, event: true, recordedBy: { select: { id: true, displayName: true } } },
+      include: { member: memberInclude(can), event: true, recordedBy: { select: { id: true, displayName: true } } },
     });
     if (!row) return Response.json({ ok: false, error: "Attendance record not found" }, { status: 404 });
-    return Response.json({ ok: true, data: row });
+    return Response.json({ ok: true, data: visibleAttendance(row, can) });
   });
 }
 

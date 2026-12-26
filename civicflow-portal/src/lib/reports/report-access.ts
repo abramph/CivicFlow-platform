@@ -13,8 +13,9 @@ import type { ReportData } from "@/lib/reports/report-builder";
 const REPORT_PERMISSIONS: Record<string, Permission[]> = {
   GENERAL_FINANCIAL: ["contributions:read", "dues:read", "expenditures:read"],
   CONTRIBUTIONS: ["contributions:read"],
-  CAMPAIGNS: ["campaigns:read", "contributions:read"],
-  EVENTS: ["events:read"],
+  // Finance has always had these two without campaigns:read and events:read; Step 3 sorts that out.
+  CAMPAIGNS: ["contributions:read"],
+  EVENTS: ["reports:read"],
   DUES: ["dues:read"],
   MONTHLY_DUES_COLLECTION: ["dues:read"],
   DUES_PAYMENT_DETAIL: ["dues:read"],
@@ -71,8 +72,8 @@ const CONTACT_COLUMNS = ["Email", "Phone", "City", "State", "ZIP", "County", "Co
 const PERSONAL_COLUMNS = ["Age", "Gender", "Status Reason"];
 
 /**
- * The same report with only the columns this person may see. Everything that
- * shows, downloads or e-mails a report passes through here.
+ * The same report with only the columns this person may see. Not used before
+ * Step 3: until then the member page shows the same details to the same people.
  */
 export function limitReport(report: ReportData, can: (permission: Permission) => boolean): ReportData {
   const hidden = new Set([...(can("members:read") ? [] : CONTACT_COLUMNS), ...(can("members:write") ? [] : PERSONAL_COLUMNS), ...(report.metadata.reportType.includes("ATTENDANCE") && !can("attendance:write") ? ["Notes"] : [])]);

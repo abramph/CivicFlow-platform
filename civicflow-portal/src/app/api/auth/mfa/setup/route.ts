@@ -8,6 +8,8 @@ import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
 import { inPasswordTurn } from "@/lib/one-at-a-time";
 
+const ALREADY_ON = "Two-step sign-in is already on. Switch it off before setting it up again.";
+
 export async function GET() {
   return withApiErrorHandling(async () => {
     const session = await getServerSession(authOptions);
@@ -19,7 +21,7 @@ export async function GET() {
     // without the password that switching it off asks for.
     const user = await prisma.user.findUnique({ where: { id: session.userId }, select: { mfaEnabled: true } });
     if (user?.mfaEnabled) {
-      return Response.json({ error: "Two-step sign-in is already on. Switch it off before setting it up again." }, { status: 400 });
+      return Response.json({ error: ALREADY_ON }, { status: 400 });
     }
 
     const secret = totpGenerateSecret();
@@ -38,10 +40,12 @@ export async function GET() {
     }, session.userId);
 
     // Persist secret + hashed backup codes; mfaEnabled stays false until confirmed
-    await prisma.user.update({
-      where: { id: session.userId! },
+    // Again only while it is off: it may have been switched on meanwhile.
+    const saved = await prisma.user.updateMany({
+      where: { id: session.userId!, mfaEnabled: false },
       data: { mfaSecret: secret, mfaBackupCodes: hashedBackupCodes },
     });
+    if (saved.count !== 1) return Response.json({ error: ALREADY_ON }, { status: 400 });
 
     return Response.json({ secret, qrCodeDataUrl, backupCodes });
   });

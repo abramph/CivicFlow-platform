@@ -2,6 +2,7 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { parseJsonBody } from "@/lib/validation";
+import { memberInclude } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { receiptForNewPayment } from "@/lib/dues-receipts";
@@ -9,12 +10,12 @@ import { resolveAndRecordDuesPayment, createDuesPaymentSchema } from "@/lib/dues
 
 export async function GET() {
   return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("dues:read", "throw");
+    const { session, organizationId, can } = await requirePermission("dues:read", "throw");
 
     const rows = await prisma.duesPayment.findMany({
       where: { organizationId },
       orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }],
-      include: { member: true, duesCharge: true, duesAccount: true },
+      include: { member: memberInclude(can), duesCharge: true, duesAccount: true },
       take: 200,
     });
 
