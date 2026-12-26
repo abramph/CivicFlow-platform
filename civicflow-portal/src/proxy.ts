@@ -87,8 +87,14 @@ async function handle(req: NextRequest, policy: string): Promise<Response> {
   }
 
   // A browser guessing what might be opened next gets nothing from the API:
-  // some addresses hand out files and record that they did.
-  if (pathname.startsWith("/api/") && /prefetch|prerender/i.test(`${req.headers.get("sec-purpose")} ${req.headers.get("purpose")}`)) {
+  // some addresses hand out files and record that they did. What a page being
+  // prepared asks for itself (cors, same-origin) is answered, or the page
+  // would be empty when it is shown.
+  if (
+    pathname.startsWith("/api/") &&
+    /prefetch|prerender/i.test(`${req.headers.get("sec-purpose")} ${req.headers.get("purpose")}`) &&
+    !/^(cors|same-origin)$/.test(req.headers.get("sec-fetch-mode") ?? "")
+  ) {
     return withNoStore(new NextResponse(null, { status: 503 }));
   }
 

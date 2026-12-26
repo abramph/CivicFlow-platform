@@ -27,19 +27,24 @@ export function PageHeader({
         </div>
         {actions.length > 0 ? (
           <div className="flex flex-wrap gap-2">
-            {actions.map((action) => (
-              <Link
-                key={`${action.href}:${action.label}`}
-                href={action.href}
-                className={
-                  action.tone === "primary"
-                    ? "rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800"
-                    : "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50"
-                }
-              >
-                {action.label}
-              </Link>
-            ))}
+            {actions.map((action) => {
+              // A <Link> loads its target as soon as it is in view. For a file
+              // from /api/ that would make it, and record it, unasked.
+              const Anchor = action.href.startsWith("/api/") ? "a" : Link;
+              return (
+                <Anchor
+                  key={`${action.href}:${action.label}`}
+                  href={action.href}
+                  className={
+                    action.tone === "primary"
+                      ? "rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800"
+                      : "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50"
+                  }
+                >
+                  {action.label}
+                </Anchor>
+              );
+            })}
           </div>
         ) : null}
       </div>
