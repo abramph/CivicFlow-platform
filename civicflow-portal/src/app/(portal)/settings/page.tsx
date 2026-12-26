@@ -6,6 +6,8 @@ import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import type { Permission, Role } from "@/lib/rbac";
 import { getEffectivePermissions } from "@/lib/role-permissions";
+import { getOrgPlan, getTrialStatus } from "@/lib/plan-gate";
+import { getPlan } from "@/lib/plans";
 
 export default async function SettingsPage() {
   const session = await getServerSession(authOptions);
@@ -28,6 +30,7 @@ export default async function SettingsPage() {
   const role = (session?.role ?? "READ_ONLY") as Role;
   const permissions = await getEffectivePermissions(organizationId, role);
   const can = (permission: Permission) => permissions.includes(permission);
+  const [effectivePlanId, trial] = await Promise.all([getOrgPlan(organizationId), getTrialStatus(organizationId)]);
   const [organization, membershipCategoryCount, duesCategoryCount, paymentMethodCount] = await Promise.all([
     prisma.organization.findUnique({
       where: { id: organizationId },
@@ -71,7 +74,7 @@ export default async function SettingsPage() {
 
       <div className="grid gap-4 md:grid-cols-4">
         <StatCard label="Organization" value={organization?.name ?? "Unknown"} helper={organization?.slug ?? "No slug"} />
-        <StatCard label="Plan" value={organization?.plan ?? "free"} />
+        <StatCard label="Plan" value={trial.isInTrial ? `${getPlan(effectivePlanId).name} (trial)` : getPlan(effectivePlanId).name} />
         <StatCard label="Membership Categories" value={membershipCategoryCount} />
         <StatCard label="Dues Categories" value={duesCategoryCount} helper={`${paymentMethodCount} active payment methods`} />
       </div>

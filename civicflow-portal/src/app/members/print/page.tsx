@@ -10,7 +10,8 @@ import {
 import { requirePermission } from "@/lib/auth-guards";
 import { PrintButton } from "@/components/app/PrintButton";
 import { prisma } from "@/lib/prisma";
-import { formatCurrency, formatDate, formatEnumLabel, formatPersonName, formatText } from "@/lib/formatting";
+import { formatCurrency, formatDate, formatDateTime, formatEnumLabel, formatPersonName, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const PRINT_LIMIT = 5000;
 
@@ -20,9 +21,10 @@ export default async function MembersPrintPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { organizationId } = await requirePermission("members:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const resolvedSearchParams = await searchParams;
   const filters = parseMemberFilters(resolvedSearchParams);
-  const where = buildMemberWhere(organizationId, filters);
+  const where = buildMemberWhere(organizationId, filters, timeZone);
   const [organization, count, members] = await Promise.all([
     prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true } }),
     prisma.orgMember.count({ where }),
@@ -49,7 +51,7 @@ export default async function MembersPrintPage({
         <div>
           <h1 className="text-2xl font-bold">{organization?.name ?? "Unestra Organization"}</h1>
           <p className="mt-1 text-sm font-semibold">Filtered Member List</p>
-          <p className="mt-1 text-xs text-slate-700">Generated {new Date().toLocaleString("en-US")}</p>
+          <p className="mt-1 text-xs text-slate-700">Generated {formatDateTime(new Date(), timeZone)}</p>
           <p className="mt-2 max-w-5xl text-xs text-slate-700">Filters: {describeMemberFilters(filters)}</p>
           {count > PRINT_LIMIT ? (
             <p className="mt-2 text-sm font-semibold text-red-700">
@@ -88,13 +90,13 @@ export default async function MembersPrintPage({
                 <td className="px-2 py-2 font-semibold">{formatPersonName(member)}</td>
                 <td className="px-2 py-2">{formatEnumLabel(member.membershipStatus)}</td>
                 <td className="px-2 py-2">{formatText(member.membershipCategory?.name, "")}</td>
-                <td className="px-2 py-2">{calculateAge(member.dateOfBirth)}</td>
+                <td className="px-2 py-2">{calculateAge(member.dateOfBirth, timeZone)}</td>
                 <td className="px-2 py-2">{formatText(member.email, "")}</td>
                 <td className="px-2 py-2">{formatText(member.phone, "")}</td>
                 <td className="px-2 py-2">{formatText(member.city, "")}</td>
                 <td className="px-2 py-2">{formatText(member.state, "")}</td>
                 <td className="px-2 py-2">{formatText(member.zipCode, "")}</td>
-                <td className="px-2 py-2">{formatDate(member.joinDate, "")}</td>
+                <td className="px-2 py-2">{formatDate(member.joinDate, timeZone, "")}</td>
                 <td className="px-2 py-2">{member.isDelinquent ? "Yes" : "No"}</td>
                 <td className="px-2 py-2">{formatCurrency(calculateMemberOutstandingDues(member))}</td>
               </tr>

@@ -8,6 +8,8 @@ import { Breadcrumbs, EmptyState, StatusPill } from "@/components/admin/Operatio
 import { AssignResidentForm } from "@/components/hoa/AssignResidentForm";
 import { EndResidentRelationshipButton } from "@/components/hoa/EndResidentRelationshipButton";
 import { PropertyArchiveButton } from "@/components/hoa/PropertyArchiveButton";
+import { formatDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const PROPERTY_TYPE_LABELS: Record<string, string> = {
   SINGLE_FAMILY: "Single-family lot",
@@ -36,12 +38,9 @@ function memberName(m: { firstName: string; lastName: string }) {
   return `${m.firstName} ${m.lastName}`;
 }
 
-function formatDate(d: Date | null) {
-  return d ? new Date(d).toLocaleDateString() : "—";
-}
-
 export default async function HoaPropertyDetailPage({ params }: { params: Promise<{ propertyId: string }> }) {
   const { organizationId, access, can } = await getHoaPageGate(PERMISSIONS.HOA_PROPERTIES_READ);
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -135,7 +134,7 @@ export default async function HoaPropertyDetailPage({ params }: { params: Promis
                       <td className="px-4 py-3 font-semibold text-slate-900">{memberName(r.orgMember)}</td>
                       <td className="px-4 py-3 text-slate-700">{RELATIONSHIP_LABELS[r.relationshipType] ?? r.relationshipType}</td>
                       <td className="px-4 py-3 text-slate-700">{r.isPrimaryContact ? "Yes" : ""}</td>
-                      <td className="px-4 py-3 text-slate-700">{formatDate(r.moveInDate)}</td>
+                      <td className="px-4 py-3 text-slate-700">{formatDate(r.moveInDate, timeZone, "—")}</td>
                       {canManageResidents ? (
                         <td className="px-4 py-3">
                           <EndResidentRelationshipButton propertyId={property.id} residentId={r.id} memberName={memberName(r.orgMember)} />
@@ -168,8 +167,8 @@ export default async function HoaPropertyDetailPage({ params }: { params: Promis
                   <tr key={r.id} className="border-t border-slate-100 text-slate-500">
                     <td className="px-4 py-3">{memberName(r.orgMember)}</td>
                     <td className="px-4 py-3">{RELATIONSHIP_LABELS[r.relationshipType] ?? r.relationshipType}</td>
-                    <td className="px-4 py-3">{formatDate(r.moveInDate)}</td>
-                    <td className="px-4 py-3">{formatDate(r.moveOutDate)}</td>
+                    <td className="px-4 py-3">{formatDate(r.moveInDate, timeZone, "—")}</td>
+                    <td className="px-4 py-3">{formatDate(r.moveOutDate, timeZone, "—")}</td>
                   </tr>
                 ))}
               </tbody>

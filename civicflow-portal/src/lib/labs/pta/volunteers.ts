@@ -68,6 +68,11 @@ export interface CreateOpportunityInput {
   actorEmail?: string | null;
 }
 
+async function assertCoordinator(organizationId: string, userId: string) {
+  const membership = await prisma.organizationMembership.findFirst({ where: { organizationId, userId, status: "active" }, select: { id: true } });
+  if (!membership) throw new PtaError("PTA_VALIDATION_ERROR", "The coordinator must belong to this organization.");
+}
+
 export async function createPtaVolunteerOpportunity(input: CreateOpportunityInput) {
   if (!input.title.trim()) throw new PtaError("PTA_VALIDATION_ERROR", "Opportunity title is required.");
   if (input.eventId) {
@@ -78,6 +83,7 @@ export async function createPtaVolunteerOpportunity(input: CreateOpportunityInpu
     const committee = await prisma.ptaCommittee.findFirst({ where: { id: input.committeeId, organizationId: input.organizationId } });
     if (!committee) throw new PtaError("PTA_COMMITTEE_NOT_FOUND", "Committee not found in this organization.");
   }
+  if (input.coordinatorUserId) await assertCoordinator(input.organizationId, input.coordinatorUserId);
 
   // The create form never sends schoolYear, so without this fallback every
   // web-created opportunity was persisted with schoolYear: null while
@@ -151,6 +157,11 @@ export async function updatePtaVolunteerOpportunity(
     const event = await prisma.event.findFirst({ where: { id: input.eventId, organizationId } });
     if (!event) throw new PtaError("PTA_EVENT_NOT_FOUND", "Event not found in this organization.");
   }
+  if (input.committeeId) {
+    const committee = await prisma.ptaCommittee.findFirst({ where: { id: input.committeeId, organizationId } });
+    if (!committee) throw new PtaError("PTA_COMMITTEE_NOT_FOUND", "Committee not found in this organization.");
+  }
+  if (input.coordinatorUserId) await assertCoordinator(organizationId, input.coordinatorUserId);
 
   const updated = await prisma.ptaVolunteerOpportunity.update({
     where: { id: opportunityId },

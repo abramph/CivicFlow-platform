@@ -21,6 +21,8 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 const sendWhatsAppMessage = vi.fn();
+const resolveOrganizationAccess = vi.fn().mockResolvedValue({ allowed: true });
+vi.mock("@/lib/subscription-gate", () => ({ resolveOrganizationAccess: (...args: unknown[]) => resolveOrganizationAccess(...args) }));
 vi.mock("@/lib/whatsapp/send", () => ({ sendWhatsAppMessage: (...args: unknown[]) => sendWhatsAppMessage(...args) }));
 
 import { POST as retry } from "@/app/api/admin/whatsapp/messages/[id]/retry/route";
@@ -157,5 +159,16 @@ describe("POST /api/admin/whatsapp/messages/[id]/cancel", () => {
 
     const response = await cancel(new Request("https://x"), params);
     expect(response.status).toBe(200);
+  });
+
+  it("refuses to resend for an organization whose subscription is suspended or ended", async () => {
+    sendWhatsAppMessage.mockReset();
+    requireSuperAdmin.mockResolvedValue({ session });
+    findUniqueWhatsAppMessage.mockResolvedValueOnce({ id: "msg-1", status: "FAILED", phone: "+15551234567", body: "Hello", organizationId: "org-1" });
+    resolveOrganizationAccess.mockResolvedValueOnce({ allowed: false, reason: "SUBSCRIPTION_PAST_DUE" });
+    const { POST } = await import("@/app/api/admin/whatsapp/messages/[id]/retry/route");
+    const res = await POST(new Request("http://localhost/x", { method: "POST" }), { params: Promise.resolve({ id: "msg-1" }) });
+    expect(res.status).toBe(400);
+    expect(sendWhatsAppMessage).not.toHaveBeenCalled();
   });
 });

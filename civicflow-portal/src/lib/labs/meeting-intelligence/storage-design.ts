@@ -25,13 +25,13 @@ export function buildMeetingArtifactObjectKey(organizationId: string, meetingId:
 
 export function computeRecordingDeletionDate(uploadedAt: Date): Date {
   const deletionDate = new Date(uploadedAt);
-  deletionDate.setDate(deletionDate.getDate() + DEFAULT_RECORDING_RETENTION_DAYS);
+  deletionDate.setUTCDate(deletionDate.getUTCDate() + DEFAULT_RECORDING_RETENTION_DAYS);
   return deletionDate;
 }
 
 export function computeArtifactDeletionDate(generatedAt: Date): Date {
   const deletionDate = new Date(generatedAt);
-  deletionDate.setDate(deletionDate.getDate() + DEFAULT_TRANSCRIPT_RETENTION_DAYS);
+  deletionDate.setUTCDate(deletionDate.getUTCDate() + DEFAULT_TRANSCRIPT_RETENTION_DAYS);
   return deletionDate;
 }
 

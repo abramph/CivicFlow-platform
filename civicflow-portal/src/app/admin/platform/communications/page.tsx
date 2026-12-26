@@ -4,6 +4,7 @@ import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime } from "@/lib/formatting";
 import { getCommunicationsOperationsSummary } from "@/lib/platform-operations/communications";
 import { Breadcrumbs, MetricValue, EmptyState } from "@/components/admin/OperationsUI";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 export default async function PlatformCommunicationsPage() {
   await requireSuperAdmin();
@@ -72,7 +73,7 @@ export default async function PlatformCommunicationsPage() {
                     {rows.map((r) => (
                       <li key={r.id} className="py-2">
                         <p className="text-slate-900">{r.errorMessage}</p>
-                        <p className="text-xs text-slate-500">{formatDateTime(r.occurredAt)}</p>
+                        <p className="text-xs text-slate-500">{formatDateTime(r.occurredAt, PLATFORM_TIME_ZONE)}</p>
                       </li>
                     ))}
                   </ul>
@@ -126,7 +127,7 @@ export default async function PlatformCommunicationsPage() {
                     {rows.map((r) => (
                       <li key={r.id} className="py-2">
                         <p className="text-slate-900">{r.errorMessage}</p>
-                        <p className="text-xs text-slate-500">{formatDateTime(r.occurredAt)}</p>
+                        <p className="text-xs text-slate-500">{formatDateTime(r.occurredAt, PLATFORM_TIME_ZONE)}</p>
                       </li>
                     ))}
                   </ul>

@@ -19,25 +19,7 @@
  * every such field must go through instead.
  */
 
-function getUtcOffsetMinutes(utcGuessMs: number, timezone: string): number {
-  const dtf = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-  const parts = dtf.formatToParts(new Date(utcGuessMs));
-  const map: Record<string, string> = {};
-  for (const part of parts) {
-    if (part.type !== "literal") map[part.type] = part.value;
-  }
-  const asUtcMs = Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day), Number(map.hour), Number(map.minute), Number(map.second));
-  return (asUtcMs - utcGuessMs) / 60_000;
-}
+import { momentFromWallClock } from "@/lib/calendar-dates";
 
 const WALL_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 /** Already an absolute instant (has a UTC/offset suffix) — e.g. what a
@@ -58,12 +40,7 @@ const ABSOLUTE_INSTANT_SUFFIX = /(Z|[+-]\d{2}:\d{2})$/;
  * `Z`/offset), which is parsed as-is and not reinterpreted through
  * `timezone` at all. A date-only wall-clock string is treated as midnight.
  *
- * DST: a wall-clock time that doesn't exist (spring-forward gap) or exists
- * twice (fall-back overlap) resolves to whatever `Intl.DateTimeFormat`
- * computes for the UTC-guess instant on the current JS engine —
- * deterministic per engine, not further disambiguated. This is a narrow,
- * documented edge case (a period/window boundary landing exactly on a DST
- * transition night); it is not solved further here.
+ * DST: see momentFromWallClock().
  */
 export function resolveOrgWallTimeToUtc(wallTime: string, timezone: string): Date {
   const trimmed = wallTime.trim();
@@ -74,10 +51,7 @@ export function resolveOrgWallTimeToUtc(wallTime: string, timezone: string): Dat
   if (!match) {
     throw new Error(`Unparseable wall-clock date/time: "${wallTime}"`);
   }
-  const [, year, month, day, hour, minute, second] = match;
-  const utcGuessMs = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour ?? "0"), Number(minute ?? "0"), Number(second ?? "0"));
-  const offsetMinutes = getUtcOffsetMinutes(utcGuessMs, timezone);
-  return new Date(utcGuessMs - offsetMinutes * 60_000);
+  return momentFromWallClock(trimmed, timezone);
 }
 
 /** Same conversion, preserving `null`/`undefined` — the common shape for

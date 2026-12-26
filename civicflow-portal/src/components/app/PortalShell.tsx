@@ -70,6 +70,8 @@ export function PortalShell({ children }: { children: ReactNode }) {
       const refreshed = await update();
       if (target.role === "MEMBER") {
         router.push(target.memberId ? "/m/dues" : "/m/my-household");
+        // The layout holds the organization's time zone.
+        router.refresh();
       } else {
         // Land on the new organization's own vertical dashboard rather than
         // refreshing whatever page happened to be open — that page may not

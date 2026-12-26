@@ -22,6 +22,18 @@ This PR makes vertical selection universal and mandatory, and completes the guid
 
 Each of the four cards (`VERTICAL_SELECTION_CARDS` in `vertical-terminology.ts`) now includes an icon, a short description, concrete examples, a one-line terminology preview (e.g. "Residents pay Assessments; a Board governs."), and the existing highlight chips — all pure data, consumed by `OrganizationOnboardingForm.tsx` which maps icon names to actual Lucide components.
 
+### Money features per card (product decision, 2026-12-18)
+
+Card copy must match `docs/financial-feature-matrix.md`: only the Church card
+mentions Giving (tithes, offerings, recurring contributions, contribution
+receipts, annual giving statements "subject to professional tax review").
+Community, PTA, Union and HOA cards mention dues (HOA: assessments; Union:
+dues and applicable assessments), fundraising, event payments and financial
+reporting — never giving or donations. The Church card must not present
+membership dues as switched on. PTA cards must not list volunteer buyouts
+until they are approved for activation. Unestra has a trial and paid plans;
+onboarding never mentions a free plan.
+
 ## Onboarding checklist (`/onboarding/checklist`)
 
 One page, vertical-aware steps computed from real data (no new models):

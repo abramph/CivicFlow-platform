@@ -100,11 +100,18 @@ export async function withApiErrorHandling(
         return jsonError(error.message, error.status);
       }
       if (error instanceof FinanceError) {
+        if (error.code) return Response.json({ ok: false, error: error.message, code: error.code }, { status: error.status });
         return jsonError(error.message, error.status);
       }
       if (error instanceof AccountDeletionError) {
         return Response.json(
-          { ok: false, error: error.message, code: error.code, blockedByOrganizations: error.blockedByOrganizations },
+          {
+            ok: false,
+            error: error.message,
+            code: error.code,
+            blockedByOrganizations: error.blockedByOrganizations,
+            failedRecurringGifts: error.failedRecurringGifts,
+          },
           { status: error.status }
         );
       }

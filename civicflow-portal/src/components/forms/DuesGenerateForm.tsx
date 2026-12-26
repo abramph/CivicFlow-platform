@@ -2,6 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 import { fieldClassName } from "@/components/forms/formStyles";
 
 export function DuesGenerateForm({
@@ -14,7 +16,8 @@ export function DuesGenerateForm({
   canWrite: boolean;
 }) {
   const router = useRouter();
-  const [form, setForm] = useState({ memberId, startDate: "", endDate: new Date().toISOString().slice(0, 10) });
+  const timeZone = useTimeZone();
+  const [form, setForm] = useState({ memberId, startDate: "", endDate: todayIn(timeZone) });
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 

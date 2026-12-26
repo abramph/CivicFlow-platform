@@ -4,13 +4,15 @@ import { getBudgetWithActuals } from "@/lib/budget";
 import { prisma } from "@/lib/prisma";
 import { SectionCard } from "@/components/app/PageChrome";
 import { PtaBudgetManager } from "@/components/labs/pta/PtaBudgetManager";
+import { todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function TreasurerBudgetPage() {
   const { organizationId, access, can } = await getPtaPageGate("budget:read");
   if (!access.available) return null;
 
   const profile = await getPtaProfile(organizationId);
-  const fiscalYear = profile?.currentSchoolYear ?? String(new Date().getFullYear());
+  const fiscalYear = profile?.currentSchoolYear ?? todayIn(await getOrganizationTimeZone(organizationId)).slice(0, 4);
 
   const [budget, categories] = await Promise.all([
     getBudgetWithActuals(organizationId, fiscalYear),

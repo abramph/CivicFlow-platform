@@ -34,6 +34,7 @@ const findManyCommittee = vi.fn().mockResolvedValue([]);
 const findFirstExpenditure = vi.fn().mockResolvedValue(null);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     category: { findMany: (...a: unknown[]) => findManyCategory(...a) },
     paymentMethodConfig: { findMany: (...a: unknown[]) => findManyPaymentMethod(...a) },
     ptaCommittee: { findMany: (...a: unknown[]) => findManyCommittee(...a) },

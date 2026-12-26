@@ -3,6 +3,7 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { PaymentReportActions } from "@/components/forms/PaymentReportActions";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { formatCurrency, formatDate, formatEnumLabel, formatPersonName } from "@/lib/formatting";
 
 const TABS = ["pending", "approved", "rejected"] as const;
@@ -30,6 +31,7 @@ export default async function PaymentReportsPage({
     Promise.all(TABS.map((tab) => prisma.paymentReport.count({ where: { organizationId, status: tab } }))),
   ]);
 
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const canReview = can("dues:write");
 
   return (
@@ -60,7 +62,7 @@ export default async function PaymentReportsPage({
           </Link>
         ))}
       </div>
-      <SectionCard title={`${formatEnumLabel(status)} Reports`} description="Approving a Membership Dues report applies it to the member's oldest outstanding charge automatically; every other category records a Contribution instead.">
+      <SectionCard title={`${formatEnumLabel(status)} Reports`} description="Approving a Membership Dues report applies it to the charge the member named, otherwise to the oldest open one. Anything above that goes to the member's other open charges and then stays as credit; every other category records a Contribution instead.">
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-slate-700">
@@ -90,7 +92,7 @@ export default async function PaymentReportsPage({
                   <td className="px-4 py-3">{formatEnumLabel(report.category)}</td>
                   <td className="px-4 py-3">{formatCurrency(report.amount)}</td>
                   <td className="px-4 py-3">{formatEnumLabel(report.paymentMethod)}</td>
-                  <td className="px-4 py-3">{formatDate(report.paymentDate)}</td>
+                  <td className="px-4 py-3">{formatDate(report.paymentDate, timeZone)}</td>
                   <td className="px-4 py-3">{report.referenceNumber || "-"}</td>
                   <td className="px-4 py-3 max-w-xs truncate">{report.note || "-"}</td>
                   <td className="px-4 py-3">

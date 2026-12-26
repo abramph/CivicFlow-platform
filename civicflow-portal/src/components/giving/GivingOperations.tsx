@@ -1,7 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { GiftAmount } from "@/components/giving/GiftAmount";
+import { formatDate, todayIn } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const METHOD_LABELS: Record<string, string> = {
   CASH: "Cash",
@@ -36,6 +39,7 @@ export function GivingOperations({
   canManageHouseholds = false,
   householdGivingEnabled = false,
   canRefund = false,
+  failedRefunds = [],
   recentProvider = [],
 }: {
   funds: { id: string; name: string }[];
@@ -49,12 +53,15 @@ export function GivingOperations({
     attribution: string;
     fundName: string;
     voided: boolean;
+    refunded: boolean;
   }[];
   canReconcile: boolean;
   households?: { id: string; name: string; members: { id: string; name: string }[] }[];
   canManageHouseholds?: boolean;
   householdGivingEnabled?: boolean;
   canRefund?: boolean;
+  /** Refunds the bank or Stripe rejected: the giver did not get this money. */
+  failedRefunds?: { id: string; amount: number; refundDate: string; contribution: string; contributionDate: string }[];
   recentProvider?: {
     id: string;
     contributionNumber: string | null;
@@ -64,12 +71,15 @@ export function GivingOperations({
      * `amount` already is the full charge. */
     totalChargedAmount: number | null;
     refundedAmount: number | null;
+    /** Sent, but not confirmed yet: can't be refunded again meanwhile. */
+    openRefundAmount: number;
     disputeStatus: string | null;
     date: string;
     attribution: string;
     fundName: string;
   }[];
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,7 +88,7 @@ export function GivingOperations({
   const [fundId, setFundId] = useState(funds[0]?.id ?? "");
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState("CHECK");
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(todayIn(timeZone));
   const [memberId, setMemberId] = useState("");
   const [contributorName, setContributorName] = useState("");
   const [anonymous, setAnonymous] = useState(false);
@@ -90,11 +100,14 @@ export function GivingOperations({
   const [correctAmount, setCorrectAmount] = useState("");
 
   const [recon, setRecon] = useState<ReconItem[] | null>(null);
-  const [stmtYear, setStmtYear] = useState(new Date().getFullYear());
+  const [stmtYear, setStmtYear] = useState(Number(todayIn(timeZone).slice(0, 4)));
   const [stmtData, setStmtData] = useState<{
+    year: number;
     exceptions: { kind: string; description: string; count: number }[];
-    statements: { id: string; subject: string; version: number; status: string; total: number }[];
+    statements: { id: string; memberId: string | null; householdId: string | null; subject: string; version: number; status: string; total: number }[];
   } | null>(null);
+  const [replacingId, setReplacingId] = useState<string | null>(null);
+  const [replaceReason, setReplaceReason] = useState("");
 
   async function record() {
     setPending(true);
@@ -133,24 +146,17 @@ export function GivingOperations({
     }
   }
 
-  async function correct(row: { id: string; amount: number; fundName: string }) {
+  async function correct(row: { id: string }) {
     setPending(true);
     setError(null);
     try {
-      const fund = funds.find((candidate) => candidate.name === row.fundName) ?? funds[0];
       const res = await fetch(`/api/giving/offline/${row.id}/correct`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           reason: correctReason.trim(),
-          corrected: {
-            fundId: fund?.id,
-            amount: Number(correctAmount),
-            method,
-            contributionDate: date,
-            memberId: memberId || null,
-            contributorName: contributorName.trim() || null,
-          },
+          // Giver, date, fund and method stay as they are on the gift.
+          corrected: { amount: Number(correctAmount) },
         }),
       });
       const data = await res.json().catch(() => null);
@@ -170,6 +176,8 @@ export function GivingOperations({
   const [refundingId, setRefundingId] = useState<string | null>(null);
   const [refundAmount, setRefundAmount] = useState("");
   const [refundReason, setRefundReason] = useState("");
+  // One key per intended refund, kept until it is answered: pressing again after a lost answer sends nothing new.
+  const refundKeys = useRef<Record<string, string>>({});
   const [adjustingId, setAdjustingId] = useState<string | null>(null);
   const [adjustFundId, setAdjustFundId] = useState("");
   const [adjustReason, setAdjustReason] = useState("");
@@ -177,26 +185,36 @@ export function GivingOperations({
   async function submitRefund(contributionId: string) {
     setPending(true);
     setError(null);
+    setNotice(null);
     try {
+      const requestKey = (refundKeys.current[contributionId] ??= crypto.randomUUID());
       const res = await fetch(`/api/giving/contributions/${contributionId}/refund`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amount: refundAmount.trim() ? Number(refundAmount) : null, reason: refundReason.trim() }),
+        body: JSON.stringify({ amount: refundAmount.trim() ? Number(refundAmount) : null, reason: refundReason.trim(), requestKey }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
         setError(data?.error || "Unable to issue the refund.");
+        router.refresh();
         return;
       }
-      setNotice(
-        data.data.marked
-          ? "Refund confirmed by the payment provider and recorded."
-          : "Refund submitted - it will be recorded when the provider confirms."
-      );
+      delete refundKeys.current[contributionId];
+      if (data.data.providerStatus === "failed" || data.data.providerStatus === "canceled") {
+        setError("The payment provider rejected this refund. Nothing was returned to the giver.");
+      } else {
+        setNotice(
+          data.data.marked
+            ? "Refund confirmed by the payment provider and recorded."
+            : "Refund submitted - it will be recorded when the provider confirms."
+        );
+      }
       setRefundingId(null);
       setRefundAmount("");
       setRefundReason("");
       router.refresh();
+    } catch {
+      setError("No answer arrived, so the refund may or may not have been sent. Press \"Issue refund\" again: it won't be sent twice.");
     } finally {
       setPending(false);
     }
@@ -230,6 +248,8 @@ export function GivingOperations({
         id: string;
         contributionNumber: string | null;
         amount: number;
+        refundedAmount: number | null;
+        providerDisputeStatus: string | null;
         date: string;
         guestName: string | null;
         guestEmail: string | null;
@@ -353,7 +373,37 @@ export function GivingOperations({
         setError(data?.error || "Unable to load statements.");
         return;
       }
-      setStmtData({ exceptions: data.data.exceptions, statements: data.data.statements });
+      setStmtData({ year, exceptions: data.data.exceptions, statements: data.data.statements });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  /** A new version from the gifts as they now stand; the old one is kept as superseded. */
+  async function replaceStatement(statement: { id: string; memberId: string | null; householdId: string | null }, year: number) {
+    setPending(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/giving/statements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          year,
+          ...(statement.householdId ? { householdId: statement.householdId } : { memberId: statement.memberId }),
+          reason: replaceReason.trim(),
+          replaces: statement.id,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || "Unable to replace the statement.");
+        return;
+      }
+      setReplacingId(null);
+      setReplaceReason("");
+      await loadStatements(year);
+      setNotice("A new version was prepared. Nothing was emailed: give it to the contributor yourself.");
     } finally {
       setPending(false);
     }
@@ -430,7 +480,7 @@ export function GivingOperations({
           </label>
           <label className="space-y-1 text-sm font-medium text-slate-900">
             <span>Date received</span>
-            <input type="date" value={date} onChange={(event) => setDate(event.target.value)} className={inputClass} />
+            <input type="date" max={todayIn(timeZone)} value={date} onChange={(event) => setDate(event.target.value)} className={inputClass} />
           </label>
           <label className="space-y-1 text-sm font-medium text-slate-900">
             <span>Member (optional)</span>
@@ -480,14 +530,16 @@ export function GivingOperations({
               <li key={row.id} className="py-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className={row.voided ? "text-slate-400 line-through" : "text-slate-800"}>
-                    {new Date(row.date).toLocaleDateString()} — {row.attribution} — {row.fundName} —{" "}
+                    {formatDate(row.date, timeZone)} — {row.attribution} — {row.fundName} —{" "}
                     {METHOD_LABELS[row.method] ?? row.method}
                     {row.contributionNumber ? <span className="ml-2 font-mono text-xs text-slate-400">{row.contributionNumber}</span> : null}
                     {row.voided ? <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs">voided</span> : null}
                   </span>
                   <span className="flex items-center gap-2">
                     <span className="font-semibold text-slate-900">{money(row.amount)}</span>
-                    {!row.voided ? (
+                    {row.refunded ? (
+                      <span className="text-xs text-amber-700">refund on record</span>
+                    ) : !row.voided ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -520,7 +572,7 @@ export function GivingOperations({
                       Void &amp; replace
                     </button>
                     <p className="w-full text-xs text-slate-500">
-                      The original entry stays on record as voided with your reason; the replacement links back to it.
+                      Only the amount changes. The original entry stays on record as voided with your reason; the replacement links back to it.
                     </p>
                   </div>
                 ) : null}
@@ -581,17 +633,60 @@ export function GivingOperations({
             {stmtData.statements.length > 0 ? (
               <ul className="divide-y divide-slate-100">
                 {stmtData.statements.map((statement) => (
-                  <li key={statement.id} className="flex items-center justify-between py-1.5 text-sm">
+                  <li key={statement.id} className="py-1.5 text-sm">
+                    <div className="flex items-center justify-between">
                     <span className={statement.status === "SUPERSEDED" ? "text-slate-400" : "text-slate-800"}>
                       {statement.subject} · v{statement.version}
                       {statement.status === "SUPERSEDED" ? " (superseded)" : ""} — {money(statement.total)}
                     </span>
-                    <a
-                      href={`/api/giving/statements/${statement.id}/download`}
-                      className="text-xs font-semibold text-emerald-700 hover:underline"
-                    >
-                      Download
-                    </a>
+                    <span className="flex items-center gap-3">
+                      {statement.status === "GENERATED" && (statement.memberId || statement.householdId) ? (
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => {
+                            setReplacingId(replacingId === statement.id ? null : statement.id);
+                            setReplaceReason("");
+                          }}
+                          className="text-xs font-semibold text-slate-700 hover:underline disabled:opacity-50"
+                        >
+                          Replace
+                        </button>
+                      ) : null}
+                      <a
+                        href={`/api/giving/statements/${statement.id}/download`}
+                        className="text-xs font-semibold text-emerald-700 hover:underline"
+                      >
+                        Download
+                      </a>
+                    </span>
+                    </div>
+                    {replacingId === statement.id ? (
+                      <form
+                        className="mt-1 flex flex-wrap items-center gap-2"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void replaceStatement(statement, stmtData.year);
+                        }}
+                      >
+                        <input
+                          required
+                          maxLength={500}
+                          value={replaceReason}
+                          onChange={(event) => setReplaceReason(event.target.value)}
+                          placeholder="Reason, for example: refund after the statement"
+                          aria-label={`Reason for replacing the statement of ${statement.subject}`}
+                          className="w-80 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                        />
+                        <button
+                          type="submit"
+                          disabled={pending || !replaceReason.trim()}
+                          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          Prepare new version
+                        </button>
+                      </form>
+                    ) : null}
                   </li>
                 ))}
               </ul>
@@ -609,6 +704,20 @@ export function GivingOperations({
           Refunds go through the payment provider and are recorded only when the provider confirms. Fund
           reclassification never moves money and leaves a permanent adjustment trail.
         </p>
+        {failedRefunds.length > 0 ? (
+          <div role="alert" className="mt-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+            <p className="font-semibold">Refunds that failed</p>
+            <p className="text-xs">The giver did not get this money back, and it is not counted as refunded. If it has not been returned since, refund it again or return it another way.</p>
+            <ul className="mt-1 list-disc pl-5">
+              {failedRefunds.map((refund) => (
+                <li key={refund.id}>
+                  {money(refund.amount)}, refunded {formatDate(refund.refundDate, timeZone)}, for contribution {refund.contribution} of{" "}
+                  {formatDate(refund.contributionDate, timeZone)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {recentProvider.length === 0 ? (
           <p className="mt-2 text-sm text-slate-600">No provider contributions yet.</p>
         ) : (
@@ -620,17 +729,21 @@ export function GivingOperations({
               // refunded through this form. Falls back to `amount` on
               // legacy rows with no totalChargedAmount.
               const refundCeiling = row.totalChargedAmount ?? row.amount;
+              const refundable = Math.max(0, refundCeiling - (row.refundedAmount ?? 0) - row.openRefundAmount);
               return (
               <li key={row.id} className="py-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-slate-800">
-                    {row.contributionNumber ?? "-"} - {new Date(row.date).toLocaleDateString()} - {row.attribution} -{" "}
+                    {row.contributionNumber ?? "-"} - {formatDate(row.date, timeZone)} - {row.attribution} -{" "}
                     {row.fundName} - <span className="font-medium">{money(row.amount)}</span>
                     {row.totalChargedAmount && row.totalChargedAmount !== row.amount ? (
                       <span className="ml-1 text-slate-500">({money(row.totalChargedAmount)} charged incl. coverage)</span>
                     ) : null}
                     {row.refundedAmount ? (
                       <span className="ml-1 text-amber-700">({money(row.refundedAmount)} refunded)</span>
+                    ) : null}
+                    {row.openRefundAmount > 0 ? (
+                      <span className="ml-1 text-amber-700">({money(row.openRefundAmount)} refund in progress)</span>
                     ) : null}
                     {row.disputeStatus ? (
                       <span className="ml-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">
@@ -670,11 +783,11 @@ export function GivingOperations({
                     <input
                       type="number"
                       min={0.01}
-                      max={refundCeiling - (row.refundedAmount ?? 0)}
+                      max={refundable}
                       step="0.01"
                       value={refundAmount}
                       onChange={(event) => setRefundAmount(event.target.value)}
-                      placeholder={`Blank = full remaining (${money(refundCeiling - (row.refundedAmount ?? 0))})`}
+                      placeholder={`Blank = full remaining (${money(refundable)})`}
                       className="w-64 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
                     />
                     <input
@@ -756,9 +869,9 @@ export function GivingOperations({
                 <li key={guest.id} className="py-2 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-slate-800">
-                      {new Date(guest.date).toLocaleDateString()} · {guest.guestName || "(no name)"}
+                      {formatDate(guest.date, timeZone)} · {guest.guestName || "(no name)"}
                       {guest.guestEmail ? ` · ${guest.guestEmail}` : ""} · {guest.fundName} —{" "}
-                      <span className="font-medium">{money(guest.amount)}</span>
+                      <span className="font-medium"><GiftAmount gift={guest} /></span>
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-xs font-semibold ${

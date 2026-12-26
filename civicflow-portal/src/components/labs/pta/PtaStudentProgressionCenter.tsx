@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const STATUS_LABELS: Record<string, string> = {
   PREPARING: "Preparing",
@@ -94,6 +96,7 @@ export function PtaStudentProgressionCenter({
   targetClassrooms: ClassroomOption[];
   history: { id: string; fromYearLabel: string; toYearLabel: string; status: string }[];
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -484,7 +487,7 @@ export function PtaStudentProgressionCenter({
               <div className="flex gap-1">
                 <dt className="font-medium">Published:</dt>
                 <dd>
-                  {new Date(activeBatch.publishedAt).toLocaleString()}
+                  {formatDateTime(activeBatch.publishedAt, timeZone)}
                   {activeBatch.publishedByEmail ? ` by ${activeBatch.publishedByEmail}` : ""}
                 </dd>
               </div>

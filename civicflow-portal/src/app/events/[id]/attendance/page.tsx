@@ -3,9 +3,11 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatEnumLabel, formatPersonName } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EventAttendancePage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId } = await requirePermission("attendance:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const [event, rows] = await Promise.all([
     prisma.event.findFirst({ where: { id, organizationId } }),
@@ -35,7 +37,7 @@ export default async function EventAttendancePage({ params }: { params: Promise<
       <div className="grid gap-4 md:grid-cols-3">
         <StatCard label="Records" value={rows.length} />
         <StatCard label="Present / Virtual" value={rows.filter((row) => ["PRESENT", "VIRTUAL"].includes(row.attendanceStatus)).length} />
-        <StatCard label="Event Start" value={formatDateTime(event.startAt)} />
+        <StatCard label="Event Start" value={formatDateTime(event.startAt, timeZone)} />
       </div>
       <SectionCard title="Event Attendance" description="Members recorded against this event.">
         <div className="overflow-x-auto">
@@ -46,7 +48,7 @@ export default async function EventAttendancePage({ params }: { params: Promise<
             <tbody>
               {rows.length === 0 ? <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-600">No attendance for this event.</td></tr> : rows.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.meetingDate)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.meetingDate, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900"><Link href={`/members/${row.member.id}`} className="font-semibold text-emerald-700 hover:underline">{formatPersonName(row.member)}</Link></td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.attendanceStatus)}</td>
                   <td className="px-4 py-3 text-slate-900"><Link href={`/attendance/${row.id}`} className="text-emerald-700 hover:underline">View</Link></td>

@@ -1,3 +1,4 @@
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import type { CommunicationCampaign, CommunicationCampaignChannel, Prisma } from "@prisma/client";
 import { createAuditEvent } from "@/lib/audit";
 import { buildMemberWhere, parseMemberFilters } from "@/lib/member-filters";
@@ -81,7 +82,7 @@ export async function resolveCommunicationRecipients(organizationId: string, fil
   } else if (selector === "manual") {
     where = { organizationId, id: { in: filter.memberIds ?? [] } };
   } else if (selector === "filtered" && filter.memberFilters) {
-    where = buildMemberWhere(organizationId, parseMemberFilters(filter.memberFilters));
+    where = buildMemberWhere(organizationId, parseMemberFilters(filter.memberFilters), await getOrganizationTimeZone(organizationId));
   } else if (selector === "outstanding_dues") {
     where = {
       organizationId,

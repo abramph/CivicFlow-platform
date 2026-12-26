@@ -130,14 +130,14 @@ describe("getSmsEntitlement", () => {
     expect(result.code).toBe("BILLING_REQUIRED");
   });
 
-  it("allows an org with the add-on active and a past_due subscription", async () => {
+  it("allows an org with the add-on active and a past_due subscription within its grace period", async () => {
     findUniqueSmsSettings.mockResolvedValueOnce({
       smsAddOnActive: true,
       smsMonthlyLimit: 1000,
       smsUsedThisPeriod: 10,
       smsBillingPeriodEnd: new Date(Date.now() + 100_000),
     });
-    findFirstSubscription.mockResolvedValueOnce({ status: "past_due" });
+    findFirstSubscription.mockResolvedValueOnce({ status: "past_due", graceEndsAt: new Date(Date.now() + 86_400_000) });
     const result = await getSmsEntitlement("org-a");
     expect(result.allowed).toBe(true);
     expect(result.remaining).toBe(990);

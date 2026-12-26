@@ -1,4 +1,6 @@
+import { owedCents } from "@/lib/dues-money";
 import type { MembershipStatus, Prisma } from "@prisma/client";
+import { addDays, addYears, calendarDay, inDays, todayIn, yearsBetween } from "@/lib/calendar-dates";
 
 export const memberSortOptions = [
   { value: "lastName", label: "Last name" },
@@ -116,26 +118,21 @@ export function buildMemberOrderBy(sort: string): Prisma.OrgMemberOrderByWithRel
   }
 }
 
-export function buildMemberWhere(organizationId: string, filters: ParsedMemberFilters): Prisma.OrgMemberWhereInput {
+export function buildMemberWhere(organizationId: string, filters: ParsedMemberFilters, timeZone: string): Prisma.OrgMemberWhereInput {
   const validStatuses: MembershipStatus[] = ["active", "inactive", "deactivated", "pending", "retired", "suspended", "terminated"];
   const validMembershipStatus = validStatuses.includes(filters.membershipStatus as MembershipStatus)
     ? (filters.membershipStatus as MembershipStatus)
     : null;
 
-  const today = new Date();
-  const dobRange: Prisma.DateTimeNullableFilter = {};
-  if (filters.ageMin && !Number.isNaN(Number(filters.ageMin))) {
-    dobRange.lte = new Date(today.getFullYear() - Number(filters.ageMin), today.getMonth(), today.getDate());
-  }
-  if (filters.ageMax && !Number.isNaN(Number(filters.ageMax))) {
-    dobRange.gte = new Date(today.getFullYear() - Number(filters.ageMax) - 1, today.getMonth(), today.getDate() + 1);
-  }
-  if (filters.dobStart) dobRange.gte = new Date(`${filters.dobStart}T00:00:00.000Z`);
-  if (filters.dobEnd) dobRange.lte = new Date(`${filters.dobEnd}T23:59:59.999Z`);
-
-  const joinDateRange: Prisma.DateTimeNullableFilter = {};
-  if (filters.joinStart) joinDateRange.gte = new Date(`${filters.joinStart}T00:00:00.000Z`);
-  if (filters.joinEnd) joinDateRange.lte = new Date(`${filters.joinEnd}T23:59:59.999Z`);
+  const today = todayIn(timeZone);
+  const age = (value: string) => (value && !Number.isNaN(Number(value)) ? Math.min(Math.max(Math.trunc(Number(value)), 0), 200) : null);
+  const [ageMin, ageMax] = [age(filters.ageMin), age(filters.ageMax)];
+  const bornFrom = filters.dobStart || (ageMax === null ? null : addDays(addYears(today, -ageMax - 1), 1));
+  const bornTo = filters.dobEnd || (ageMin === null ? null : addYears(today, -ageMin));
+  const days = [
+    ...(inDays("dateOfBirth", bornFrom, bornTo, timeZone).AND ?? []),
+    ...(inDays("joinDate", filters.joinStart, filters.joinEnd, timeZone).AND ?? []),
+  ];
 
   return {
     organizationId,
@@ -159,8 +156,7 @@ export function buildMemberWhere(organizationId: string, filters: ParsedMemberFi
     ...(filters.country ? { country: { contains: filters.country, mode: "insensitive" } } : {}),
     ...(filters.gender ? { gender: { contains: filters.gender, mode: "insensitive" } } : {}),
     ...(filters.duesCategoryId ? { membershipCategory: { standardDuesCategoryId: filters.duesCategoryId } } : {}),
-    ...(Object.keys(dobRange).length ? { dateOfBirth: dobRange } : {}),
-    ...(Object.keys(joinDateRange).length ? { joinDate: joinDateRange } : {}),
+    ...(days.length ? { AND: days } : {}),
     ...(filters.hasEmail === "yes" ? { email: { not: null } } : filters.hasEmail === "no" ? { email: null } : {}),
     ...(filters.hasPhone === "yes" ? { phone: { not: null } } : filters.hasPhone === "no" ? { phone: null } : {}),
     ...(filters.hasOutstandingDues === "yes" ? { duesCharges: { some: { status: { in: ["PENDING", "PARTIAL"] } } } } : {}),
@@ -204,19 +200,13 @@ export function hasActiveMemberFilters(filters: ParsedMemberFilters) {
   );
 }
 
-export function calculateAge(dateOfBirth: Date | null | undefined, asOfDate = new Date()) {
-  if (!dateOfBirth) return "";
-  let age = asOfDate.getFullYear() - dateOfBirth.getFullYear();
-  const monthDelta = asOfDate.getMonth() - dateOfBirth.getMonth();
-  if (monthDelta < 0 || (monthDelta === 0 && asOfDate.getDate() < dateOfBirth.getDate())) age -= 1;
-  return age;
+export function calculateAge(dateOfBirth: Date | null | undefined, timeZone: string, asOfDay = todayIn(timeZone)) {
+  return dateOfBirth ? yearsBetween(calendarDay(dateOfBirth, timeZone), asOfDay) : "";
 }
 
 export function calculateMemberOutstandingDues(member: Pick<MemberExportRow, "duesCharges">) {
-  return member.duesCharges.reduce((sum, charge) => {
-    const adjustments = charge.adjustments.reduce((adjustmentSum, adjustment) => adjustmentSum + Number(adjustment.amount), 0);
-    return sum + Math.max(0, Number(charge.amountDue) - Number(charge.amountPaid) - adjustments);
-  }, 0);
+  // The query above reads open charges only.
+  return member.duesCharges.reduce((sum, charge) => sum + owedCents({ ...charge, status: "PENDING" }), 0) / 100;
 }
 
 export function describeMemberFilters(filters: ParsedMemberFilters) {

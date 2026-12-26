@@ -3,6 +3,8 @@ import { FinanceError } from "@/lib/finance-errors";
 import { ensureContributionsEnabled } from "./module";
 import { logGivingEvent } from "./telemetry";
 import { resolveCoverageSplit } from "./processing-cost-coverage";
+import { storedDayOf } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-B — one-time giving checkout validation + the webhook-side
@@ -106,6 +108,8 @@ export interface RecordGivingInput {
    * coverage — the pre-CONNECT-F behavior, unchanged. */
   baseAmountCents?: number | null;
   coverageAmountCents?: number | null;
+  /** When the money was paid (Stripe's own time); now, when it isn't known. */
+  paidAt?: Date | null;
 }
 
 export type RecordGivingResult =
@@ -144,9 +148,14 @@ export async function recordGivingContribution(input: RecordGivingInput): Promis
   const reference = input.providerPaymentIntentId ?? input.providerSessionId;
   const existing = await prisma.contribution.findFirst({
     where: { organizationId: input.organizationId, providerPaymentIntentId: reference },
-    select: { id: true },
+    select: { id: true, pledgeId: true },
   });
   if (existing) {
+    if (existing.pledgeId) {
+      // An earlier attempt may have stopped after recording the money.
+      const { markFulfilledIfComplete } = await import("./pledges");
+      await markFulfilledIfComplete(input.organizationId, existing.pledgeId);
+    }
     logGivingEvent("GIVING_PAYMENT_DUPLICATE_IGNORED", { organizationId: input.organizationId, contributionId: existing.id });
     return { outcome: "DUPLICATE", contributionId: existing.id };
   }
@@ -170,6 +179,7 @@ export async function recordGivingContribution(input: RecordGivingInput): Promis
   const anonymityMode = input.anonymityMode === "PUBLICLY_ANONYMOUS" ? "PUBLICLY_ANONYMOUS" : "NONE";
 
   const { withContributionNumber } = await import("./contribution-numbers");
+  const timeZone = await getOrganizationTimeZone(input.organizationId);
   const contribution = await withContributionNumber(input.organizationId, (contributionNumber) =>
     prisma.contribution.create({
       data: {
@@ -183,7 +193,7 @@ export async function recordGivingContribution(input: RecordGivingInput): Promis
         processingCostCoverageAmount: coverageAmountCents > 0 ? coverageAmountCents / 100 : null,
         totalChargedAmount: input.amountTotalCents / 100,
         currency: input.currency.toUpperCase(),
-        contributionDate: new Date(),
+        contributionDate: storedDayOf(input.paidAt ?? new Date(), timeZone),
         paymentMethod: "STRIPE",
         source: "MEMBER_PROFILE",
         providerPaymentIntentId: reference,

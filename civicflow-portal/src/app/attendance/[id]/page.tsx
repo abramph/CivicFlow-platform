@@ -2,9 +2,11 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatEnumLabel, formatPersonName, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function AttendanceDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId } = await requirePermission("attendance:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const row = await prisma.attendanceRecord.findFirst({
     where: { id, organizationId },
@@ -29,13 +31,13 @@ export default async function AttendanceDetailPage({ params }: { params: Promise
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Member" value={formatPersonName(row.member)} />
         <StatCard label="Status" value={formatEnumLabel(row.attendanceStatus)} />
-        <StatCard label="Meeting Date" value={formatDateTime(row.meetingDate)} />
+        <StatCard label="Meeting Date" value={formatDateTime(row.meetingDate, timeZone)} />
         <StatCard label="Event" value={row.event?.title ?? formatText(row.meetingTitle, "General meeting")} />
       </div>
       <SectionCard title="Times and Notes" description="Optional check-in, check-out, and notes for this attendance record.">
         <div className="grid gap-4 md:grid-cols-2">
-          <StatCard label="Check-in" value={formatDateTime(row.checkInTime)} />
-          <StatCard label="Check-out" value={formatDateTime(row.checkOutTime)} />
+          <StatCard label="Check-in" value={formatDateTime(row.checkInTime, timeZone)} />
+          <StatCard label="Check-out" value={formatDateTime(row.checkOutTime, timeZone)} />
         </div>
         {row.notes ? <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4"><p className="text-sm font-medium text-slate-950">Notes</p><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-800">{row.notes}</p></div> : null}
       </SectionCard>

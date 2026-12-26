@@ -1,4 +1,7 @@
 import { Prisma, type ReimbursementStatus } from "@prisma/client";
+import { inDays } from "@/lib/calendar-dates";
+import { getIncome, spentCents } from "@/lib/income";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { FinanceError } from "@/lib/finance-errors";
@@ -442,17 +445,12 @@ async function correctPaidReimbursement(input: TransitionReimbursementInput, exi
  * the reimbursement pipeline state. Voided/reversed reimbursements' linked
  * Expenditure is voided too, so `voidedAt: null` already excludes them —
  * no separate accounting needed here. */
-export async function getFinanceSummary(organizationId: string, window: { start: Date; end: Date } | null) {
-  const dateFilter = window ? { gte: window.start, lt: window.end } : undefined;
-  const [contributionSum, expenditureSum, pending, approvedUnpaid] = await Promise.all([
-    prisma.contribution.aggregate({
-      where: { organizationId, voidedAt: null, ...(dateFilter ? { contributionDate: dateFilter } : {}) },
-      _sum: { amount: true },
-    }),
-    prisma.expenditure.aggregate({
-      where: { organizationId, voidedAt: null, ...(dateFilter ? { date: dateFilter } : {}) },
-      _sum: { amount: true },
-    }),
+export async function getFinanceSummary(organizationId: string, window: { firstDay: string; lastDay: string } | null) {
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const [from, to] = [window?.firstDay, window?.lastDay];
+  const [income, spending, pending, approvedUnpaid] = await Promise.all([
+    getIncome(organizationId, { from, to, timeZone }),
+    spentCents({ organizationId, ...inDays("date", from, to, timeZone) }),
     prisma.reimbursementRequest.aggregate({
       where: { organizationId, status: { in: ["SUBMITTED", "UNDER_REVIEW"] } },
       _sum: { amount: true },
@@ -465,8 +463,11 @@ export async function getFinanceSummary(organizationId: string, window: { start:
     }),
   ]);
   return {
-    contributionsTotal: Number(contributionSum._sum.amount ?? 0),
-    expendituresTotal: Number(expenditureSum._sum.amount ?? 0),
+    incomeTotal: income.totalCents / 100,
+    contributionsTotal: income.giftsCents / 100,
+    duesTotal: income.duesCents / 100,
+    volunteerBuyoutsTotal: income.buyoutCents / 100,
+    expendituresTotal: spending / 100,
     pendingReimbursements: { count: pending._count, total: Number(pending._sum.amount ?? 0) },
     approvedUnpaidReimbursements: { count: approvedUnpaid._count, total: Number(approvedUnpaid._sum.amount ?? 0) },
   };

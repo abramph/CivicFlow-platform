@@ -13,6 +13,8 @@ const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: { findUnique: async () => ({ primaryVertical: "CHURCH" }) },
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     fund: { findFirst: (...a: unknown[]) => findFirstFund(...a) },
     campaign: { findFirst: (...a: unknown[]) => findFirstCampaign(...a) },
@@ -23,7 +25,8 @@ vi.mock("@/lib/prisma", () => ({
       update: (...a: unknown[]) => updatePledgeRow(...a),
       aggregate: (...a: unknown[]) => aggregatePledges(...a),
     },
-    contribution: { aggregate: (...a: unknown[]) => aggregateContributions(...a) },
+    // No refunded gifts here (see refunds-in-totals.integration.test.ts).
+    contribution: { aggregate: (...a: unknown[]) => aggregateContributions(...a), findMany: async () => [] },
   },
 }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...args: unknown[]) => createAuditEvent(...args) }));

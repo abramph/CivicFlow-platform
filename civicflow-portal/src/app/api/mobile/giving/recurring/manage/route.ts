@@ -1,5 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
-import { requireMobileMembership } from "@/lib/mobile-auth";
+import { requireMobileAuth, requireMobileMembership } from "@/lib/mobile-auth";
 import {
   cancelSchedule,
   changeAmount,
@@ -8,6 +8,7 @@ import {
   retryFailedPayment,
   setProcessingCostCoverage,
 } from "@/lib/giving/recurring-self-service";
+import { requireRateLimit } from "@/lib/rate-limit";
 import { parseJsonBody, z } from "@/lib/validation";
 
 const bodySchema = z.object({
@@ -29,6 +30,22 @@ const bodySchema = z.object({
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const input = await parseJsonBody(request, bodySchema);
+
+    // Stopping a gift needs only the person who set it up: not an active plan,
+    // not a current membership. Ownership is checked in the lib.
+    if (input.action === "cancel") {
+      const { userId } = await requireMobileAuth(request);
+      const rateLimited = await requireRateLimit({ scope: "api:mobile:giving:recurring-cancel", request, limit: 20, windowMs: 60_000, key: userId });
+      if (rateLimited) return rateLimited;
+      await cancelSchedule({
+        organizationId: input.organizationId,
+        contributorUserId: userId,
+        scheduleId: input.scheduleId,
+        reason: input.reason ?? null,
+      });
+      return Response.json({ ok: true });
+    }
+
     const { session: mobileSession, organizationId } = await requireMobileMembership(request, input.organizationId);
     const base = { organizationId, contributorUserId: mobileSession.userId, scheduleId: input.scheduleId };
 
@@ -38,9 +55,6 @@ export async function POST(request: Request) {
         break;
       case "resume":
         await resumeSchedule(base);
-        break;
-      case "cancel":
-        await cancelSchedule({ ...base, reason: input.reason ?? null });
         break;
       case "change-amount": {
         if (!input.amount) return Response.json({ ok: false, error: "An amount is required." }, { status: 400 });

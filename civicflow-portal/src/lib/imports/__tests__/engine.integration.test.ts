@@ -260,6 +260,29 @@ describe.skipIf(!RUN_INTEGRATION)("Resumable Import Program engine — real Post
     expect(await prisma.orgMember.count({ where: { organizationId: orgBId, firstName: { startsWith: "Interrupted" } } })).toBe(6);
   });
 
+  it("an update row can only change a member of the importing organization", async () => {
+    const victim = await prisma.orgMember.create({ data: { organizationId: orgBId, firstName: "OtherOrg", lastName: "Untouched" } });
+    const batch = await makeBatch(orgAId);
+    await prisma.importRow.create({
+      data: {
+        batchId: batch.id,
+        organizationId: orgAId,
+        rowNumber: 2,
+        rawData: {},
+        normalizedData: normalizedRow("Overwritten"),
+        fingerprint: "fp-cross-org",
+        status: "UPDATE_AVAILABLE",
+        decision: "UPDATE_EXISTING",
+        matchedRecordId: victim.id,
+      },
+    });
+    await runToEnd(batch.id, orgAId);
+    const row = await prisma.importRow.findFirstOrThrow({ where: { batchId: batch.id } });
+    expect(row.status).toBe("FAILED");
+    const after = await prisma.orgMember.findUniqueOrThrow({ where: { id: victim.id } });
+    expect([after.firstName, after.lastName]).toEqual(["OtherOrg", "Untouched"]);
+  });
+
   it("ordinary members never use administrator seats", async () => {
     const { getAdminSeatSummary } = await import("@/lib/admin-seats");
     const before = await getAdminSeatSummary(orgAId);

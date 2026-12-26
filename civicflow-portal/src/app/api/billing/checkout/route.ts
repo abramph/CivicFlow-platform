@@ -47,9 +47,9 @@ export async function POST(req: Request) {
       prisma.subscription.findFirst({
         where: {
           organizationId,
-          status: { in: ["active", "trialing", "past_due"] },
+          status: { in: ["active", "trialing", "past_due", "unpaid"] },
         },
-        select: { id: true },
+        select: { id: true, status: true },
       }),
     ]);
 
@@ -60,17 +60,20 @@ export async function POST(req: Request) {
     // Orgs with an active Stripe subscription must use the billing portal to
     // change plans — creating a new checkout session would produce a duplicate
     // subscription in Stripe.
+    // A suspended subscription (payment outstanding) is restored by paying
+    // it in the portal, never by starting a second one.
     if (activeSubscription) {
       throw new ValidationError(
-        "Your organization already has an active subscription. Use the billing portal to change or cancel your plan."
+        activeSubscription.status === "past_due" || activeSubscription.status === "unpaid"
+          ? "Your subscription has a payment outstanding. Use the billing portal to update your payment method and restore access."
+          : "Your organization already has an active subscription. Use the billing portal to change or cancel your plan."
       );
     }
 
+    // No subscription is running (trial, trial ended, or the last one ended):
+    // Organization.plan may still name the plan that ended, which must not
+    // stop the organization subscribing to it again.
     const plan = cloudPlanIdFor(resolvePricingVertical(org.primaryVertical), body.interval ?? "month");
-
-    if (org.plan === plan) {
-      throw new ValidationError("Your organization is already on this plan.");
-    }
 
     const priceId = priceIdForPlan(plan);
 

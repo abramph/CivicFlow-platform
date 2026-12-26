@@ -13,8 +13,11 @@ const countContributions = vi.fn();
 const saasSubscriptionUpsert = vi.fn();
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: { findUnique: async () => ({ primaryVertical: "CHURCH" }) },
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     fund: { findFirst: (...a: unknown[]) => findFirstFund(...a) },
     contributionProgram: { findFirst: (...a: unknown[]) => findFirstProgram(...a) },
@@ -24,15 +27,18 @@ vi.mock("@/lib/prisma", () => ({
       findMany: vi.fn().mockResolvedValue([]),
       create: (...a: unknown[]) => createSchedule(...a),
       update: (...a: unknown[]) => updateSchedule(...a),
+      updateMany: async (...a: unknown[]) => (updateSchedule(...a), { count: 1 }),
     },
     contribution: {
       findFirst: (...a: unknown[]) => findFirstContribution(...a),
       create: (...a: unknown[]) => createContribution(...a),
       count: (...a: unknown[]) => countContributions(...a),
     },
+    auditEvent: { findMany: async () => [] },
     subscription: { upsert: (...a: unknown[]) => saasSubscriptionUpsert(...a), updateMany: (...a: unknown[]) => saasSubscriptionUpsert(...a) },
-  },
-}));
+  };
+  return { prisma };
+});
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...args: unknown[]) => createAuditEvent(...args) }));
 
 import { stripeIntervalFor } from "@/lib/giving/giving-stripe";

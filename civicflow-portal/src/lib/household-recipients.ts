@@ -126,3 +126,15 @@ export async function phoneBelongsToCurrentContact(organizationId: string, membe
   const wanted = normalizeToE164(phone);
   return Boolean(wanted) && adults.some((adult) => adult.phone && normalizeToE164(adult.phone) === wanted);
 }
+
+/**
+ * One e-mail per address. True when at least one really left. Throws only when
+ * every address failed: a retry would repeat it for those who already have it.
+ */
+export async function sendToAll(addresses: string[], send: (to: string) => Promise<{ sent: boolean } | undefined>): Promise<boolean> {
+  const results = await Promise.allSettled(addresses.map(send));
+  if (results.some((result) => result.status === "fulfilled" && result.value?.sent)) return true;
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+  return false;
+}

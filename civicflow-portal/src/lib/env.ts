@@ -96,6 +96,8 @@ const serverEnvSchema = z.object({
   RATE_LIMIT_REDIS_URL: z.string().url().optional(),
   RATE_LIMIT_REDIS_TOKEN: z.string().optional(),
   ENABLE_EMAIL_SEND: z.string().optional(),
+  // "false" refuses every new card checkout for dues, for all organizations.
+  // Absent: card dues stay possible, except for PTA organizations (card-dues.ts).
   CRON_SECRET: z.string().optional(),
   // Platform-wide kill-switch for the PTA/PTO Volunteer Requirements & Buyout
   // feature (docs/pta-volunteer-hours.md). Checked before any per-org
@@ -287,6 +289,12 @@ export function getServerEnv(): ServerEnv {
 export function isEmailSendEnabled() {
   const env = getServerEnv();
   return env.ENABLE_EMAIL_SEND === "1" || env.ENABLE_EMAIL_SEND === "true";
+}
+
+/** Absent or "true"/"1" allows them; any other value refuses, so a typing mistake never opens them. */
+export function isCardDuesEnabled() {
+  const value = process.env.CARD_DUES_ENABLED?.trim().toLowerCase();
+  return !value || value === "1" || value === "true";
 }
 
 /**

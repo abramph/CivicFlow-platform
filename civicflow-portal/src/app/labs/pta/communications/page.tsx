@@ -5,11 +5,13 @@ import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { StatusPill, EmptyState } from "@/components/admin/OperationsUI";
 import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_TONE: Record<string, string> = { DRAFT: "unknown", SCHEDULED: "info", SENT: "healthy", FAILED: "critical" };
 
 export default async function PtaCommunicationsPage() {
   const { organizationId, access } = await getPtaPageGate("pta:announcements:publish");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -54,7 +56,7 @@ export default async function PtaCommunicationsPage() {
                   <Link href={`/communications/campaigns/${c.id}`} className="font-semibold text-emerald-700 hover:underline">
                     {c.title}
                   </Link>
-                  <p className="text-slate-600">{c.channel} · {formatDateTime(c.createdAt)}</p>
+                  <p className="text-slate-600">{c.channel} · {formatDateTime(c.createdAt, timeZone)}</p>
                 </div>
                 <StatusPill status={STATUS_TONE[c.status] ?? "unknown"} label={c.status} />
               </li>

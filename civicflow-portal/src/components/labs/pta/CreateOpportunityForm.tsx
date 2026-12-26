@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatDateTime } from "@/lib/formatting";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 export interface SelectableEvent {
   id: string;
@@ -11,6 +12,7 @@ export interface SelectableEvent {
 }
 
 export function CreateOpportunityForm({ events = [] }: { events?: SelectableEvent[] }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -73,7 +75,7 @@ export function CreateOpportunityForm({ events = [] }: { events?: SelectableEven
             <option value="">No linked event</option>
             {events.map((e) => (
               <option key={e.id} value={e.id}>
-                {e.title}{e.startAt ? ` — ${formatDateTime(e.startAt)}` : ""}
+                {e.title}{e.startAt ? ` — ${formatDateTime(e.startAt, timeZone)}` : ""}
               </option>
             ))}
           </select>

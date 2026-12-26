@@ -23,6 +23,16 @@ export type CloudPlanId =
   | "union_monthly"
   | "union_annual";
 export type LegacyPlanId = "free" | "essential" | "elite";
+
+/**
+ * Unestra has a trial and paid plans, and no free plan. The stored value
+ * "free" (Organization.plan's database default) is kept only as the marker
+ * for "no paid plan in effect": an organization in its trial, one whose
+ * trial ended, or one whose subscription is suspended. It grants nothing and
+ * is never shown to customers as a plan. (Renaming the stored value would
+ * need a data migration and would break a rollback, so it stays.)
+ */
+export const NO_PLAN = "free" as const;
 export type PlanId = CloudPlanId | LegacyPlanId;
 export type BillingInterval = "month" | "year";
 
@@ -70,7 +80,7 @@ export interface PlanConfig {
   /** null for legacy plans that don't belong to a pricing vertical. */
   vertical: PricingVertical | null;
   /** null for legacy plans (their id already encodes no interval) or the
-   * free plan (no billing interval at all). */
+   * no-plan marker (no billing interval at all). */
   interval: BillingInterval | null;
   monthlyPriceCents: number;
   yearlyPriceCents: number;
@@ -185,8 +195,8 @@ export const CLOUD_PLANS: Record<CloudPlanId, PlanConfig> = {
 const LEGACY_PLANS: Record<LegacyPlanId, PlanConfig> = {
   free: {
     id: "free",
-    name: "Free",
-    description: "Internal state — no public free plan.",
+    name: "No active subscription",
+    description: "No paid plan is in effect: the trial has ended or the subscription is suspended or ended. Unestra has no free plan.",
     vertical: null,
     interval: null,
     monthlyPriceCents: 0,
@@ -301,4 +311,11 @@ export function planRank(planId: string): number {
 export function isPaidPlan(planId: string): boolean {
   if (planId in CLOUD_PLANS) return true;
   return planId === "essential" || planId === "elite";
+}
+
+/** A stored plan id as people should read it. The no-plan marker reads
+ * "No active subscription", never "Free"; an unknown id is shown as stored. */
+export function planLabel(planId: string | null | undefined): string {
+  if (!planId) return PLANS[NO_PLAN].name;
+  return PLANS[planId as PlanId]?.name ?? planId;
 }

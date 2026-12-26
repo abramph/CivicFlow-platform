@@ -1,5 +1,10 @@
 # Unestra for PTA — Volunteer Hour Requirements, Buyouts & Reporting: Release Notes
 
+> **Status, 2026-12-18:** volunteer buyouts are **not yet approved for
+> activation** and are currently off. They need a separate approval before
+> any organization can use them, and they must not be advertised as
+> available until then. See `docs/financial-feature-matrix.md`.
+
 **Status: complete, on branch `feature/pta-volunteer-hours`, not merged, not deployed, not enabled for any organization.** These notes describe what ships once this branch is merged and deployed and an organization explicitly turns the feature on — see `docs/pta-volunteer-hours-rollout-runbook.md` for how that happens.
 
 ## What's new

@@ -1,4 +1,6 @@
 import type { DuesAdjustment } from "@prisma/client";
+import { lockDuesAccount } from "@/lib/dues-ledger";
+import { owedCents } from "@/lib/dues-money";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
@@ -45,6 +47,8 @@ export async function createDuesAdjustment(
   }
 
   const adjustment = await prisma.$transaction(async (tx) => {
+    // Fault 7: a payment or another adjustment saved at the same time is counted below.
+    await lockDuesAccount(tx, { organizationId, memberId: member.id });
     const row = await tx.duesAdjustment.create({
       data: {
         organizationId,
@@ -59,14 +63,10 @@ export async function createDuesAdjustment(
     });
 
     if (charge) {
-      const existingAdjustmentTotal = charge.adjustments.reduce((sum, item) => sum + Number(item.amount), 0);
-      const nextBalance = Number(charge.amountDue) - Number(charge.amountPaid) - existingAdjustmentTotal - input.amount;
-      await tx.duesCharge.update({
-        where: { id: charge.id },
-        data: {
-          status: nextBalance <= 0 && input.adjustmentType === "WAIVER" ? "WAIVED" : nextBalance <= 0 ? "PAID" : charge.status,
-        },
-      });
+      const current = await tx.duesCharge.findFirstOrThrow({ where: { id: charge.id, organizationId }, include: { adjustments: { select: { amount: true } } } });
+      if (owedCents({ ...current, status: "PENDING" }) === 0) {
+        await tx.duesCharge.update({ where: { id: charge.id }, data: { status: input.adjustmentType === "WAIVER" ? "WAIVED" : "PAID" } });
+      }
     }
 
     return row;

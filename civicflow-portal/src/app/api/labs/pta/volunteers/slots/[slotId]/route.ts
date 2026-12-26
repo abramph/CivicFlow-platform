@@ -1,12 +1,13 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePtaAccess } from "@/lib/labs/pta/guard";
 import { updatePtaVolunteerSlot, deletePtaVolunteerSlot } from "@/lib/labs/pta/volunteers";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, readMoments, z } from "@/lib/validation";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const bodySchema = z.object({
   label: z.string().nullable().optional(),
-  startAt: z.coerce.date().nullable().optional(),
-  endAt: z.coerce.date().nullable().optional(),
+  startAt: momentText.nullable().optional(),
+  endAt: momentText.nullable().optional(),
   capacity: z.number().int().min(1).optional(),
   minNeeded: z.number().int().min(0).nullable().optional(),
   defaultCreditedMinutes: z.number().int().min(0).nullable().optional(),
@@ -18,7 +19,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sl
   return withApiErrorHandling(async () => {
     const { organizationId, session } = await requirePtaAccess("pta:volunteers:manage");
     const { slotId } = await params;
-    const input = await parseJsonBody(request, bodySchema);
+    const typed = await parseJsonBody(request, bodySchema);
+    const input = readMoments(typed, ["startAt", "endAt"], await getOrganizationTimeZone(organizationId));
     const slot = await updatePtaVolunteerSlot(organizationId, slotId, input, session.userId, session.userEmail);
     return Response.json({ ok: true, data: slot });
   });

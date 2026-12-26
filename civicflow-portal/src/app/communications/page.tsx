@@ -3,9 +3,11 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatEnumLabel, formatPersonName, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function CommunicationsPage() {
   const { organizationId } = await requirePermission("communications:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const rows = await prisma.communicationLog.findMany({
     where: { organizationId },
     orderBy: [{ communicationDate: "desc" }, { createdAt: "desc" }],
@@ -47,7 +49,7 @@ export default async function CommunicationsPage() {
                 <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-600">No communications logged yet.</td></tr>
               ) : rows.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.communicationDate)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.communicationDate, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.communicationType)} / {formatEnumLabel(row.direction)}</td>
                   <td className="px-4 py-3 text-slate-900">
                     <Link href={`/communications/${row.id}`} className="font-semibold text-emerald-700 hover:underline">
@@ -57,7 +59,7 @@ export default async function CommunicationsPage() {
                     {row.event ? <p className="text-xs text-slate-700">Event: {row.event.title}</p> : null}
                   </td>
                   <td className="px-4 py-3 text-slate-900">{row.member ? formatPersonName(row.member) : "No member"}</td>
-                  <td className="px-4 py-3 text-slate-900">{row.followUpRequired ? formatDateTime(row.followUpDate, "Required") : "None"}</td>
+                  <td className="px-4 py-3 text-slate-900">{row.followUpRequired ? formatDateTime(row.followUpDate, timeZone, "Required") : "None"}</td>
                 </tr>
               ))}
             </tbody>

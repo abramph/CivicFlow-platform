@@ -79,6 +79,10 @@ export async function createCommunicationCampaign(
     whatsappTemplateVariables = validation.variables;
   }
 
+  if (input.meetingId && !(await prisma.meeting.findFirst({ where: { id: input.meetingId, organizationId }, select: { id: true } }))) {
+    throw new ValidationError("Meeting not found.");
+  }
+
   const recipientFilter = input.recipientFilter ?? { selector: "active_with_email" };
   const recipients = await resolveCommunicationRecipients(organizationId, recipientFilter, input.channel);
 

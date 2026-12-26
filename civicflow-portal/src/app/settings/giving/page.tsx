@@ -1,5 +1,5 @@
 import { requirePermission } from "@/lib/auth-guards";
-import { getGivingSettings } from "@/lib/giving/module";
+import { GIVING_CHURCH_ONLY_MESSAGE, getGivingSettings } from "@/lib/giving/module";
 import { getAccountView } from "@/lib/payments/stripe-connect";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
@@ -15,6 +15,15 @@ export default async function GivingSetupPage() {
   const { organizationId, can } = await requirePermission("contributions:summary:view");
 
   const settings = await getGivingSettings(organizationId);
+  if (!settings.givingAllowed) {
+    // Giving is a church module; nothing here can be switched on for another
+    // organization type (the server refuses it too).
+    return (
+      <main className="space-y-6">
+        <PageHeader title="Giving" description={GIVING_CHURCH_ONLY_MESSAGE} />
+      </main>
+    );
+  }
   const organization = await prisma.organization.findUnique({ where: { id: organizationId }, select: { slug: true } });
   const stripeView = await getAccountView(organizationId);
   const statementCount = settings.contributionsEnabled

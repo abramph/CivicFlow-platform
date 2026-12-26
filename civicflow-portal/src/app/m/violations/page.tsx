@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
 import { toResidentSafeViolation } from "@/lib/hoa/violations";
 import { EmptyState } from "@/components/admin/OperationsUI";
-import { formatDateTime } from "@/lib/formatting";
+import { formatDate } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_LABELS: Record<string, string> = {
   ISSUED: "Issued",
@@ -27,7 +28,7 @@ const STATUS_LABELS: Record<string, string> = {
  */
 export default async function MemberViolationsPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -36,6 +37,7 @@ export default async function MemberViolationsPage({ searchParams }: { searchPar
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const propertyRows = await prisma.propertyResident.findMany({
     where: { organizationId: memberSession.organizationId, orgMemberId: memberSession.memberId, status: "ACTIVE" },
@@ -73,7 +75,7 @@ export default async function MemberViolationsPage({ searchParams }: { searchPar
                   </span>
                 </div>
                 <p className="mt-2 text-sm text-slate-700">{safe.description}</p>
-                {safe.cureByDate ? <p className="mt-1 text-xs text-slate-500">Cure by {formatDateTime(safe.cureByDate)}</p> : null}
+                {safe.cureByDate ? <p className="mt-1 text-xs text-slate-500">Cure by {formatDate(safe.cureByDate, timeZone)}</p> : null}
                 {safe.notices.length > 0 ? (
                   <div className="mt-3 border-t border-slate-100 pt-3">
                     <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Latest notice</p>

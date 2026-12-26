@@ -3,6 +3,7 @@ import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { formatDateTime } from "@/lib/formatting";
 import { prisma } from "@/lib/prisma";
 import { maskPhone } from "@/lib/sms-otp";
+import { PLATFORM_TIME_ZONE, dayOrNull, inMoments } from "@/lib/calendar-dates";
 
 const STATUSES = ["QUEUED", "SENDING", "SENT", "DELIVERED", "FAILED", "RETRYING"] as const;
 const DISPLAY_LIMIT = 200;
@@ -18,14 +19,7 @@ export default async function SmsLogsPage({
   const where = {
     ...(filters.organizationId ? { organizationId: filters.organizationId } : {}),
     ...(filters.status ? { status: filters.status as (typeof STATUSES)[number] } : {}),
-    ...(filters.dateFrom || filters.dateTo
-      ? {
-          createdAt: {
-            ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
-            ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
-          },
-        }
-      : {}),
+    ...inMoments("createdAt", dayOrNull(filters.dateFrom), dayOrNull(filters.dateTo), PLATFORM_TIME_ZONE),
   };
 
   const [organizations, messages, totalCount] = await Promise.all([
@@ -125,7 +119,7 @@ export default async function SmsLogsPage({
               ) : (
                 messages.map((message) => (
                   <tr key={message.id} className="border-t border-slate-100">
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(message.createdAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(message.createdAt, PLATFORM_TIME_ZONE)}</td>
                     <td className="px-4 py-3 text-slate-900">{message.organization.name}</td>
                     <td className="px-4 py-3 text-slate-900">
                       {message.member ? `${message.member.firstName} ${message.member.lastName}` : "—"}
@@ -134,7 +128,7 @@ export default async function SmsLogsPage({
                     <td className="px-4 py-3 text-slate-900">{message.campaignId ? "Campaign" : "Direct"}</td>
                     <td className="px-4 py-3 text-slate-900">{message.status}</td>
                     <td className="px-4 py-3 text-slate-900">{message.providerMessageId ?? "—"}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(message.sentAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(message.sentAt, PLATFORM_TIME_ZONE)}</td>
                     <td className="px-4 py-3 text-slate-900">
                       {message.actualCostCents != null ? `$${(message.actualCostCents / 100).toFixed(4)}` : "—"}
                     </td>

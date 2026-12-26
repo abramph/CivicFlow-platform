@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { listMyUnionCases } from "@/lib/union/cases-guard";
 import { toMemberSafeUnionCase } from "@/lib/union/cases";
 import { EmptyState } from "@/components/admin/OperationsUI";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_LABELS: Record<string, string> = {
   NEW: "New",
@@ -27,7 +28,7 @@ const STATUS_LABELS: Record<string, string> = {
  */
 export default async function MemberUnionCasesPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -36,6 +37,7 @@ export default async function MemberUnionCasesPage({ searchParams }: { searchPar
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const cases = await listMyUnionCases(memberSession.organizationId);
   const safeCases = cases.map((c) => toMemberSafeUnionCase(c));
@@ -67,7 +69,7 @@ export default async function MemberUnionCasesPage({ searchParams }: { searchPar
                     {STATUS_LABELS[c.status] ?? c.status}
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-slate-500">Submitted {formatDateTime(c.createdAt)}</p>
+                <p className="mt-1 text-xs text-slate-500">Submitted {formatDateTime(c.createdAt, timeZone)}</p>
               </Link>
             </li>
           ))}

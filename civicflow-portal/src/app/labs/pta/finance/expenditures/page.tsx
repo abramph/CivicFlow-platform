@@ -4,6 +4,7 @@ import { formatCurrency } from "@/lib/formatting";
 import { listExpenditures, getOrganizationCommitteeOptions, type ExpenditureListFilters } from "@/lib/expenditures";
 import { ExpenditureFilterForm, ExpenditureLedgerTable } from "@/components/expenditures/ExpenditureLedgerTable";
 import { prisma } from "@/lib/prisma";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const BASE_PATH = "/labs/pta/finance/expenditures";
 
@@ -56,7 +57,7 @@ export default async function TreasurerExpendituresPage({ searchParams }: { sear
         />
       </SectionCard>
       <SectionCard title="Expense Ledger" description="Vendor, category, committee, amount, and supporting detail for recent expenditures.">
-        <ExpenditureLedgerTable rows={rows} basePath={BASE_PATH} reimbursementsBasePath="/labs/pta/finance/reimbursements" showCommitteeColumn={committees.length > 0} />
+        <ExpenditureLedgerTable rows={rows} timeZone={await getOrganizationTimeZone(organizationId)} basePath={BASE_PATH} reimbursementsBasePath="/labs/pta/finance/reimbursements" showCommitteeColumn={committees.length > 0} />
       </SectionCard>
     </div>
   );

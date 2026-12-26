@@ -1,11 +1,23 @@
+import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { getGivingSettings } from "@/lib/giving/module";
 import { prisma } from "@/lib/prisma";
 import { MemberGiveNow } from "@/components/giving/MemberGiveNow";
 import { listMySchedules } from "@/lib/giving/recurring";
+import { pendingCancellations } from "@/lib/giving/recurring-cancellation";
 import { listMyPledges } from "@/lib/giving/pledges";
+import { giftMoneySelect, refundShown, sumNetGifts } from "@/lib/giving/net-gift";
 import { getMyHouseholdGiving } from "@/lib/giving/households";
+import { calendarDay, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { OrganizationTime } from "@/components/OrganizationTime";
+
+const stopGiftsLink = (
+  <Link href="/m/recurring-gifts" className="block text-sm font-semibold text-emerald-700 hover:underline">
+    See or stop your recurring gifts
+  </Link>
+);
 
 /**
  * CORE-GIVE-B — the member Give Now surface (docs/core-contributions-giving.md
@@ -13,12 +25,13 @@ import { getMyHouseholdGiving } from "@/lib/giving/households";
  */
 export default async function MemberGivingPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-100 p-6">
         <OpenInAppBanner deepLink="giving" title="Giving" />
+        {stopGiftsLink}
       </div>
     );
   }
@@ -29,8 +42,11 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
       <main className="mx-auto max-w-2xl space-y-4 p-6">
         <h1 className="text-2xl font-bold text-slate-900">Giving</h1>
         <p className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-600">
-          {memberSession.organizationName} has not enabled online giving yet.
+          {settings.givingAllowed
+            ? `${memberSession.organizationName} has not enabled online giving yet.`
+            : `${memberSession.organizationName} does not offer online giving.`}
         </p>
+        {stopGiftsLink}
       </main>
     );
   }
@@ -60,7 +76,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
       select: {
         id: true,
         contributionNumber: true,
-        amount: true,
+        ...giftMoneySelect,
         contributionDate: true,
         fund: { select: { name: true } },
         campaign: { select: { name: true } },
@@ -79,8 +95,10 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
     }),
   ]);
 
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
+  const pendingCancels = await pendingCancellations(mySchedules);
   const householdGiving = memberSession.memberId
-    ? await getMyHouseholdGiving(memberSession.organizationId, memberSession.memberId, new Date().getFullYear())
+    ? await getMyHouseholdGiving(memberSession.organizationId, memberSession.memberId)
     : ({ visibility: "NONE" } as const);
   let householdStatements: { id: string; year: number; version: number; status: string; total: number }[] = [];
   if (householdGiving.visibility !== "NONE" && memberSession.memberId) {
@@ -119,13 +137,15 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
                   memberName: row.memberName,
                   designation: row.designation,
                   amount: row.amount,
+                  refundedAmount: row.refundedAmount,
+                  providerDisputeStatus: row.providerDisputeStatus,
                 }))
               : null,
         };
 
-  const yearTotal = myContributions
-    .filter((row) => row.contributionDate.getFullYear() === new Date().getFullYear())
-    .reduce((sum, row) => sum + Number(row.amount), 0);
+  const yearTotal = sumNetGifts(
+    myContributions.filter((row) => calendarDay(row.contributionDate, timeZone).slice(0, 4) === todayIn(timeZone).slice(0, 4))
+  );
 
   return (
     <main className="mx-auto max-w-2xl space-y-6 p-6">
@@ -133,6 +153,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
       <p className="text-sm text-slate-600">
         Every gift here is voluntary — you choose what to give, and changing your mind never creates a balance owed.
       </p>
+      <OrganizationTime timeZone={timeZone}>
       <MemberGiveNow
         organizationId={memberSession.organizationId}
         terminology={settings.terminology}
@@ -166,6 +187,7 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
           nextContributionDate: schedule.nextContributionDate?.toISOString() ?? null,
           paymentMethodDescriptor: schedule.paymentMethodDescriptor,
           coverProcessingCosts: schedule.coverProcessingCosts,
+          cancellationRequestedAt: pendingCancels.get(schedule.id)?.toISOString() ?? null,
         }))}
         coverage={{
           offered: settings.processingCostCoverageMode === "OPTIONAL_CONTRIBUTOR_COVERAGE",
@@ -186,10 +208,13 @@ export default async function MemberGivingPage({ searchParams }: { searchParams:
           id: row.id,
           contributionNumber: row.contributionNumber,
           amount: Number(row.amount),
+          refundedAmount: refundShown(row),
+          providerDisputeStatus: row.providerDisputeStatus,
           date: row.contributionDate.toISOString(),
           designation: row.fund?.name ?? row.campaign?.name ?? "General",
         }))}
       />
+      </OrganizationTime>
     </main>
   );
 }

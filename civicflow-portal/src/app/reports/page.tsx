@@ -3,8 +3,9 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { ReportsManager } from "@/components/forms/ReportsManager";
-import { buildReport, isReportType, reportTitle, MAX_REPORT_ROWS } from "@/lib/reports/report-builder";
-import { formatDate, formatDateTime } from "@/lib/formatting";
+import { buildReport, isReportType, parseReportDate, reportRangeText, reportTitle, MAX_REPORT_ROWS } from "@/lib/reports/report-builder";
+import { formatDateTime, formatMomentDate } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { getOrganizationEntitlements } from "@/lib/plan-gate";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
 
@@ -45,13 +46,6 @@ function getValue(value: string | string[] | undefined) {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
 }
 
-function dateInputValue(value: string) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (!Number.isNaN(date.getTime())) return date.toISOString().slice(0, 10);
-  return value.slice(0, 10);
-}
-
 function reportFilters(params: Record<string, string | string[] | undefined>) {
   const filters: Record<string, string> = {};
   for (const [key, value] of Object.entries(params)) {
@@ -73,6 +67,7 @@ export default async function ReportsPage({
   const canExport = can("reports:export");
   const canSend = can("reports:export") && can("communications:write");
   const resolvedSearchParams = await searchParams;
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const reportType = getValue(resolvedSearchParams.reportType);
   const startDate = getValue(resolvedSearchParams.startDate);
   const endDate = getValue(resolvedSearchParams.endDate);
@@ -125,7 +120,7 @@ export default async function ReportsPage({
           columns: ["Error"],
           rows: [{ Error: error instanceof Error ? error.message : "Unable to build report preview." }],
           summary: [],
-          metadata: { reportType, generatedAt: new Date().toISOString(), startDate: null, endDate: null, filters: {} },
+          metadata: { reportType, generatedAt: new Date().toISOString(), startDate: null, endDate: null, timeZone, filters: {} },
         }))
       : Promise.resolve(null),
     getOrganizationEntitlements(organizationId),
@@ -223,9 +218,9 @@ export default async function ReportsPage({
           }))}
           categories={categories.map((category) => ({ id: category.id, label: category.name }))}
           campaigns={campaigns.map((campaign) => ({ id: campaign.id, label: campaign.name }))}
-          events={events.map((event) => ({ id: event.id, label: `${event.title}${event.startAt ? ` - ${formatDate(event.startAt)}` : ""}` }))}
-          meetings={meetings.map((meeting) => ({ id: meeting.id, label: `${meeting.title} - ${formatDate(meeting.meetingDate)}` }))}
-          initial={{ reportType: isReportType(reportType) ? reportType : "GENERAL_FINANCIAL", startDate: dateInputValue(startDate), endDate: dateInputValue(endDate) }}
+          events={events.map((event) => ({ id: event.id, label: `${event.title}${event.startAt ? ` - ${formatMomentDate(event.startAt, timeZone)}` : ""}` }))}
+          meetings={meetings.map((meeting) => ({ id: meeting.id, label: `${meeting.title} - ${formatMomentDate(meeting.meetingDate, timeZone)}` }))}
+          initial={{ reportType: isReportType(reportType) ? reportType : "GENERAL_FINANCIAL", startDate: parseReportDate(startDate) ?? "", endDate: parseReportDate(endDate) ?? "" }}
           canExport={canExport}
           canSend={canSend}
           pdfExportEnabled={entitlements.features.pdfExport}
@@ -233,7 +228,7 @@ export default async function ReportsPage({
       </SectionCard>
 
       {previewReport ? (
-        <SectionCard title="Preview" description={`${previewReport.title} generated ${formatDateTime(previewReport.metadata.generatedAt)}. Showing up to 50 rows.`}>
+        <SectionCard title="Preview" description={`${previewReport.title} generated ${formatDateTime(previewReport.metadata.generatedAt, timeZone)}. ${reportRangeText(previewReport)}. Showing up to 50 rows; the totals count all of them.`}>
           {previewReport.summary.length ? (
             <div className="mb-4 grid gap-3 md:grid-cols-4">
               {previewReport.summary.map((item) => (

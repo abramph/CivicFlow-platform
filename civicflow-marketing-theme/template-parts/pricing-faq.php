@@ -19,8 +19,16 @@ $pricing_faqs = [
 		'a' => __( 'Yes. New organizations receive a 30-day Unestra trial. Billing begins only after the organization selects a plan and completes checkout.', 'civicflow' ),
 	],
 	[
-		'q' => __( 'Does Unestra receive our dues and donations?', 'civicflow' ),
+		'q' => __( 'Does Unestra receive our dues, church giving, or fundraising payments?', 'civicflow' ),
 		'a' => __( 'Each organization connects its own Stripe account. Eligible collections are processed through Stripe and routed to the connected organization.', 'civicflow' ),
+	],
+	[
+		'q' => __( 'Which organizations get the Giving module?', 'civicflow' ),
+		'a' => __( 'Giving — tithes, offerings, recurring contributions, contribution receipts, and annual giving statements — is for churches. Unions, PTAs, community associations, and HOAs use membership dues, fundraising campaigns, and event payments instead. Fundraising is available to every organization type.', 'civicflow' ),
+	],
+	[
+		'q' => __( 'Is there a free plan?', 'civicflow' ),
+		'a' => __( 'No. Unestra offers a 30-day trial, then paid plans. If a renewal payment fails, there are 7 days to update it before subscription access is suspended. Your organization\'s records are kept, and paying restores access.', 'civicflow' ),
 	],
 	[
 		'q' => __( 'Is Stripe the only payment method organizations can use?', 'civicflow' ),

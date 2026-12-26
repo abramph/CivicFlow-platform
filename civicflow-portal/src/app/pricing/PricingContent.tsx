@@ -11,6 +11,18 @@ const VERTICAL_LABELS: Record<PricingVertical, string> = {
   UNION: "Union",
 };
 
+// Money features per vertical (product decision 2026-12-18, see
+// docs/financial-feature-matrix.md). Giving is church-only; fundraising is
+// separate and available to every vertical.
+const VERTICAL_MONEY_FEATURES: Record<PricingVertical, string> = {
+  PTA: "Membership dues, fundraising, event payments, and financial reporting.",
+  COMMUNITY:
+    "Membership dues (assessments for HOAs), fundraising, event payments, and financial reporting.",
+  CHURCH:
+    "Giving: tithes, offerings, and recurring contributions, with contribution receipts and annual giving statements (subject to professional tax review). Plus fundraising, events, and financial reporting.",
+  UNION: "Membership dues, applicable assessments, fundraising, event payments, and financial reporting.",
+};
+
 export default function PricingContent() {
   const [interval, setInterval] = useState<"month" | "year">("month");
   const plans = activePlans().filter((plan) => plan.interval === interval);
@@ -25,6 +37,10 @@ export default function PricingContent() {
           </h1>
           <p className="mt-4 text-lg text-slate-600">
             Every Unestra Cloud plan includes unlimited members. Every plan starts with a 30-day free trial.
+          </p>
+          <p className="mt-2 text-sm text-slate-500">
+            There is no free plan: after the trial, a paid plan keeps your organization active. If a renewal payment
+            fails, you have 7 days to update it before access is suspended — your records are kept.
           </p>
         </div>
 
@@ -78,6 +94,7 @@ export default function PricingContent() {
                       {(annualSavingsCentsForVertical(plan.vertical!) / 100).toFixed(0)}/year
                     </p>
                   ) : null}
+                  <p className="mt-3 text-sm text-slate-600">{VERTICAL_MONEY_FEATURES[plan.vertical!]}</p>
                 </div>
 
                 <ul className="mb-6 flex-1 space-y-2.5">

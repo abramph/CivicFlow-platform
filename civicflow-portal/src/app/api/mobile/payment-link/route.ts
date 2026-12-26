@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { cardDuesRefusal } from "@/lib/card-dues";
 import { requireMobileMembership } from "@/lib/mobile-auth";
 import { findActivePaymentLink } from "@/lib/payment-links";
 import { ValidationError } from "@/lib/validation";
@@ -31,6 +32,6 @@ export async function GET(request: Request) {
       linkType: dues ? "DUES" : undefined,
     });
 
-    return Response.json({ ok: true, data: { slug: link?.slug ?? null } });
+    return Response.json({ ok: true, data: { slug: link?.slug ?? null, notice: dues ? await cardDuesRefusal(verifiedOrgId) : null } });
   });
 }

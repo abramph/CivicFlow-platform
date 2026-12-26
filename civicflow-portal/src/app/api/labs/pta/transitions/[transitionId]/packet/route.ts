@@ -5,6 +5,8 @@ import { createAuditEvent } from "@/lib/audit";
 import { requirePtaVertical } from "@/lib/labs/pta/guard";
 import { collectTransitionPacketData } from "@/lib/labs/pta/transition-packet";
 import { requirePermission } from "@/lib/auth-guards";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const PAGE_WIDTH = 612;
 const PAGE_HEIGHT = 792;
@@ -23,6 +25,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tra
     await requirePtaVertical(organizationId);
     const { transitionId } = await params;
 
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const packet = await collectTransitionPacketData(organizationId, transitionId, {
       canViewConcerns: can("pta:concerns:view"),
     });
@@ -62,7 +65,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tra
 
     writeLine(packet.title, { size: 18, useBold: true });
     writeLine(packet.subtitle, { gray: true });
-    writeLine(`Generated ${new Date().toLocaleDateString("en-US", { dateStyle: "long" })}`, { gray: true });
+    writeLine(`Generated ${formatMomentDate(new Date(), timeZone, undefined, { dateStyle: "long" })}`, { gray: true });
     for (const section of packet.sections) {
       y -= 12;
       writeLine(section.title, { size: 13, useBold: true });

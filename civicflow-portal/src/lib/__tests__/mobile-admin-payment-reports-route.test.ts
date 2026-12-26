@@ -123,7 +123,7 @@ describe("POST /api/mobile/admin/payment-reports/[reportId]/approve", () => {
 
     expect(response.status).toBe(200);
     expect(body.data.status).toBe("approved");
-    expect(approvePaymentReport).toHaveBeenCalledWith("org-a", { userId: "user-1", userEmail: "officer@example.com" }, "report-1", "Confirmed in person");
+    expect(approvePaymentReport).toHaveBeenCalledWith("org-a", { userId: "user-1", userEmail: "officer@example.com" }, "report-1", "Confirmed in person", { confirmOverpayment: undefined });
   });
 
   it("surfaces the race-condition error as the same status the shared function returns", async () => {

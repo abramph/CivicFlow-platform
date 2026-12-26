@@ -1,4 +1,6 @@
 import type { DuesPaymentMethod, Prisma, ProviderAccountContext } from "@prisma/client";
+import { allocatePayment, lockDuesAccount, requireOverpaymentConfirmed } from "@/lib/dues-ledger";
+import { toCents } from "@/lib/dues-money";
 import { prisma } from "@/lib/prisma";
 
 type TxClient = Prisma.TransactionClient;
@@ -24,15 +26,30 @@ interface RecordDuesPaymentParams {
    * null. */
   processingCostCoverageAmount?: number | null;
   totalChargedAmount?: number | null;
-  /** Pass the already-validated charge to have its balance updated. */
-  charge?: { id: string; amountPaid: unknown; amountDue: unknown } | null;
+  /** Stripe's id of a card payment; its refunds and disputes are found by it. */
+  providerPaymentIntentId?: string | null;
+  createdByUserId?: string | null;
+  /** The already-validated charge this payment is for. Only its id is used:
+   *  the figures are read again behind the account's lock. Without one the
+   *  money stays on the account as credit. */
+  charge?: { id: string; amountPaid?: unknown; amountDue?: unknown } | null;
+  /** Whether an amount above the charge has been confirmed. Money that has
+   *  already arrived (card, bank) passes true: it can't be refused. */
+  overpaymentConfirmed: boolean;
 }
 
 async function recordDuesPaymentWithClient(tx: TxClient, params: RecordDuesPaymentParams) {
+  const account = { organizationId: params.organizationId, memberId: params.memberId };
+  const cents = toCents(params.amount);
+  await lockDuesAccount(tx, account);
+  if (params.charge) {
+    const charge = await tx.duesCharge.findFirst({ where: { id: params.charge.id, ...account }, select: { id: true } });
+    if (!charge) throw new Error("Dues charge not found in organization");
+    if (!params.overpaymentConfirmed) await requireOverpaymentConfirmed(tx, account, charge.id, cents);
+  }
   const payment = await tx.duesPayment.create({
     data: {
-      organizationId: params.organizationId,
-      memberId: params.memberId,
+      ...account,
       duesChargeId: params.duesChargeId ?? null,
       duesAccountId: params.duesAccountId ?? null,
       amount: params.amount,
@@ -42,31 +59,22 @@ async function recordDuesPaymentWithClient(tx: TxClient, params: RecordDuesPayme
       notes: params.notes ?? null,
       stripeConnectedAccountId: params.stripeConnectedAccountId ?? null,
       providerAccountContext: params.providerAccountContext ?? null,
+      providerPaymentIntentId: params.providerPaymentIntentId ?? null,
       processingCostCoverageAmount: params.processingCostCoverageAmount ?? null,
       totalChargedAmount: params.totalChargedAmount ?? null,
+      allocationsRecorded: true,
     },
   });
-
-  if (params.charge) {
-    const nextAmountPaid = Number(params.charge.amountPaid) + params.amount;
-    const amountDue = Number(params.charge.amountDue);
-    const nextStatus = nextAmountPaid <= 0 ? "PENDING" : nextAmountPaid >= amountDue ? "PAID" : "PARTIAL";
-
-    await tx.duesCharge.update({
-      where: { id: params.charge.id },
-      data: { amountPaid: nextAmountPaid, status: nextStatus },
-    });
-  }
-
+  if (params.charge) await allocatePayment(tx, account, { paymentId: payment.id, cents, chargeId: params.charge.id, actorUserId: params.createdByUserId });
   return payment;
 }
 
 /**
- * Creates a DuesPayment row and, if it's applied to a specific charge,
- * updates that charge's amountPaid/status in the same transaction.
- * Shared by the staff dues-payments API, the member payment-report
- * approval flow, and the mobile admin equivalents so charge balance math
- * only lives in one place.
+ * Creates a DuesPayment row and, if it's applied to a specific charge, covers
+ * that charge and with any rest the person's other open charges, in the same
+ * transaction (see dues-ledger.ts). Every way a dues payment arrives goes
+ * through here: staff form, household form, import, approved report, card
+ * event, mobile.
  *
  * Pass `tx` when composing this inside a larger transaction (e.g. a
  * compare-and-swap claim on a PaymentReport that must roll back together

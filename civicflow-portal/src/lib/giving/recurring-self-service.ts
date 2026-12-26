@@ -6,6 +6,8 @@ import { FinanceError } from "@/lib/finance-errors";
 import { logGivingEvent } from "./telemetry";
 import { stripeIntervalFor } from "./giving-stripe";
 import { quoteProcessingCostCoverage, getProcessingCostCoverageSettings } from "./processing-cost-coverage";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-D — member self-service on their OWN recurring schedules
@@ -60,7 +62,7 @@ async function audit(
  * schedule's OWN immutable connected account — never the org's current
  * settings. Legacy (pre-Connect, null stripeConnectedAccountId) schedules
  * fall back to the platform client with no stripeAccount option, unchanged. */
-async function getStripeForSchedule(schedule: {
+export async function getStripeForSchedule(schedule: {
   stripeConnectedAccountId: string | null;
 }): Promise<{ stripe: import("stripe").default; stripeAccountOptions?: { stripeAccount: string } }> {
   if (!schedule.stripeConnectedAccountId) {
@@ -262,6 +264,16 @@ export async function setProcessingCostCoverage(input: {
   return updated;
 }
 
+/** The gift may have been cancelled while Stripe was asked to pause or resume it. */
+async function changeUnlessCancelled<T extends { id: string }>(
+  schedule: T,
+  data: { status: "PAUSED" | "ACTIVE"; pausedAt?: Date; resumedAt?: Date; nextContributionDate?: Date | null }
+) {
+  const changed = await prisma.recurringContributionSchedule.updateMany({ where: { id: schedule.id, status: { not: "CANCELLED" } }, data });
+  if (changed.count === 0) throw new FinanceError("This recurring gift has been cancelled.", 409);
+  return { ...schedule, ...data };
+}
+
 /** §14 — pause voids future periods (nothing accumulates; membership and
  * dues untouched by construction). */
 export async function pauseSchedule(input: { organizationId: string; contributorUserId: string; scheduleId: string }) {
@@ -278,10 +290,7 @@ export async function pauseSchedule(input: { organizationId: string; contributor
     stripeAccountOptions
   );
 
-  const updated = await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: { status: "PAUSED", pausedAt: new Date() },
-  });
+  const updated = await changeUnlessCancelled(schedule, { status: "PAUSED", pausedAt: new Date() });
   await audit(input.organizationId, input.contributorUserId, "giving.recurring_paused", schedule.id, {});
   logGivingEvent("GIVING_RECURRING_PAUSED", { organizationId: input.organizationId, scheduleId: schedule.id });
   await notifyMember(input.contributorUserId, "Your recurring contribution is paused", [
@@ -306,17 +315,14 @@ export async function resumeSchedule(input: { organizationId: string; contributo
   );
   const nextDate = subscription.current_period_end ? new Date(subscription.current_period_end * 1000) : null;
 
-  const updated = await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: { status: "ACTIVE", resumedAt: new Date(), nextContributionDate: nextDate },
-  });
+  const updated = await changeUnlessCancelled(schedule, { status: "ACTIVE", resumedAt: new Date(), nextContributionDate: nextDate });
   logGivingEvent("GIVING_RECURRING_RESUMED", { organizationId: input.organizationId, scheduleId: schedule.id });
   await audit(input.organizationId, input.contributorUserId, "giving.recurring_resumed", schedule.id, {
     nextContributionDate: nextDate?.toISOString() ?? null,
   });
   await notifyMember(input.contributorUserId, "Your recurring contribution has resumed", [
     `Your recurring contribution to ${schedule.fund.name} is active again.`,
-    nextDate ? `Next contribution: ${nextDate.toLocaleDateString("en-US", { dateStyle: "long" })}.` : "",
+    nextDate ? `Next contribution: ${formatMomentDate(nextDate, await getOrganizationTimeZone(input.organizationId), undefined, { dateStyle: "long" })}.` : "",
   ]);
   return updated;
 }
@@ -338,31 +344,16 @@ export async function cancelSchedule(input: {
   scheduleId: string;
   reason?: string | null;
 }) {
-  const schedule = await authorizeOwnSchedule(input.organizationId, input.contributorUserId, input.scheduleId);
-  if (schedule.status === "CANCELLED") return schedule;
   if (input.reason && !CANCEL_REASONS.includes(input.reason as (typeof CANCEL_REASONS)[number])) {
     throw new FinanceError("Unknown cancellation reason.");
   }
-
-  if (schedule.providerSubscriptionId) {
-    const { stripe, stripeAccountOptions } = await getStripeForSchedule(schedule);
-    await stripe.subscriptions.cancel(schedule.providerSubscriptionId, stripeAccountOptions);
-  }
-
-  const updated = await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: { status: "CANCELLED", cancelledAt: new Date(), cancelReason: input.reason ?? null, nextContributionDate: null },
+  const { cancelRecurringGift } = await import("./recurring-cancellation");
+  return cancelRecurringGift({
+    organizationId: input.organizationId,
+    scheduleId: input.scheduleId,
+    actor: { kind: "donor", userId: input.contributorUserId },
+    reason: input.reason,
   });
-  logGivingEvent("GIVING_RECURRING_CANCELLED", { organizationId: input.organizationId, scheduleId: schedule.id });
-  await audit(input.organizationId, input.contributorUserId, "giving.recurring_cancelled", schedule.id, {
-    via: "self_service",
-    reason: input.reason ?? null,
-  });
-  await notifyMember(input.contributorUserId, "Your recurring contribution is cancelled", [
-    `Your recurring contribution to ${schedule.fund.name} is cancelled. No future contribution will be scheduled.`,
-    "Your giving history remains available on your Giving page. Thank you for your support.",
-  ]);
-  return updated;
 }
 
 /** §8 — collect a NEW payment method via a Stripe SETUP-mode session; card

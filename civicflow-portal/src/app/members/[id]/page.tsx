@@ -13,12 +13,22 @@ import { InviteMemberToAppButton } from "@/components/forms/InviteMemberToAppBut
 import { AttachmentManager } from "@/components/forms/AttachmentManager";
 import { TerminateMemberButton, ReinstateMemberButton } from "@/components/members/MemberLifecycleActions";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
+import { GiftAmount } from "@/components/giving/GiftAmount";
+import { ApplyDuesCreditButton } from "@/components/forms/ApplyDuesCreditButton";
+import { duesPaymentStateText } from "@/components/app/DuesPaymentHistory";
+import { duesCreditCents } from "@/lib/dues-ledger";
+import { paymentState } from "@/lib/dues-money";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
 import { INVITE_REFUSALS, hasEnded, inviteRefusals } from "@/lib/member-standing";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { isDayEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
 import {
   formatCurrency,
   formatDate,
   formatEnumLabel,
+  formatMomentDate,
   formatPersonName,
   formatText,
 } from "@/lib/formatting";
@@ -29,6 +39,7 @@ export default async function MemberProfilePage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId, can } = await requirePermission("members:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   const [
@@ -69,13 +80,12 @@ export default async function MemberProfilePage({
       },
     }),
     prisma.duesPayment.aggregate({
-      where: { organizationId, memberId: id },
-      _sum: { amount: true },
+      where: { organizationId, memberId: id, voidedAt: null },
+      _sum: { amount: true, returnedAmount: true },
       _count: { id: true },
     }),
     prisma.contribution.aggregate({
       where: { organizationId, memberId: id },
-      _sum: { amount: true },
       _count: { id: true },
       _max: { contributionDate: true },
     }),
@@ -177,8 +187,9 @@ export default async function MemberProfilePage({
   const totalDuesAssessed = Number(duesTotals._sum.amountDue ?? 0);
   const totalDuesApplied = Number(duesTotals._sum.amountPaid ?? 0);
   const totalDuesAdjusted = Number(duesAdjustmentTotals._sum.amount ?? 0);
-  const totalOutstanding = Math.max(0, totalDuesAssessed - totalDuesApplied - totalDuesAdjusted);
-  const totalContributions = Number(contributionTotals._sum.amount ?? 0);
+  const totalOutstanding = (await outstandingDuesCents({ organizationId, memberId: id })) / 100;
+  const duesCredit = (await duesCreditCents({ organizationId, memberId: id })) / 100;
+  const totalContributions = await totalNetGifts({ organizationId, memberId: id });
   const addressLines = [member.addressLine1, member.addressLine2].filter(Boolean);
   const locality = [member.city, member.state, member.zipCode].filter(Boolean).join(", ");
   const methodLabels = Object.fromEntries(defaultPaymentMethodLabels);
@@ -219,7 +230,7 @@ export default async function MemberProfilePage({
           <Link href={`/labs/member-intake/submissions/${intakeProvenance.submissionId}`} className="font-medium text-emerald-700 hover:underline">
             {intakeProvenance.formName}
           </Link>
-          {intakeProvenance.appliedAt ? ` — ${formatDate(intakeProvenance.appliedAt)}` : ""}
+          {intakeProvenance.appliedAt ? ` — ${formatMomentDate(intakeProvenance.appliedAt, timeZone)}` : ""}
         </p>
       ) : null}
 
@@ -248,8 +259,8 @@ export default async function MemberProfilePage({
                   member.membershipStatus !== "active"
                     ? "Delinquency tracking only applies to active members."
                     : member.delinquentSince
-                      ? `Since ${formatDate(member.delinquentSince)}`
-                      : `Last evaluated ${formatDate(member.lastDuesEvaluationAt)}`
+                      ? `Since ${formatDate(member.delinquentSince, timeZone)}`
+                      : `Last evaluated ${formatMomentDate(member.lastDuesEvaluationAt, timeZone)}`
                 }
               />
               <StatCard
@@ -259,8 +270,8 @@ export default async function MemberProfilePage({
               />
               <StatCard label="Email" value={formatText(member.email, "No email on file")} />
               <StatCard label="Phone" value={formatText(member.phone, "No phone on file")} />
-              <StatCard label="Joined" value={formatDate(member.joinDate)} />
-              <StatCard label="Date of Birth" value={formatDate(member.dateOfBirth)} />
+              <StatCard label="Joined" value={formatDate(member.joinDate, timeZone)} />
+              <StatCard label="Date of Birth" value={formatDate(member.dateOfBirth, timeZone)} />
               <StatCard label="Gender" value={formatText(member.gender, "Not recorded")} />
               <StatCard label="Preferred Name" value={formatText(member.preferredName, "Matches first name")} />
               <StatCard label="Household" value={formatText(member.householdName, "No household assigned")} />
@@ -339,7 +350,7 @@ export default async function MemberProfilePage({
               />
               <StatCard
                 label="Carrier Opt-Out (STOP)"
-                value={member.smsOptedOutAt ? `Replied STOP ${formatDate(member.smsOptedOutAt)}` : "None recorded"}
+                value={member.smsOptedOutAt ? `Replied STOP ${formatMomentDate(member.smsOptedOutAt, timeZone)}` : "None recorded"}
                 helper={member.smsOptedOutAt ? "Blocks SMS regardless of the toggle until they text START" : undefined}
               />
             </div>
@@ -352,6 +363,7 @@ export default async function MemberProfilePage({
                 title: event.title,
                 description: event.description,
                 occurredAt: event.occurredAt,
+                isDay: isDayEvent(event.eventType),
                 eventTypeLabel: formatEnumLabel(event.eventType),
               }))}
             />
@@ -375,6 +387,11 @@ export default async function MemberProfilePage({
               <StatCard label="Applied to Charges" value={formatCurrency(totalDuesApplied)} />
               <StatCard label="Adjustments" value={formatCurrency(totalDuesAdjusted)} helper={`${duesAdjustmentTotals._count.id} adjustments`} />
               <StatCard label="Outstanding" value={formatCurrency(totalOutstanding)} helper={`${duesOpenCount} open charges`} />
+              <StatCard
+                label="Credit"
+                value={formatCurrency(duesCredit)}
+                helper={duesCredit > 0 && totalOutstanding > 0 && can("dues:write") ? <ApplyDuesCreditButton memberId={member.id} creditCents={Math.round(duesCredit * 100)} /> : "Money that covers no charge yet"}
+              />
             </div>
             <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
               <DuesGenerateForm memberId={member.id} canWrite={can("dues:write")} />
@@ -404,7 +421,7 @@ export default async function MemberProfilePage({
                       ) : (
                         recentCharges.map((charge) => (
                           <tr key={charge.id} className="border-t border-slate-100">
-                            <td className="px-4 py-3 text-slate-900">{formatDate(charge.dueDate)}</td>
+                            <td className="px-4 py-3 text-slate-900">{formatDate(charge.dueDate, timeZone)}</td>
                             <td className="px-4 py-3 text-slate-900">{charge.duesAccount.name}</td>
                             <td className="px-4 py-3 text-slate-900">{formatEnumLabel(charge.status)}</td>
                             <td className="px-4 py-3 text-slate-900">{formatCurrency(charge.amountDue)}</td>
@@ -440,14 +457,14 @@ export default async function MemberProfilePage({
                       ) : (
                         recentPayments.map((payment) => (
                           <tr key={payment.id} className="border-t border-slate-100">
-                            <td className="px-4 py-3 text-slate-900">{formatDate(payment.paymentDate)}</td>
+                            <td className="px-4 py-3 text-slate-900"><Link href={`/dues/payments/${payment.id}`} className="text-emerald-700 hover:underline">{formatDate(payment.paymentDate, timeZone)}</Link></td>
                             <td className="px-4 py-3 text-slate-900">{methodLabels[payment.method] ?? formatEnumLabel(payment.method)}</td>
                             <td className="px-4 py-3 text-slate-900">
                               {payment.duesCharge
-                                ? `${formatDate(payment.duesCharge.dueDate)} · ${formatEnumLabel(payment.duesCharge.status)}`
-                                : payment.duesAccount?.name ?? "Unapplied"}
+                                ? `${formatDate(payment.duesCharge.dueDate, timeZone)} · ${formatEnumLabel(payment.duesCharge.status)}`
+                                : payment.duesAccount?.name ?? "No charge"}
                             </td>
-                            <td className="px-4 py-3 text-slate-900">{formatCurrency(payment.amount)}</td>
+                            <td className="px-4 py-3 text-slate-900">{formatCurrency(payment.amount)}{paymentState(payment) !== "RECORDED" ? <p className="text-xs text-amber-800">{duesPaymentStateText(payment)}</p> : null}</td>
                           </tr>
                         ))
                       )}
@@ -455,9 +472,9 @@ export default async function MemberProfilePage({
                   </table>
                 </div>
                 <div className="border-t border-slate-200 px-4 py-3 text-sm text-slate-700">
-                  Total dues payments recorded:{" "}
+                  Total dues received, less refunds and reversals:{" "}
                   <span className="font-semibold text-slate-950">
-                    {formatCurrency(duesPaymentTotals._sum.amount)}
+                    {formatCurrency(Number(duesPaymentTotals._sum.amount ?? 0) - Number(duesPaymentTotals._sum.returnedAmount ?? 0))}
                   </span>{" "}
                   across {duesPaymentTotals._count.id} payments.
                 </div>
@@ -483,7 +500,7 @@ export default async function MemberProfilePage({
                       <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-600">No dues adjustments recorded.</td></tr>
                     ) : recentAdjustments.map((adjustment) => (
                       <tr key={adjustment.id} className="border-t border-slate-100">
-                        <td className="px-4 py-3 text-slate-900">{formatDate(adjustment.createdAt)}</td>
+                        <td className="px-4 py-3 text-slate-900">{formatMomentDate(adjustment.createdAt, timeZone)}</td>
                         <td className="px-4 py-3 text-slate-900">{formatEnumLabel(adjustment.adjustmentType)}</td>
                         <td className="px-4 py-3 text-slate-900">{adjustment.reason}</td>
                         <td className="px-4 py-3 text-slate-900">{formatCurrency(adjustment.amount)}</td>
@@ -499,7 +516,7 @@ export default async function MemberProfilePage({
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
               <table className="min-w-full text-sm">
                 <thead className="bg-slate-50 text-left text-slate-700"><tr><th className="px-4 py-3">Date</th><th className="px-4 py-3">Source</th><th className="px-4 py-3">Amount</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Posted As</th></tr></thead>
-                <tbody>{recentPaymentImports.length === 0 ? <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-600">No imported electronic payments matched.</td></tr> : recentPaymentImports.map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-4 py-3 text-slate-900">{formatDate(row.transactionDate)}</td><td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.sourceType)}</td><td className="px-4 py-3 text-slate-900">{formatCurrency(row.amount)}</td><td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.verificationStatus)}</td><td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.postedAs)}</td></tr>)}</tbody>
+                <tbody>{recentPaymentImports.length === 0 ? <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-600">No imported electronic payments matched.</td></tr> : recentPaymentImports.map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-4 py-3 text-slate-900">{formatDate(row.transactionDate, timeZone)}</td><td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.sourceType)}</td><td className="px-4 py-3 text-slate-900">{formatCurrency(row.amount)}</td><td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.verificationStatus)}</td><td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.postedAs)}</td></tr>)}</tbody>
               </table>
             </div>
           </SectionCard>
@@ -515,7 +532,7 @@ export default async function MemberProfilePage({
               <StatCard label="Total Raised" value={formatCurrency(totalContributions)} />
               <StatCard
                 label="Most Recent Contribution"
-                value={formatDate(contributionTotals._max.contributionDate)}
+                value={formatDate(contributionTotals._max.contributionDate, timeZone)}
               />
             </div>
             <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -538,12 +555,12 @@ export default async function MemberProfilePage({
                   ) : (
                     recentContributions.map((contribution) => (
                       <tr key={contribution.id} className="border-t border-slate-100">
-                        <td className="px-4 py-3 text-slate-900">{formatDate(contribution.contributionDate)}</td>
+                        <td className="px-4 py-3 text-slate-900">{formatDate(contribution.contributionDate, timeZone)}</td>
                         <td className="px-4 py-3 text-slate-900">{formatEnumLabel(contribution.source)}</td>
                         <td className="px-4 py-3 text-slate-900">
                           {contribution.campaign?.name || contribution.event?.title || "Direct / manual"}
                         </td>
-                        <td className="px-4 py-3 text-slate-900">{formatCurrency(contribution.amount)}</td>
+                        <td className="px-4 py-3 text-slate-900"><GiftAmount gift={contribution} /></td>
                       </tr>
                     ))
                   )}
@@ -558,7 +575,7 @@ export default async function MemberProfilePage({
             <div className="grid gap-4 md:grid-cols-3">
               <StatCard label="Recent Communications" value={recentCommunications.length} />
               <StatCard label="Open Follow-ups" value={followUpCommunications.length} />
-              <StatCard label="Latest Communication" value={formatDate(recentCommunications[0]?.communicationDate)} />
+              <StatCard label="Latest Communication" value={formatMomentDate(recentCommunications[0]?.communicationDate, timeZone)} />
             </div>
             <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 bg-white">
               <table className="min-w-full text-sm">
@@ -570,10 +587,10 @@ export default async function MemberProfilePage({
                     <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-600">No communications recorded yet.</td></tr>
                   ) : recentCommunications.map((row) => (
                     <tr key={row.id} className="border-t border-slate-100">
-                      <td className="px-4 py-3 text-slate-900">{formatDate(row.communicationDate)}</td>
+                      <td className="px-4 py-3 text-slate-900">{formatMomentDate(row.communicationDate, timeZone)}</td>
                       <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.communicationType)}</td>
                       <td className="px-4 py-3 text-slate-900">{formatText(row.subject, "No subject")}</td>
-                      <td className="px-4 py-3 text-slate-900">{row.followUpRequired ? formatDate(row.followUpDate, "Required") : "None"}</td>
+                      <td className="px-4 py-3 text-slate-900">{row.followUpRequired ? formatDate(row.followUpDate, timeZone, "Required") : "None"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -590,7 +607,7 @@ export default async function MemberProfilePage({
                 </thead>
                 <tbody>
                   {recentCampaignRecipients.length === 0 ? <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-600">No campaign deliveries recorded.</td></tr> : recentCampaignRecipients.map((row) => (
-                    <tr key={row.id} className="border-t border-slate-100"><td className="px-4 py-3 text-slate-900">{row.campaign.title}</td><td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.deliveryStatus)}</td><td className="px-4 py-3 text-slate-900">{formatDate(row.sentAt)}</td></tr>
+                    <tr key={row.id} className="border-t border-slate-100"><td className="px-4 py-3 text-slate-900">{row.campaign.title}</td><td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.deliveryStatus)}</td><td className="px-4 py-3 text-slate-900">{formatMomentDate(row.sentAt, timeZone)}</td></tr>
                   ))}
                 </tbody>
               </table>
@@ -604,7 +621,7 @@ export default async function MemberProfilePage({
             <div className="grid gap-4 md:grid-cols-3">
               <StatCard label="Recent Records" value={recentAttendance.length} />
               <StatCard label="Present / Virtual" value={recentAttendance.filter((row) => ["PRESENT", "VIRTUAL"].includes(row.attendanceStatus)).length} />
-              <StatCard label="Latest Attendance" value={formatDate(recentAttendance[0]?.meetingDate)} />
+              <StatCard label="Latest Attendance" value={formatMomentDate(recentAttendance[0]?.meetingDate, timeZone)} />
             </div>
             <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 bg-white">
               <table className="min-w-full text-sm">
@@ -616,7 +633,7 @@ export default async function MemberProfilePage({
                     <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-600">No attendance recorded yet.</td></tr>
                   ) : recentAttendance.map((row) => (
                     <tr key={row.id} className="border-t border-slate-100">
-                      <td className="px-4 py-3 text-slate-900">{formatDate(row.meetingDate)}</td>
+                      <td className="px-4 py-3 text-slate-900">{formatMomentDate(row.meetingDate, timeZone)}</td>
                       <td className="px-4 py-3 text-slate-900">{row.event?.title ?? formatText(row.meetingTitle, "General meeting")}</td>
                       <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.attendanceStatus)}</td>
                     </tr>

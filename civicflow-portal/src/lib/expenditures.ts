@@ -2,6 +2,8 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { FinanceError } from "@/lib/finance-errors";
+import { dayOrNull, inDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * feature/pta-treasurer-expenditure-experience — shared expenditure-ledger
@@ -64,21 +66,15 @@ export function describeCommitteeAttribution(row: { committee: { name: string } 
   return { display: snapshot, helper: `Committee is now named "${liveName}" — shown as recorded at the time of posting.` };
 }
 
-function parseDate(value: string | undefined): Date | undefined {
-  if (!value) return undefined;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
-}
 
 export async function listExpenditures(organizationId: string, filters: ExpenditureListFilters = {}, take = 200) {
-  const dateFrom = parseDate(filters.dateFrom);
-  const dateTo = parseDate(filters.dateTo);
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const vendor = filters.vendor?.trim();
 
   return prisma.expenditure.findMany({
     where: {
       organizationId,
-      ...(dateFrom || dateTo ? { date: { ...(dateFrom ? { gte: dateFrom } : {}), ...(dateTo ? { lte: dateTo } : {}) } } : {}),
+      ...inDays("date", dayOrNull(filters.dateFrom), dayOrNull(filters.dateTo), timeZone),
       ...(filters.categoryId ? { categoryId: filters.categoryId } : {}),
       ...(filters.paymentMethodId ? { paymentMethodId: filters.paymentMethodId } : {}),
       ...(filters.committeeId ? { committeeId: filters.committeeId } : {}),

@@ -3,6 +3,7 @@ import { getVolunteerRequirementPeriod } from "../periods";
 import { buildReportInfo, emptySummaryTotals, resolvePeriodLinkedHourEntryIds, STANDARD_CALCULATION_NOTES } from "./shared";
 import type { ReportColumn } from "./xlsx-builder";
 import type { ReportData, VolunteerReportFilters } from "./types";
+import { endOfDay, momentDay } from "@/lib/calendar-dates";
 
 export interface EventHoursRow {
   eventName: string;
@@ -49,7 +50,7 @@ export async function buildEventHoursReportData(
   const allTime = filters.mode === "ALL_TIME";
   const period = allTime ? null : await getVolunteerRequirementPeriod(organizationId, filters.requirementPeriodId);
   const effectiveDateRangeStart = filters.dateRangeStart ?? period?.startsOn;
-  const effectiveDateRangeEnd = filters.dateRangeEnd ?? period?.endsOn;
+  const effectiveDateRangeEnd = filters.dateRangeEnd ?? (period ? endOfDay(momentDay(period.endsOn, period.timezone), period.timezone) : undefined);
 
   const opportunities = await prisma.ptaVolunteerOpportunity.findMany({
     where: {

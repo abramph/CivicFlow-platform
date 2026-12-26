@@ -3,12 +3,14 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
-import { parseJsonBody, ValidationError, z } from "@/lib/validation";
+import { dayText, parseJsonBody, ValidationError, z } from "@/lib/validation";
+import { storedDayFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const optionalTextField = (maxLength: number) =>
   z.union([z.string().trim().max(maxLength), z.literal(""), z.null()]).optional();
 
-const optionalDateTimeField = z.union([z.string().datetime(), z.literal(""), z.null()]).optional();
+const optionalDateTimeField = z.union([dayText, z.literal(""), z.null()]).optional();
 
 function normalizeOptionalText(value: string | null | undefined) {
   if (value === undefined) return undefined;
@@ -17,10 +19,10 @@ function normalizeOptionalText(value: string | null | undefined) {
   return trimmed ? trimmed : null;
 }
 
-function normalizeOptionalDateTime(value: string | null | undefined) {
+function normalizeOptionalDay(value: string | null | undefined, timeZone: string) {
   if (value === undefined) return undefined;
   if (!value) return null;
-  return new Date(value);
+  return storedDayFromInput(value, timeZone);
 }
 
 const createCampaignSchema = z.object({
@@ -75,9 +77,10 @@ export async function POST(request: Request) {
 
     const { session, organizationId } = await requirePermission("campaigns:write", "throw");
     const input = await parseJsonBody(request, createCampaignSchema);
+    const timeZone = await getOrganizationTimeZone(organizationId);
 
-    const startDate = normalizeOptionalDateTime(input.startDate);
-    const endDate = normalizeOptionalDateTime(input.endDate);
+    const startDate = normalizeOptionalDay(input.startDate, timeZone);
+    const endDate = normalizeOptionalDay(input.endDate, timeZone);
 
     if (startDate && endDate && endDate < startDate) {
       throw new ValidationError("Campaign end date must be on or after the start date.");

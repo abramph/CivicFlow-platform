@@ -4,6 +4,7 @@ import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guar
 import { parseVolunteerReportFilters, resolveGeneratedByName } from "@/lib/labs/pta/volunteer-hours/reports/shared";
 import { buildVolunteerCategoryReportData, VOLUNTEER_CATEGORY_COLUMNS } from "@/lib/labs/pta/volunteer-hours/reports/volunteer-category";
 import { buildReportFilename, buildVolunteerReportWorkbook } from "@/lib/labs/pta/volunteer-hours/reports/xlsx-builder";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** GET — Report G: Volunteer Category Report, real .xlsx download. */
 export async function GET(request: Request, { params }: { params: Promise<{ periodId: string }> }) {
@@ -11,11 +12,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ peri
     const { organizationId, session } = await requireVolunteerHoursAccess("pta:volunteer-reports:export", "reports");
     const { periodId } = await params;
     const url = new URL(request.url);
-    const filters = parseVolunteerReportFilters(url, periodId);
+    const filters = parseVolunteerReportFilters(url, periodId, await getOrganizationTimeZone(organizationId));
     const generatedByName = await resolveGeneratedByName(session.userId);
     const data = await buildVolunteerCategoryReportData(organizationId, filters, generatedByName);
     const buffer = await buildVolunteerReportWorkbook(data, VOLUNTEER_CATEGORY_COLUMNS);
-    const filename = buildReportFilename(data.info.organizationName, data.info.reportTitle, data.info.requirementPeriodName);
+    const filename = buildReportFilename(data.info.organizationName, data.info.reportTitle, data.info.requirementPeriodName, data.info.organizationTimezone);
 
     await createAuditEvent({
       organizationId,

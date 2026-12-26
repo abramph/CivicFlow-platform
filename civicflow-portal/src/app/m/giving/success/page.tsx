@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { getStripe } from "@/lib/stripe";
 import { getStripeForMode } from "@/lib/payments/stripe-connect";
@@ -20,7 +20,7 @@ export default async function GivingSuccessPage({
   searchParams: Promise<{ session_id?: string; org?: string; recurring?: string }>;
 }) {
   const { session_id, org, recurring } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
   if (!memberSession) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6">

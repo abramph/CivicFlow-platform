@@ -4,11 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatDateTime } from "@/lib/formatting";
 import type { SelectableEvent } from "./CreateOpportunityForm";
-
-function toLocalInputValue(iso: string | null): string {
-  if (!iso) return "";
-  return new Date(iso).toISOString().slice(0, 16);
-}
+import { useTimeZone } from "@/components/OrganizationTime";
+import { wallClockInputValue } from "@/lib/calendar-dates";
 
 export function EditOpportunityForm({
   opportunityId,
@@ -29,14 +26,15 @@ export function EditOpportunityForm({
   initialSignupDeadline: string | null;
   events?: SelectableEvent[];
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState(initialTitle);
   const [eventId, setEventId] = useState(initialEventId ?? "");
   const [description, setDescription] = useState(initialDescription ?? "");
   const [instructions, setInstructions] = useState(initialInstructions ?? "");
-  const [signupDeadline, setSignupDeadline] = useState(toLocalInputValue(initialSignupDeadline));
-  const [cancellationDeadline, setCancellationDeadline] = useState(toLocalInputValue(initialCancellationDeadline));
+  const [signupDeadline, setSignupDeadline] = useState(wallClockInputValue(initialSignupDeadline, timeZone));
+  const [cancellationDeadline, setCancellationDeadline] = useState(wallClockInputValue(initialCancellationDeadline, timeZone));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,8 +50,8 @@ export function EditOpportunityForm({
           eventId: eventId || null,
           description: description || null,
           instructions: instructions || null,
-          signupDeadline: signupDeadline ? new Date(signupDeadline).toISOString() : null,
-          cancellationDeadline: cancellationDeadline ? new Date(cancellationDeadline).toISOString() : null,
+          signupDeadline: signupDeadline || null,
+          cancellationDeadline: cancellationDeadline || null,
         }),
       });
       const data = await res.json().catch(() => null);
@@ -89,7 +87,7 @@ export function EditOpportunityForm({
             <option value="">No linked event</option>
             {events.map((e) => (
               <option key={e.id} value={e.id}>
-                {e.title}{e.startAt ? ` — ${formatDateTime(e.startAt)}` : ""}
+                {e.title}{e.startAt ? ` — ${formatDateTime(e.startAt, timeZone)}` : ""}
               </option>
             ))}
           </select>

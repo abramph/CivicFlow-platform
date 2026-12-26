@@ -3,6 +3,7 @@ import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { formatDateTime } from "@/lib/formatting";
 import { getSystemHealth } from "@/lib/platform-operations/health";
 import { Breadcrumbs, StatusPill } from "@/components/admin/OperationsUI";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 export default async function PlatformHealthPage() {
   await requireSuperAdmin();
@@ -41,7 +42,7 @@ export default async function PlatformHealthPage() {
                   <td className="px-4 py-3"><StatusPill status={check.status} /></td>
                   <td className="px-4 py-3 capitalize text-slate-700">{check.freshness}</td>
                   <td className="px-4 py-3 text-slate-700">{check.responseTimeMs !== null ? `${check.responseTimeMs}ms` : "—"}</td>
-                  <td className="px-4 py-3 text-slate-700">{formatDateTime(check.checkedAt)}</td>
+                  <td className="px-4 py-3 text-slate-700">{formatDateTime(check.checkedAt, PLATFORM_TIME_ZONE)}</td>
                   <td className="px-4 py-3 text-slate-700">{check.message}</td>
                 </tr>
               ))}

@@ -5,6 +5,7 @@ import { PERMISSIONS } from "@/lib/rbac";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { StatusPill, EmptyState } from "@/components/admin/OperationsUI";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUSES = [
   "DRAFT",
@@ -65,6 +66,7 @@ export default async function ArchitecturalRequestsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { organizationId, access } = await getArchitecturalRequestsPageGate(PERMISSIONS.HOA_ARCHITECTURAL_REQUESTS_READ);
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -134,7 +136,7 @@ export default async function ArchitecturalRequestsPage({
                     <td className="px-4 py-3 text-slate-700">{propertyLabel(r.property)}</td>
                     <td className="px-4 py-3 text-slate-700">{r.category}</td>
                     <td className="px-4 py-3"><StatusPill status={STATUS_PILL[r.status as StatusValue]} label={STATUS_LABELS[r.status as StatusValue]} /></td>
-                    <td className="px-4 py-3 text-slate-700">{formatDateTime(r.createdAt)}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatDateTime(r.createdAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>

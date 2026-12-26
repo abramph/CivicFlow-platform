@@ -6,10 +6,12 @@ import { AttachmentManager } from "@/components/forms/AttachmentManager";
 import { ExpenditureVoidControl } from "@/components/expenditures/ExpenditureVoidControl";
 import { canVoidFinancialRecord } from "@/lib/financial-edit-policy";
 import { describeCommitteeAttribution } from "@/lib/expenditures";
-import { formatCurrency, formatDate, formatText } from "@/lib/formatting";
+import { formatCurrency, formatDate, formatMomentDate, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function ExpenditureDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId, can, role } = await requirePermission("expenditures:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const row = await prisma.expenditure.findFirst({
     where: { id, organizationId },
@@ -33,7 +35,7 @@ export default async function ExpenditureDetailPage({ params }: { params: Promis
       />
       {row.voidedAt ? (
         <div role="status" className="rounded-xl border border-slate-300 bg-slate-100 px-4 py-3 text-sm text-slate-800">
-          <p className="font-semibold">Voided {formatDate(row.voidedAt)}</p>
+          <p className="font-semibold">Voided {formatMomentDate(row.voidedAt, timeZone)}</p>
           {row.voidReason ? <p className="mt-1">{row.voidReason}</p> : null}
         </div>
       ) : null}
@@ -45,7 +47,7 @@ export default async function ExpenditureDetailPage({ params }: { params: Promis
       ) : null}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Amount" value={formatCurrency(row.amount)} />
-        <StatCard label="Date" value={formatDate(row.date)} />
+        <StatCard label="Date" value={formatDate(row.date, timeZone)} />
         <StatCard label="Vendor / Payee" value={formatText(row.vendor, "Direct expense")} />
         <StatCard label="Category" value={formatText(row.categoryRef?.name ?? row.category, "Uncategorized")} />
       </div>

@@ -25,6 +25,7 @@ const orgMemberCount = vi.fn().mockResolvedValue(0);
 const orgMemberFindMany = vi.fn().mockResolvedValue([]);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     organization: { findUnique: vi.fn().mockResolvedValue({ name: "ThrivePath Foundation" }) },
     orgMember: {
       count: (...args: unknown[]) => orgMemberCount(...args),

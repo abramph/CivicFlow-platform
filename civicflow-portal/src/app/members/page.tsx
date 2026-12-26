@@ -15,6 +15,7 @@ import { BulkInviteToAppButton } from "@/components/forms/BulkInviteToAppButton"
 import { formatDate, formatPersonName, formatText } from "@/lib/formatting";
 import { getOrganizationEntitlements } from "@/lib/plan-gate";
 import { getVerticalTerminology, getEmptyStateCopy } from "@/lib/vertical-terminology";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MembersPage({
   searchParams,
@@ -22,12 +23,13 @@ export default async function MembersPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { organizationId, can, session } = await requirePermission("members:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const terminology = getVerticalTerminology(session.primaryVertical ?? "COMMUNITY");
   const canExport = can("reports:export");
   const canInviteBulk = can("members:write");
   const resolvedSearchParams = await searchParams;
   const filters = parseMemberFilters(resolvedSearchParams);
-  const where = buildMemberWhere(organizationId, filters);
+  const where = buildMemberWhere(organizationId, filters, timeZone);
   const exportCsvHref = `/api/members/export?${buildMemberFilterQuery(resolvedSearchParams, { format: "csv" })}`;
   const exportXlsxHref = `/api/members/export?${buildMemberFilterQuery(resolvedSearchParams, { format: "xlsx" })}`;
   const exportPdfHref = `/api/members/export?${buildMemberFilterQuery(resolvedSearchParams, { format: "pdf" })}`;
@@ -375,7 +377,7 @@ export default async function MembersPage({
                       <p>{formatText(member.email, "No email")}</p>
                       <p className="text-xs text-slate-700">{formatText(member.phone, "No phone")}</p>
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatDate(member.joinDate)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDate(member.joinDate, timeZone)}</td>
                     <td className="px-4 py-3 text-slate-900">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <StatusBadge status={member.membershipStatus} />

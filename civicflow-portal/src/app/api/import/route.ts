@@ -6,6 +6,7 @@ import { importPtaHouseholds, importHoaProperties } from "@/lib/vertical-import"
 import { requirePtaAccess } from "@/lib/labs/pta/guard";
 import { requireHoaPropertyWrite, requireHoaResidentWrite } from "@/lib/hoa/guard";
 import { PERMISSIONS } from "@/lib/rbac";
+import { FUTURE_PAYMENT_MESSAGE, isFutureDay, paymentTimeZone } from "@/lib/payments/payment-day";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { SpreadsheetValidationError, LEGACY_XLS_MESSAGE } from "@/lib/imports/spreadsheet-parser";
 import { withImportTurn } from "@/lib/imports/import-turn";
@@ -95,6 +96,7 @@ async function importContributions(
 ) {
   const results: { row: number; status: "ok" | "error"; message?: string }[] = [];
   const getField = buildFieldGetter(mapping);
+  const timeZone = await paymentTimeZone(organizationId);
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -109,6 +111,10 @@ async function importContributions(
     }
     if (!date) {
       results.push({ row: i + 2, status: "error", message: "Invalid or missing date" });
+      continue;
+    }
+    if (isFutureDay(date, timeZone)) {
+      results.push({ row: i + 2, status: "error", message: FUTURE_PAYMENT_MESSAGE });
       continue;
     }
 

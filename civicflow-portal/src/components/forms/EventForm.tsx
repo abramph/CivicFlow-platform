@@ -21,11 +21,6 @@ type EventFormProps = {
 const fieldClassName =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200";
 
-function toIsoDateTime(value: string) {
-  if (!value) return null;
-  return new Date(value).toISOString();
-}
-
 export function EventForm({ mode, event }: EventFormProps) {
   const router = useRouter();
   const [form, setForm] = useState({
@@ -45,10 +40,10 @@ export function EventForm({ mode, event }: EventFormProps) {
     setSaving(true);
     setError(null);
 
-    const startAt = toIsoDateTime(form.startAt);
-    const endAt = toIsoDateTime(form.endAt);
+    const startAt = form.startAt || null;
+    const endAt = form.endAt || null;
 
-    if (startAt && endAt && new Date(endAt) < new Date(startAt)) {
+    if (startAt && endAt && endAt < startAt) {
       setSaving(false);
       setError("End time must be on or after the start time.");
       return;

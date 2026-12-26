@@ -11,13 +11,17 @@ const listMyPledges = vi.fn();
 const getSignedObjectUrl = vi.fn();
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/mobile-auth", () => ({
   requireMobileMembership: (...args: unknown[]) => requireMobileMembership(...args),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // Giving is a church module: the organization in these tests is a church.
+    organization: { findUnique: async () => ({ primaryVertical: "CHURCH" }) },
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     fund: { findMany: (...a: unknown[]) => findManyFunds(...a) },
+    auditEvent: { findMany: async () => [] },
     contribution: { findMany: (...a: unknown[]) => findManyContributions(...a) },
     contributionStatement: {
       findMany: (...a: unknown[]) => findManyStatements(...a),

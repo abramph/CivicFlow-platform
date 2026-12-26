@@ -2,6 +2,8 @@ import type { PtaComplianceRecurrence } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { PtaError } from "./errors";
+import { addDays, calendarDay, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * PTA Vertical 2.0, PR PTA-I — the compliance calendar (brief §22).
@@ -29,13 +31,16 @@ export const SUGGESTED_REQUIREMENTS: { title: string; ownerName: string; recurre
 
 export function deriveComplianceStatus(
   requirement: { isApplicable: boolean; dueDate: Date | null },
+  timeZone: string,
   now: Date = new Date()
 ): ComplianceDisplayStatus {
   if (!requirement.isApplicable) return "NOT_APPLICABLE";
   if (!requirement.dueDate) return "COMPLIANT";
-  if (requirement.dueDate.getTime() < now.getTime()) return "OVERDUE";
-  const dueSoonCutoff = now.getTime() + DUE_SOON_DAYS * 24 * 60 * 60 * 1000;
-  if (requirement.dueDate.getTime() <= dueSoonCutoff) return "DUE_SOON";
+  // Overdue from the day after the due date, on the organization's calendar.
+  const today = todayIn(timeZone, now);
+  const dueDay = calendarDay(requirement.dueDate, timeZone);
+  if (dueDay < today) return "OVERDUE";
+  if (dueDay <= addDays(today, DUE_SOON_DAYS)) return "DUE_SOON";
   return "COMPLIANT";
 }
 
@@ -43,13 +48,13 @@ export function advanceDueDate(dueDate: Date, recurrence: PtaComplianceRecurrenc
   const next = new Date(dueDate);
   switch (recurrence) {
     case "MONTHLY":
-      next.setMonth(next.getMonth() + 1);
+      next.setUTCMonth(next.getUTCMonth() + 1);
       return next;
     case "QUARTERLY":
-      next.setMonth(next.getMonth() + 3);
+      next.setUTCMonth(next.getUTCMonth() + 3);
       return next;
     case "ANNUAL":
-      next.setFullYear(next.getFullYear() + 1);
+      next.setUTCFullYear(next.getUTCFullYear() + 1);
       return next;
     default:
       return null;
@@ -62,7 +67,8 @@ export async function listComplianceRequirements(organizationId: string) {
     orderBy: [{ sortOrder: "asc" }, { dueDate: { sort: "asc", nulls: "last" } }, { title: "asc" }],
   });
   const now = new Date();
-  return rows.map((row) => ({ ...row, displayStatus: deriveComplianceStatus(row, now) }));
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  return rows.map((row) => ({ ...row, displayStatus: deriveComplianceStatus(row, timeZone, now) }));
 }
 
 interface ActorInput {

@@ -1,3 +1,4 @@
+import { inGrace } from "@/lib/billing/grace";
 import { prisma } from "@/lib/prisma";
 import type { SubscriptionStatus } from "@prisma/client";
 
@@ -44,19 +45,32 @@ export interface OrganizationAccessResult {
   trialEndsAt: Date | null;
   subscriptionStatus: SubscriptionStatus | null;
   billingExempt: boolean;
+  /** Set while a failed renewal's seven days of grace run (src/lib/billing/grace.ts). */
+  graceEndsAt?: Date | null;
 }
 
+/**
+ * Unestra has a trial and paid plans; there is no free plan. These are the
+ * only states in which access is refused, and none of them deletes anything.
+ *  - TRIAL_EXPIRED: the trial ended without a subscription. A trial is never
+ *    started or renewed automatically.
+ *  - SUBSCRIPTION_PAST_DUE: a paid subscription is SUSPENDED — a renewal
+ *    failed and its seven days of grace are over (Stripe retrying or not).
+ *  - SUBSCRIPTION_CANCELED: the subscription ended.
+ * Owners and billing administrators keep the billing pages and support.
+ */
+const RECORDS_KEPT = "Your organization's records, settings and history are preserved.";
 const REASON_MESSAGES: Record<AccessDenialReason, string> = {
   TRIAL_EXPIRED:
-    "Your organization's Unestra trial has ended. An organization owner must activate a subscription to restore access.",
+    `Your organization's Unestra trial has ended. An organization owner or billing administrator can choose a subscription plan to continue. ${RECORDS_KEPT}`,
   SUBSCRIPTION_REQUIRED:
-    "Your organization needs an active Unestra subscription to access this feature. An organization owner must activate a subscription to restore access.",
+    `Your organization needs an active Unestra subscription to access this feature. An organization owner or billing administrator can choose a subscription plan. ${RECORDS_KEPT}`,
   SUBSCRIPTION_PAST_DUE:
-    "Your organization's subscription payment is past due. An organization owner must update billing to restore access.",
+    `Your organization's Unestra subscription is temporarily suspended because a payment is outstanding. An organization owner or billing administrator can restore access by updating the payment method. ${RECORDS_KEPT}`,
   SUBSCRIPTION_CANCELED:
-    "Your organization's subscription has been canceled. An organization owner must reactivate a subscription to restore access.",
+    `Your organization's Unestra subscription has ended. An organization owner or billing administrator can start a new subscription to restore access. ${RECORDS_KEPT}`,
   SUBSCRIPTION_INCOMPLETE:
-    "Your organization's subscription could not be completed. An organization owner must complete billing setup to restore access.",
+    `Your organization's Unestra subscription could not be completed. An organization owner or billing administrator must complete billing setup to restore access. ${RECORDS_KEPT}`,
 };
 
 /**
@@ -81,7 +95,7 @@ export async function resolveOrganizationAccess(
     prisma.subscription.findMany({
       where: { organizationId },
       orderBy: { updatedAt: "desc" },
-      select: { status: true },
+      select: { status: true, graceEndsAt: true },
     }),
   ]);
 
@@ -108,6 +122,13 @@ export async function resolveOrganizationAccess(
     return { allowed: true, reason: null, trialEndsAt: org.trialEndsAt, subscriptionStatus: "active", billingExempt: false };
   }
 
+  // A failed renewal keeps access for its seven days of grace, then ends it at
+  // that moment, checked against the clock like a trial.
+  const graceSubscription = subscriptions.find((s) => inGrace(s, now));
+  if (graceSubscription) {
+    return { allowed: true, reason: null, trialEndsAt: org.trialEndsAt, subscriptionStatus: graceSubscription.status, billingExempt: false, graceEndsAt: graceSubscription.graceEndsAt };
+  }
+
   // Denied. Pick the most specific, actionable reason: prefer the most
   // recent subscription attempt's own status (tells the owner exactly what
   // went wrong — payment failed vs. canceled vs. never completed) over the
@@ -115,9 +136,9 @@ export async function resolveOrganizationAccess(
   // subscription history to be more specific about.
   const mostRecentStatus = subscriptions[0]?.status ?? null;
   let reason: AccessDenialReason;
-  if (mostRecentStatus === "past_due") reason = "SUBSCRIPTION_PAST_DUE";
+  if (mostRecentStatus === "past_due" || mostRecentStatus === "unpaid") reason = "SUBSCRIPTION_PAST_DUE";
   else if (mostRecentStatus === "cancelled") reason = "SUBSCRIPTION_CANCELED";
-  else if (mostRecentStatus === "unpaid" || mostRecentStatus === "trialing") reason = "SUBSCRIPTION_INCOMPLETE";
+  else if (mostRecentStatus === "trialing") reason = "SUBSCRIPTION_INCOMPLETE";
   else if (org.trialEndsAt) reason = "TRIAL_EXPIRED";
   else reason = "SUBSCRIPTION_REQUIRED";
 

@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/prisma";
+import { momentDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * PTA Vertical 2.0, PR PTA-G — volunteer reporting (brief §16). Aggregates
@@ -24,6 +26,7 @@ export async function getVolunteerReport(organizationId: string, options: { scho
       ? options.schoolYear
       : ((await prisma.ptaProfile.findUnique({ where: { organizationId }, select: { currentSchoolYear: true } }))?.currentSchoolYear ?? null);
 
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const entries = await prisma.ptaVolunteerHourEntry.findMany({
     where: { organizationId, status: "APPROVED", ...(schoolYear ? { schoolYear } : {}) },
     include: {
@@ -78,7 +81,7 @@ export async function getVolunteerReport(organizationId: string, options: { scho
     }
 
     const when = entry.signup.slot.startAt ?? entry.createdAt;
-    const monthKey = `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, "0")}`;
+    const monthKey = momentDay(when, timeZone).slice(0, 7);
     const monthRow = byMonth.get(monthKey) ?? { minutes: 0, adults: new Set<string>() };
     monthRow.minutes += entry.creditedMinutes;
     monthRow.adults.add(adult.id);

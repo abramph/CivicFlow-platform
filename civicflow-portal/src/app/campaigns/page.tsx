@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
+import { totalNetGiftsBy } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function CampaignsPage() {
   const { organizationId } = await requirePermission("campaigns:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   const campaigns = await prisma.campaign.findMany({
     where: { organizationId },
@@ -20,34 +23,10 @@ export default async function CampaignsPage() {
     },
   });
 
-  const contributionTotals = campaigns.length
-    ? await prisma.contribution.groupBy({
-        by: ["campaignId"],
-        where: {
-          organizationId,
-          campaignId: {
-            in: campaigns.map((campaign) => campaign.id),
-          },
-        },
-        _sum: { amount: true },
-        _count: { id: true },
-      })
-    : [];
-
-  const totalsByCampaignId = new Map(
-    contributionTotals.map((row) => [
-      row.campaignId ?? "",
-      {
-        amount: Number(row._sum.amount ?? 0),
-        count: row._count.id,
-      },
-    ])
-  );
-
-  const totalRaised = contributionTotals.reduce(
-    (sum, row) => sum + Number(row._sum.amount ?? 0),
-    0
-  );
+  const totalsByCampaignId = campaigns.length
+    ? await totalNetGiftsBy("campaignId", { organizationId, campaignId: { in: campaigns.map((campaign) => campaign.id) } })
+    : new Map<string, { amount: number; count: number }>();
+  const totalRaised = [...totalsByCampaignId.values()].reduce((sum, totals) => sum + totals.amount, 0);
 
   return (
     <main className="space-y-6">
@@ -106,7 +85,7 @@ export default async function CampaignsPage() {
                       </td>
                       <td className="px-4 py-3 text-slate-900">{formatEnumLabel(campaign.status)}</td>
                       <td className="px-4 py-3 text-slate-900">
-                        {formatDate(campaign.startDate)} to {formatDate(campaign.endDate)}
+                        {formatDate(campaign.startDate, timeZone)} to {formatDate(campaign.endDate, timeZone)}
                       </td>
                       <td className="px-4 py-3 text-slate-900">{formatCurrency(campaign.goal)}</td>
                       <td className="px-4 py-3 text-slate-900">

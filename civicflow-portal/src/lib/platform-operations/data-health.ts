@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "crypto";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import type { OperationalRisk } from "./types";
 
@@ -253,11 +254,7 @@ async function pledgeOvercreditFindings(): Promise<OperationalRisk[]> {
   });
   const findings: OperationalRisk[] = [];
   for (const pledge of pledges) {
-    const sum = await prisma.contribution.aggregate({
-      where: { organizationId: pledge.organizationId, pledgeId: pledge.id, voidedAt: null },
-      _sum: { amount: true },
-    });
-    const credited = Number(sum._sum.amount ?? 0);
+    const credited = await totalNetGifts({ organizationId: pledge.organizationId, pledgeId: pledge.id, voidedAt: null });
     if (credited > Number(pledge.pledgedAmount) * 1.5) {
       findings.push({
         id: `giving-pledge-overcredit:${pledge.id}`,

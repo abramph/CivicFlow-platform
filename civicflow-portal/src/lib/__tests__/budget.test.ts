@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { inDays } from "@/lib/calendar-dates";
 
 const findUniqueSettings = vi.fn();
 const findManyLines = vi.fn();
@@ -48,12 +49,11 @@ beforeEach(() => {
 describe("fiscalYearWindow", () => {
   it("school-year labels span fiscalYearStart to fiscalYearStart next year", () => {
     const window = fiscalYearWindow("2026-2027", 7);
-    expect(window?.start.toISOString()).toBe("2026-07-01T00:00:00.000Z");
-    expect(window?.end.toISOString()).toBe("2027-07-01T00:00:00.000Z");
+    expect(window).toEqual({ firstDay: "2026-07-01", lastDay: "2027-06-30" });
   });
 
   it("single-year labels and unparseable labels", () => {
-    expect(fiscalYearWindow("2026", 1)?.start.toISOString()).toBe("2026-01-01T00:00:00.000Z");
+    expect(fiscalYearWindow("2026", 1)?.firstDay).toBe("2026-01-01");
     expect(fiscalYearWindow("FY Twenty-Six", 1)).toBeNull();
   });
 });
@@ -70,7 +70,7 @@ describe("getBudgetWithActuals", () => {
 
     const where = groupByExpenditures.mock.calls[0][0].where;
     expect(where.voidedAt).toBeNull();
-    expect(where.date.gte.toISOString()).toBe("2026-07-01T00:00:00.000Z");
+    expect(where).toMatchObject(inDays("date", "2026-07-01", "2027-06-30", "America/New_York"));
 
     expect(budget.lines[0]).toMatchObject({ plannedAmount: 1000, actualAmount: 350.5, variance: 649.5 });
     expect(budget.lines[1]).toMatchObject({ plannedAmount: 200, actualAmount: 0, variance: 200 });

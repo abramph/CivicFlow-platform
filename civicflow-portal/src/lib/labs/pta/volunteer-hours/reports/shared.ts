@@ -3,6 +3,7 @@ import { resolveHouseholdRequirement } from "../assignments";
 import { getHouseholdLedgerTotals, type HouseholdLedgerTotals } from "../ledger";
 import { getVolunteerRequirementPeriod } from "../periods";
 import type { VolunteerReportFilters, ReportInfoMeta, ReportSummaryTotals } from "./types";
+import { expiryFromInput, momentDay, momentFromInput, usableTimeZone } from "@/lib/calendar-dates";
 
 /** ACTIVE households in scope for a report, honoring the household/grade/
  * classroom filters. Grade/classroom filtering reuses the same
@@ -109,10 +110,10 @@ export async function resolvePeriodLinkedHourEntryIds(
   return new Set(rows.map((r) => r.sourceId).filter((id): id is string => !!id));
 }
 
-export function describeAppliedFilters(filters: VolunteerReportFilters): Record<string, string> {
+export function describeAppliedFilters(filters: VolunteerReportFilters, timeZone: string): Record<string, string> {
   const out: Record<string, string> = {};
-  if (filters.dateRangeStart) out["Date range start"] = filters.dateRangeStart.toISOString().slice(0, 10);
-  if (filters.dateRangeEnd) out["Date range end"] = filters.dateRangeEnd.toISOString().slice(0, 10);
+  if (filters.dateRangeStart) out["Date range start"] = momentDay(filters.dateRangeStart, timeZone);
+  if (filters.dateRangeEnd) out["Date range end"] = momentDay(filters.dateRangeEnd, timeZone);
   if (filters.householdId) out["Family"] = filters.householdId;
   if (filters.householdAdultId) out["Individual volunteer"] = filters.householdAdultId;
   if (filters.gradeId) out["Grade"] = filters.gradeId;
@@ -137,15 +138,16 @@ export async function buildReportInfo(
     getVolunteerRequirementPeriod(organizationId, filters.requirementPeriodId),
     prisma.orgSettings.findUnique({ where: { organizationId }, select: { timezone: true } }),
   ]);
+  const timeZone = usableTimeZone(orgSettings?.timezone ?? period.timezone);
 
   return {
     organizationName: org?.name ?? "Unknown organization",
     reportTitle,
     requirementPeriodName: period.name,
-    coveredDateRange: `${period.startsOn.toISOString().slice(0, 10)} to ${period.endsOn.toISOString().slice(0, 10)}`,
-    appliedFilters: describeAppliedFilters(filters),
+    coveredDateRange: `${momentDay(period.startsOn, period.timezone)} to ${momentDay(period.endsOn, period.timezone)}`,
+    appliedFilters: describeAppliedFilters(filters, timeZone),
     generatedAt: new Date(),
-    organizationTimezone: orgSettings?.timezone ?? period.timezone,
+    organizationTimezone: timeZone,
     generatedByName,
     calculationNotes,
   };
@@ -171,7 +173,7 @@ const REPORT_MODES = new Set(["PERIOD", "ALL_TIME"]);
  * derive identical VolunteerReportFilters from the same request shape.
  * `mode` must be explicitly requested as "ALL_TIME" via ?mode=ALL_TIME —
  * any other/missing value defaults to "PERIOD", never the reverse. */
-export function parseVolunteerReportFilters(url: URL, requirementPeriodId: string): VolunteerReportFilters {
+export function parseVolunteerReportFilters(url: URL, requirementPeriodId: string, timeZone: string): VolunteerReportFilters {
   const params = url.searchParams;
   const dateRangeStart = params.get("dateRangeStart");
   const dateRangeEnd = params.get("dateRangeEnd");
@@ -180,8 +182,8 @@ export function parseVolunteerReportFilters(url: URL, requirementPeriodId: strin
   return {
     requirementPeriodId,
     mode: mode && REPORT_MODES.has(mode) ? (mode as VolunteerReportFilters["mode"]) : "PERIOD",
-    dateRangeStart: dateRangeStart ? new Date(dateRangeStart) : undefined,
-    dateRangeEnd: dateRangeEnd ? new Date(dateRangeEnd) : undefined,
+    dateRangeStart: dateRangeStart ? momentFromInput(dateRangeStart, timeZone) : undefined,
+    dateRangeEnd: dateRangeEnd ? expiryFromInput(dateRangeEnd, timeZone) : undefined,
     householdId: params.get("householdId") ?? undefined,
     householdAdultId: params.get("householdAdultId") ?? undefined,
     gradeId: params.get("gradeId") ?? undefined,

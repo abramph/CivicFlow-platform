@@ -1,6 +1,8 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 import { FormEvent, useState } from "react";
 import { fieldClassName } from "@/components/forms/formStyles";
 
@@ -19,6 +21,7 @@ const CATEGORIES: { value: string; label: string }[] = [
 
 export function MemberReportPaymentForm({ organizationId }: { organizationId: string }) {
   const searchParams = useSearchParams();
+  const timeZone = useTimeZone();
   const requestedCategory = searchParams.get("category");
   const initialCategory = CATEGORIES.some((option) => option.value === requestedCategory)
     ? requestedCategory!
@@ -27,7 +30,7 @@ export function MemberReportPaymentForm({ organizationId }: { organizationId: st
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState(initialCategory);
   const [paymentMethod, setPaymentMethod] = useState(PAYMENT_METHODS[0]);
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentDate, setPaymentDate] = useState(todayIn(timeZone));
   const [referenceNumber, setReferenceNumber] = useState("");
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -96,7 +99,7 @@ export function MemberReportPaymentForm({ organizationId }: { organizationId: st
       </label>
       <label className="block space-y-1 text-sm font-medium text-slate-900">
         <span>Payment Date</span>
-        <input required type="date" className={fieldClassName} value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} />
+        <input required type="date" max={paymentMethod === "CHECK" ? undefined : todayIn(timeZone)} className={fieldClassName} value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} />
       </label>
       <label className="block space-y-1 text-sm font-medium text-slate-900">
         <span>Reference Number (optional)</span>

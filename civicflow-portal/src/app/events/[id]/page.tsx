@@ -3,15 +3,13 @@ import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { AttachmentManager } from "@/components/forms/AttachmentManager";
 import { CancelEventButton } from "@/components/forms/CancelEventButton";
+import { GiftAmount } from "@/components/giving/GiftAmount";
+import { totalNetGiftsBy } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
 import { getRsvpMode } from "@/lib/event-rsvp";
 import { EVENT_STATUS_LABELS, isCancelledEventStatus, normalizeEventStatus } from "@/lib/event-status";
-import {
-  formatCurrency,
-  formatDateTime,
-  formatEnumLabel,
-  formatText,
-} from "@/lib/formatting";
+import { formatCurrency, formatDate, formatDateTime, formatEnumLabel, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EventDetailPage({
   params,
@@ -19,17 +17,14 @@ export default async function EventDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId, can } = await requirePermission("events:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
-  const [event, contributionSummary, contributions, attendance, volunteerOpportunities, organization] = await Promise.all([
+  const [event, contributionTotals, contributions, attendance, volunteerOpportunities, organization] = await Promise.all([
     prisma.event.findFirst({
       where: { id, organizationId },
     }),
-    prisma.contribution.aggregate({
-      where: { organizationId, eventId: id },
-      _sum: { amount: true },
-      _count: { id: true },
-    }),
+    totalNetGiftsBy("eventId", { organizationId, eventId: id }),
     prisma.contribution.findMany({
       where: { organizationId, eventId: id },
       orderBy: [{ contributionDate: "desc" }, { createdAt: "desc" }],
@@ -84,6 +79,8 @@ export default async function EventDetailPage({
     .filter((r) => r.status === "GOING")
     .reduce((sum, r) => sum + r.attendeeCount, 0);
 
+  const contributionSummary = contributionTotals.get(id) ?? { amount: 0, count: 0 };
+
   if (!event) {
     return (
       <main className="space-y-6">
@@ -124,12 +121,12 @@ export default async function EventDetailPage({
             ) : undefined
           }
         />
-        <StatCard label="Start" value={formatDateTime(event.startAt)} />
-        <StatCard label="End" value={formatDateTime(event.endAt)} />
+        <StatCard label="Start" value={formatDateTime(event.startAt, timeZone)} />
+        <StatCard label="End" value={formatDateTime(event.endAt, timeZone)} />
         <StatCard
           label="Contributions"
-          value={formatCurrency(contributionSummary._sum.amount)}
-          helper={`${contributionSummary._count.id} contributions`}
+          value={formatCurrency(contributionSummary.amount)}
+          helper={`${contributionSummary.count} contributions`}
         />
         <StatCard label="Attendance" value={attendance.length} helper={`${attendance.filter((row) => ["PRESENT", "VIRTUAL"].includes(row.attendanceStatus)).length} present / virtual`} />
         {rsvpMode === "individual" ? (
@@ -203,7 +200,7 @@ export default async function EventDetailPage({
                     <td className="px-4 py-3 text-slate-900">{rsvp.household.displayName}</td>
                     <td className="px-4 py-3 text-slate-900">{rsvp.attendeeCount}</td>
                     <td className="px-4 py-3 text-slate-900">{formatEnumLabel(rsvp.status)}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -235,7 +232,7 @@ export default async function EventDetailPage({
                       </Link>
                     </td>
                     <td className="px-4 py-3 text-slate-900">{formatEnumLabel(rsvp.status)}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(rsvp.updatedAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -259,7 +256,7 @@ export default async function EventDetailPage({
                 <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-600">No attendance has been recorded for this event.</td></tr>
               ) : attendance.map((row) => (
                 <tr key={row.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.meetingDate)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.meetingDate, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900">{row.member.lastName}, {row.member.firstName}</td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.attendanceStatus)}</td>
                 </tr>
@@ -291,7 +288,7 @@ export default async function EventDetailPage({
               ) : (
                 contributions.map((contribution) => (
                   <tr key={contribution.id} className="border-t border-slate-100">
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(contribution.contributionDate)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDate(contribution.contributionDate, timeZone)}</td>
                     <td className="px-4 py-3 text-slate-900">
                       {contribution.member
                         ? `${contribution.member.lastName}, ${contribution.member.firstName}`
@@ -307,7 +304,7 @@ export default async function EventDetailPage({
                         "—"
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatCurrency(contribution.amount)}</td>
+                    <td className="px-4 py-3 text-slate-900"><GiftAmount gift={contribution} /></td>
                   </tr>
                 ))
               )}

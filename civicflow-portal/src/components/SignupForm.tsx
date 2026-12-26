@@ -13,6 +13,7 @@ export function SignupForm() {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [emailSent, setEmailSent] = useState(true);
   const [resendState, setResendState] = useState<ResendState>("idle");
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -36,6 +37,7 @@ export function SignupForm() {
         setSubmitting(false);
         return;
       }
+      setEmailSent(data.emailSent !== false);
       setStage("check-email");
     } catch {
       setError("Unable to connect. Please try again.");
@@ -61,17 +63,31 @@ export function SignupForm() {
     return (
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm text-center">
         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 text-2xl">✉</div>
-        <h1 className="text-xl font-bold text-slate-900">Check your email</h1>
+        <h1 className="text-xl font-bold text-slate-900">{emailSent || resendState === "sent" ? "Check your email" : "One more step"}</h1>
         <p className="mt-2 text-sm text-slate-600">
-          We sent a verification link to <span className="font-medium text-slate-800">{email}</span>.
-          Click the link to activate your account.
+          {resendState === "sent" ? (
+            <>
+              A new link to <span className="font-medium text-slate-800">{email}</span> should arrive within a few minutes.
+              If it doesn&apos;t, please try again later or contact support.
+            </>
+          ) : emailSent ? (
+            <>
+              A verification link is on its way to <span className="font-medium text-slate-800">{email}</span>.
+              Click the link to activate your account.
+            </>
+          ) : (
+            <>
+              Your account was created, but the email to <span className="font-medium text-slate-800">{email}</span> could not be sent.
+              Please send it again below, now or in a few minutes.
+            </>
+          )}
         </p>
 
         <div className="mt-4 space-y-2 text-xs text-slate-400">
           <p>
             {"Didn't receive it? Check your spam folder or "}
             {resendState === "sent" ? (
-              <span className="text-emerald-600 font-medium">link resent!</span>
+              <span className="text-emerald-600 font-medium">new link requested</span>
             ) : (
               <button
                 type="button"

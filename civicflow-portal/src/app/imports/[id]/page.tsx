@@ -6,9 +6,12 @@ import { ImportBatchDetail } from "@/components/import/ImportBatchDetail";
 import { attachFieldComparisons } from "@/lib/imports/duplicate-matching";
 import { formatRowIdentity } from "@/lib/imports/row-normalization";
 import { authorizeImportKindRead } from "@/lib/imports/authorization";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function ImportBatchPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId, can } = await requirePermission("imports:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   const batch = await prisma.importBatch.findFirst({ where: { id, organizationId } });
@@ -38,7 +41,7 @@ export default async function ImportBatchPage({ params }: { params: Promise<{ id
     <main className="space-y-6">
       <PageHeader
         title={batch.fileName}
-        description={`Uploaded ${batch.uploadedAt.toLocaleString()}`}
+        description={`Uploaded ${formatDateTime(batch.uploadedAt, timeZone)}`}
         actions={[{ href: "/imports", label: "Back to Import History" }]}
       />
 

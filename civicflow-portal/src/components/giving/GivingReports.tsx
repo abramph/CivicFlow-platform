@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { todayIn } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const REPORT_LABELS: { value: string; label: string; individual: boolean }[] = [
   { value: "summary", label: "Contribution Summary (monthly)", individual: false },
@@ -24,7 +26,7 @@ export function GivingReports({
   funds: { id: string; name: string }[];
   viewer: { canSeeIndividual: boolean; canExport: boolean };
 }) {
-  const year = new Date().getFullYear();
+  const year = Number(todayIn(useTimeZone()).slice(0, 4));
   const [type, setType] = useState("summary");
   const [from, setFrom] = useState(`${year}-01-01`);
   const [to, setTo] = useState(`${year + 1}-01-01`);

@@ -49,10 +49,19 @@ export async function POST(request: Request) {
       },
     });
 
-    const token = await createEmailVerificationToken(user.id);
-    const verifyUrl = `${appBaseUrl()}/verify-email?token=${token}`;
-    await sendVerificationEmail({ to: email, verifyUrl });
+    // The account exists from here on, so a failed e-mail isn't a failed
+    // sign-up: the form offers to send the link again.
+    const emailSent = await createEmailVerificationToken(user.id)
+      .then((token) => sendVerificationEmail({ to: email, verifyUrl: `${appBaseUrl()}/verify-email?token=${token}` }))
+      .then(() => true)
+      .catch((error) => {
+        console.error(JSON.stringify({ event: "signup_verification_mail_failed", userId: user.id, reason: error instanceof Error ? error.name : "unknown" }));
+        return false;
+      });
 
-    return Response.json({ ok: true, message: "Account created. Check your email to verify." }, { status: 201 });
+    return Response.json(
+      { ok: true, emailSent, message: emailSent ? "Account created. Check your email to verify." : "Account created, but the email could not be sent." },
+      { status: 201 }
+    );
   });
 }

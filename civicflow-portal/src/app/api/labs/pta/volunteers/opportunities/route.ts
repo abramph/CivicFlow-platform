@@ -2,7 +2,8 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePtaAccess, requirePtaVertical } from "@/lib/labs/pta/guard";
 import { requireOrganization } from "@/lib/auth-guards";
 import { createPtaVolunteerOpportunity, listPtaVolunteerOpportunities, withoutOtherVolunteers } from "@/lib/labs/pta/volunteers";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, readMoments, z } from "@/lib/validation";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** Any organization member (including a plain parent, MEMBER role) can browse open opportunities — read access here is intentionally NOT gated by pta:volunteers:manage, only by the PTA vertical check + an active session. */
 export async function GET() {
@@ -22,10 +23,10 @@ const createSchema = z.object({
   instructions: z.string().nullable().optional(),
   schoolYear: z.string().nullable().optional(),
   coordinatorUserId: z.string().nullable().optional(),
-  startAt: z.coerce.date().nullable().optional(),
-  endAt: z.coerce.date().nullable().optional(),
-  signupDeadline: z.coerce.date().nullable().optional(),
-  cancellationDeadline: z.coerce.date().nullable().optional(),
+  startAt: momentText.nullable().optional(),
+  endAt: momentText.nullable().optional(),
+  signupDeadline: momentText.nullable().optional(),
+  cancellationDeadline: momentText.nullable().optional(),
   supplyRequest: z.string().nullable().optional(),
   status: z.enum(["DRAFT", "OPEN"]).optional(),
 });
@@ -33,7 +34,8 @@ const createSchema = z.object({
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const { organizationId, session } = await requirePtaAccess("pta:volunteers:manage");
-    const input = await parseJsonBody(request, createSchema);
+    const typed = await parseJsonBody(request, createSchema);
+    const input = readMoments(typed, ["startAt", "endAt", "signupDeadline", "cancellationDeadline"], await getOrganizationTimeZone(organizationId));
     const opportunity = await createPtaVolunteerOpportunity({ organizationId, actorUserId: session.userId, actorEmail: session.userEmail, ...input });
     return Response.json({ ok: true, data: opportunity });
   });

@@ -4,6 +4,7 @@ import { formatCurrency } from "@/lib/formatting";
 import { listExpenditures, getOrganizationCommitteeOptions, type ExpenditureListFilters } from "@/lib/expenditures";
 import { ExpenditureFilterForm, ExpenditureLedgerTable } from "@/components/expenditures/ExpenditureLedgerTable";
 import { prisma } from "@/lib/prisma";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function ExpendituresPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const { organizationId, session } = await requirePermission("expenditures:read");
@@ -59,7 +60,7 @@ export default async function ExpendituresPage({ searchParams }: { searchParams:
       </SectionCard>
 
       <SectionCard title="Expense Ledger" description="Vendor, category, amount, and supporting detail for recent expenditures.">
-        <ExpenditureLedgerTable rows={rows} basePath="/expenditures" showCommitteeColumn={committees.length > 0} />
+        <ExpenditureLedgerTable rows={rows} timeZone={await getOrganizationTimeZone(organizationId)} basePath="/expenditures" showCommitteeColumn={committees.length > 0} />
       </SectionCard>
     </main>
   );

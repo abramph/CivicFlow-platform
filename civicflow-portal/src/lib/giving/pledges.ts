@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { totalNetGifts } from "./gift-totals";
 import { FinanceError } from "@/lib/finance-errors";
 import { ensureContributionsEnabled } from "./module";
 
@@ -70,17 +71,7 @@ export async function createPledge(input: ActorInput & {
  * CORE-GIVE-K (§34.9): refunds reduce credit — each row counts
  * amount − refundedAmount, never below zero. */
 export async function pledgeProgress(organizationId: string, pledgeId: string): Promise<number> {
-  const [sum, refundSum] = await Promise.all([
-    prisma.contribution.aggregate({
-      where: { organizationId, pledgeId, voidedAt: null },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
-      where: { organizationId, pledgeId, voidedAt: null, refundedAmount: { not: null } },
-      _sum: { refundedAmount: true },
-    }),
-  ]);
-  return Math.max(0, Number(sum._sum.amount ?? 0) - Number(refundSum._sum.refundedAmount ?? 0));
+  return totalNetGifts({ organizationId, pledgeId, voidedAt: null });
 }
 
 export async function listMyPledges(organizationId: string, contributorUserId: string) {
@@ -213,20 +204,17 @@ export async function cancelPledge(input: ActorInput & { organizationId: string;
 
 /** §24 campaign totals — computed, never stored. */
 export async function campaignPledgeTotals(organizationId: string, campaignId: string) {
-  const [pledgedSum, receivedSum] = await Promise.all([
+  const [pledgedSum, receivedTowardPledges] = await Promise.all([
     prisma.pledge.aggregate({
       where: { organizationId, campaignId, status: { in: ["ACTIVE", "FULFILLED"] } },
       _sum: { pledgedAmount: true },
       _count: true,
     }),
-    prisma.contribution.aggregate({
-      where: { organizationId, voidedAt: null, pledge: { campaignId } },
-      _sum: { amount: true },
-    }),
+    totalNetGifts({ organizationId, voidedAt: null, pledge: { campaignId } }),
   ]);
   return {
     pledgeCount: pledgedSum._count,
     totalPledged: Number(pledgedSum._sum.pledgedAmount ?? 0),
-    receivedTowardPledges: Number(receivedSum._sum.amount ?? 0),
+    receivedTowardPledges,
   };
 }

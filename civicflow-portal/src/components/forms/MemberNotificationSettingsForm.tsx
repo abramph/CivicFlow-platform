@@ -6,6 +6,8 @@ import { FormEvent, useState } from "react";
 import { fieldClassName, helperTextClassName } from "@/components/forms/formStyles";
 import { isValidE164Phone } from "@/lib/phone";
 import { SMS_CONSENT_TEXT } from "@/lib/sms-consent-text";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type View = "status" | "verify" | "code";
 
@@ -34,6 +36,7 @@ export function MemberNotificationSettingsForm({
   /** Called after a successful opt-in confirmation, in addition to the default router.refresh(). */
   onOptedIn?: () => void;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [view, setView] = useState<View>(smsOptIn ? "status" : "verify");
   const [phoneInput, setPhoneInput] = useState(phone ?? "");
@@ -157,7 +160,7 @@ export function MemberNotificationSettingsForm({
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
           <p className="text-sm font-semibold text-emerald-900">SMS consent on file</p>
           <p className="mt-1 text-sm text-emerald-800">
-            Opted in {smsOptInDate ? new Date(smsOptInDate).toLocaleString() : ""}
+            Opted in {smsOptInDate ? formatDateTime(smsOptInDate, timeZone) : ""}
             {smsOptInMethodLabel ? ` via ${smsOptInMethodLabel}` : ""}.
           </p>
           <p className="mt-1 text-sm text-emerald-800">Phone on file: {phone ?? "Not set"}</p>
@@ -171,7 +174,7 @@ export function MemberNotificationSettingsForm({
         ) : null}
 
         {smsOptOutDate ? (
-          <p className="text-xs text-slate-500">Consent was previously withdrawn on {new Date(smsOptOutDate).toLocaleString()}.</p>
+          <p className="text-xs text-slate-500">Consent was previously withdrawn on {formatDateTime(smsOptOutDate, timeZone)}.</p>
         ) : null}
 
         <div className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3">

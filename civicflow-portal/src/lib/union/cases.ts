@@ -6,6 +6,8 @@ import { sendEmail } from "@/lib/mail";
 import { sendOrganizationTokensPush } from "@/lib/notifications/send";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
 import { UnionError } from "./errors";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Union Case Center (UNION-CASE-A) — service layer. Every write goes
@@ -406,6 +408,16 @@ export async function addUnionCaseDeadline(input: {
 }) {
   const existing = await prisma.unionCase.findFirst({ where: { id: input.caseId, organizationId: input.organizationId } });
   if (!existing) throw new UnionError("UNION_CASE_NOT_FOUND", "Case not found.");
+
+  if (input.responsibleOrgMemberId) {
+    const responsible = await prisma.orgMember.findFirst({
+      where: { id: input.responsibleOrgMemberId, organizationId: input.organizationId, membershipStatus: "active" },
+      select: { id: true },
+    });
+    if (!responsible) {
+      throw new UnionError("UNION_CASE_ASSIGNEE_NOT_FOUND", "The responsible person must be an active member of this organization.");
+    }
+  }
 
   const deadline = await prisma.unionCaseDeadline.create({
     data: {
@@ -906,10 +918,11 @@ export async function sendUnionCaseDeadlineReminders(
     remindersSent++;
 
     const caseLabel = `UC-${deadline.case.caseNumber}`;
+    const timeZone = await getOrganizationTimeZone(deadline.organizationId);
     const title = overdue ? "Overdue: Union case deadline" : "Union case deadline approaching";
     const body = overdue
-      ? `${deadline.deadlineType} for ${caseLabel} was due ${deadline.dueAt.toLocaleDateString()} and is now overdue.`
-      : `${deadline.deadlineType} for ${caseLabel} is due ${deadline.dueAt.toLocaleDateString()}.`;
+      ? `${deadline.deadlineType} for ${caseLabel} was due ${formatMomentDate(deadline.dueAt, timeZone)} and is now overdue.`
+      : `${deadline.deadlineType} for ${caseLabel} is due ${formatMomentDate(deadline.dueAt, timeZone)}.`;
 
     const pushBody = overdue
       ? "A union case deadline is now overdue. Open Unestra for details."

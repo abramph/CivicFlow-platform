@@ -3,10 +3,13 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { fieldClassName } from "@/components/forms/formStyles";
+import { wallClockInputValue } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 export function ManualTimelineEventForm({ memberId, canWrite }: { memberId: string; canWrite: boolean }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
-  const [form, setForm] = useState({ title: "", description: "", occurredAt: new Date().toISOString().slice(0, 16) });
+  const [form, setForm] = useState({ title: "", description: "", occurredAt: wallClockInputValue(new Date(), timeZone) });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,7 +28,7 @@ export function ManualTimelineEventForm({ memberId, canWrite }: { memberId: stri
         body: JSON.stringify({
           title: form.title.trim(),
           description: form.description.trim() || null,
-          occurredAt: form.occurredAt ? new Date(form.occurredAt).toISOString() : null,
+          occurredAt: form.occurredAt || null,
         }),
       });
       const payload = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
@@ -33,7 +36,7 @@ export function ManualTimelineEventForm({ memberId, canWrite }: { memberId: stri
         setError(payload?.error || "Failed to add timeline note.");
         return;
       }
-      setForm({ title: "", description: "", occurredAt: new Date().toISOString().slice(0, 16) });
+      setForm({ title: "", description: "", occurredAt: wallClockInputValue(new Date(), timeZone) });
       router.refresh();
     } finally {
       setSaving(false);

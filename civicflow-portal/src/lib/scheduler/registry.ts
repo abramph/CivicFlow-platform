@@ -184,6 +184,21 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     },
   },
   {
+    key: "volunteer-payment-check",
+    title: "PTA volunteer payments: check with Stripe",
+    purpose: "Compares unfinished volunteer-hour payments with Stripe and credits any that were paid.",
+    intervalSeconds: DAY,
+    timeoutSeconds: 10 * MINUTE,
+    maxAttempts: 3,
+    maxItemAgeHours: null,
+    communicates: false,
+    caution: "Never charges or refunds. A payment it finds is credited to the family.",
+    handler: async () => {
+      const { checkVolunteerPayments } = await import("@/lib/labs/pta/volunteer-hours/payment-check");
+      return checkVolunteerPayments();
+    },
+  },
+  {
     key: "meeting-intelligence",
     title: "Meeting recordings: transcription",
     purpose: "Submits queued recordings for transcription and collects finished transcripts.",
@@ -211,6 +226,51 @@ export const JOB_DEFINITIONS: readonly JobDefinition[] = [
     handler: async () => {
       const { runMeetingIntelligenceRetentionCleanup } = await import("@/lib/labs/meeting-intelligence/retention");
       return runMeetingIntelligenceRetentionCleanup();
+    },
+  },
+  {
+    key: "stripe-events",
+    title: "Stripe event recovery",
+    purpose: "Retries Stripe events that failed and picks up any from the last three days that never arrived, on Unestra's account and on each organization's connected account.",
+    intervalSeconds: 15 * MINUTE,
+    timeoutSeconds: 5 * MINUTE,
+    maxAttempts: 3,
+    maxItemAgeHours: null,
+    communicates: true,
+    caution: "Records payments and updates plans from the events it recovers, and can send what those events send (receipts). Billing e-mails are only planned here; the billing-notices job sends them. Reads from Stripe; changes nothing there.",
+    handler: async () => {
+      const { retryFailedStripeEvents, recoverMissedPlatformEvents, recoverMissedConnectEvents } = await import("@/lib/stripe-webhooks/recovery");
+      return { failed: await retryFailedStripeEvents(), missed: await recoverMissedPlatformEvents(), missedConnected: await recoverMissedConnectEvents() };
+    },
+  },
+  {
+    key: "billing-notices",
+    title: "Subscription billing e-mails",
+    purpose: "Sends the e-mails a failed subscription renewal leads to (failure, day 3, day 6, suspension, payment received) to owners and billing administrators, after checking the subscription with Stripe again.",
+    intervalSeconds: 15 * MINUTE,
+    timeoutSeconds: 5 * MINUTE,
+    maxAttempts: 3,
+    maxItemAgeHours: 24,
+    communicates: true,
+    caution: "E-mails customers. Also needs BILLING_NOTICES_ENABLED=true; without it the job sends nothing. Reads from Stripe; changes nothing there.",
+    handler: async () => {
+      const { processDueBillingNotices } = await import("@/lib/billing/notices");
+      return processDueBillingNotices();
+    },
+  },
+  {
+    key: "stripe-drift",
+    title: "Stripe subscription check",
+    purpose: "Compares every subscription with Stripe and reports differences. Changes nothing.",
+    intervalSeconds: DAY,
+    timeoutSeconds: 10 * MINUTE,
+    maxAttempts: 3,
+    maxItemAgeHours: null,
+    communicates: false,
+    caution: null,
+    handler: async () => {
+      const { reportSubscriptionDrift } = await import("@/lib/stripe-webhooks/recovery");
+      return reportSubscriptionDrift();
     },
   },
 ];

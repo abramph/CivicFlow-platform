@@ -1,11 +1,13 @@
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
+import { duesPaymentStateText } from "@/components/app/DuesPaymentHistory";
 import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
 
 export default async function MemberPaymentHistoryPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -15,9 +17,11 @@ export default async function MemberPaymentHistoryPage({ searchParams }: { searc
     );
   }
 
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
   const [payments, reports] = await Promise.all([
     prisma.duesPayment.findMany({
       where: { organizationId: memberSession.organizationId, memberId: memberSession.memberId },
+      include: { receipt: { select: { receiptNumber: true } } },
       orderBy: { paymentDate: "desc" },
       take: 50,
     }),
@@ -29,7 +33,7 @@ export default async function MemberPaymentHistoryPage({ searchParams }: { searc
   ]);
 
   const rows = [
-    ...payments.map((p) => ({ id: `payment-${p.id}`, date: p.paymentDate, amount: p.amount, label: `Confirmed · ${formatEnumLabel(p.method)}` })),
+    ...payments.map((p) => ({ id: `payment-${p.id}`, date: p.paymentDate, amount: p.amount, label: [duesPaymentStateText(p), formatEnumLabel(p.method), p.receipt ? `Receipt ${p.receipt.receiptNumber}` : null].filter(Boolean).join(" · ") })),
     ...reports.map((r) => ({ id: `report-${r.id}`, date: r.paymentDate, amount: r.amount, label: `Reported · ${formatEnumLabel(r.paymentMethod)} · ${formatEnumLabel(r.status)}` })),
   ].sort((a, b) => b.date.getTime() - a.date.getTime());
 
@@ -43,7 +47,7 @@ export default async function MemberPaymentHistoryPage({ searchParams }: { searc
           ) : (
             rows.map((row) => (
               <div key={row.id} className="px-4 py-3 text-sm">
-                <p className="font-semibold text-slate-900">{formatCurrency(row.amount)} · {formatDate(row.date)}</p>
+                <p className="font-semibold text-slate-900">{formatCurrency(row.amount)} · {formatDate(row.date, timeZone)}</p>
                 <p className="text-slate-600">{row.label}</p>
               </div>
             ))

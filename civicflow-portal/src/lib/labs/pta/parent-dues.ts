@@ -1,3 +1,6 @@
+import { cardDuesRefusal } from "@/lib/card-dues";
+import { duesCreditCents } from "@/lib/dues-ledger";
+import { owedCents, toCents } from "@/lib/dues-money";
 import { prisma } from "@/lib/prisma";
 import { createPaymentReportAndNotify, DUES_PAYMENT_METHODS } from "@/lib/payment-reports";
 import { findActivePaymentLink } from "@/lib/payment-links";
@@ -51,7 +54,7 @@ export interface PtaParentDuesChargeSummary {
   status: PtaParentDuesStatus;
   rawStatus: string;
   createdAt: string;
-  payments: { id: string; amountCents: number; paymentDate: string; method: string; reference: string | null }[];
+  payments: { id: string; amountCents: number; returnedCents: number; paymentDate: string; method: string; reference: string | null }[];
   adjustments: { id: string; type: string; amountCents: number; reason: string; createdAt: string }[];
   pendingReportCount: number;
 }
@@ -65,10 +68,10 @@ export interface PtaParentDuesSummary {
   currentCharge: PtaParentDuesChargeSummary | null;
   priorCharges: PtaParentDuesChargeSummary[];
   onlinePaymentLinkSlug: string | null;
-}
-
-function toCents(decimal: unknown): number {
-  return Math.round(Number(decimal) * 100);
+  /** Why dues can't be paid online, in words for the family. */
+  cardDuesNotice: string | null;
+  /** Paid, and not used by a charge yet. */
+  creditCents: number;
 }
 
 /** Never derives a status the underlying records don't actually support — there is no "refunded" DuesChargeStatus, so one is never fabricated here (see the module doc comment). Adjustments (including any officer-recorded write-off/credit that documents a real-world refund) are always returned alongside the status, not folded into it. */
@@ -90,7 +93,7 @@ async function summarizeCharge(charge: {
   periodEnd: Date | null;
   status: string;
   createdAt: Date;
-  payments: { id: string; amount: unknown; paymentDate: Date; method: string; reference: string | null }[];
+  payments: { id: string; amount: unknown; returnedAmount?: unknown; paymentDate: Date; method: string; reference: string | null }[];
   adjustments: { id: string; adjustmentType: string; amount: unknown; reason: string; createdAt: Date }[];
   paymentReports: { status: string }[];
 }): Promise<PtaParentDuesChargeSummary> {
@@ -99,14 +102,14 @@ async function summarizeCharge(charge: {
     id: charge.id,
     amountDueCents: toCents(charge.amountDue),
     amountPaidCents: toCents(charge.amountPaid),
-    remainingBalanceCents: Math.max(0, toCents(charge.amountDue) - toCents(charge.amountPaid)),
+    remainingBalanceCents: owedCents(charge),
     dueDate: charge.dueDate.toISOString(),
     periodStart: charge.periodStart?.toISOString() ?? null,
     periodEnd: charge.periodEnd?.toISOString() ?? null,
     status: mapChargeStatus(charge.status, pendingReportCount),
     rawStatus: charge.status,
     createdAt: charge.createdAt.toISOString(),
-    payments: charge.payments.map((p) => ({ id: p.id, amountCents: toCents(p.amount), paymentDate: p.paymentDate.toISOString(), method: p.method, reference: p.reference })),
+    payments: charge.payments.map((p) => ({ id: p.id, amountCents: toCents(p.amount), returnedCents: toCents(p.returnedAmount), paymentDate: p.paymentDate.toISOString(), method: p.method, reference: p.reference })),
     adjustments: charge.adjustments.map((a) => ({ id: a.id, type: a.adjustmentType, amountCents: toCents(a.amount), reason: a.reason, createdAt: a.createdAt.toISOString() })),
     pendingReportCount,
   };
@@ -128,16 +131,18 @@ export async function getPtaParentDuesSummary(organizationId: string, householdI
   };
 
   if (!household.orgMemberId) {
-    return { ...base, hasBillingIdentity: false, currentCharge: null, priorCharges: [], onlinePaymentLinkSlug: null };
+    return { ...base, hasBillingIdentity: false, currentCharge: null, priorCharges: [], onlinePaymentLinkSlug: null, cardDuesNotice: null, creditCents: 0 };
   }
 
-  const [charges, activeLink] = await Promise.all([
+  const [charges, activeLink, cardDuesNotice, creditCents] = await Promise.all([
     prisma.duesCharge.findMany({
       where: { organizationId, memberId: household.orgMemberId },
       orderBy: { periodStart: "desc" },
-      include: { payments: true, adjustments: true, paymentReports: { select: { status: true } } },
+      include: { payments: { where: { voidedAt: null }, orderBy: { paymentDate: "asc" } }, adjustments: true, paymentReports: { select: { status: true } } },
     }),
     findActivePaymentLink({ organizationId, linkType: "DUES" }),
+    cardDuesRefusal(organizationId),
+    duesCreditCents({ organizationId, memberId: household.orgMemberId }),
   ]);
 
   const summarized = await Promise.all(charges.map(summarizeCharge));
@@ -150,6 +155,8 @@ export async function getPtaParentDuesSummary(organizationId: string, householdI
     currentCharge,
     priorCharges,
     onlinePaymentLinkSlug: activeLink?.slug ?? null,
+    cardDuesNotice,
+    creditCents,
   };
 }
 

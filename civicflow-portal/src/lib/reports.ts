@@ -18,6 +18,8 @@ import {
   runFailedArtifactCleanup,
   runReportExportCleanup,
 } from "@/lib/report-export-queue";
+import { calendarDay, wallClockInputValue } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** "Record only a sanitized operational result" for the lost-ownership
  * path — never an AuditEvent (which would misattribute an outcome this
@@ -60,47 +62,48 @@ function toCsv(headers: string[], rows: unknown[][]): string {
 }
 
 async function buildReportCsv(organizationId: string, reportType: SupportedReportType) {
+  const timeZone = await getOrganizationTimeZone(organizationId);
   switch (reportType) {
     case "MEMBERS": {
       const rows = await prisma.orgMember.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 2000 });
       return toCsv(
         ["id", "firstName", "lastName", "email", "status", "createdAt"],
-        rows.map((r) => [r.id, r.firstName, r.lastName, r.email, r.membershipStatus, r.createdAt.toISOString()])
+        rows.map((r) => [r.id, r.firstName, r.lastName, r.email, r.membershipStatus, wallClockInputValue(r.createdAt, timeZone)])
       );
     }
     case "DUES": {
       const rows = await prisma.duesCharge.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 2000 });
       return toCsv(
         ["id", "memberId", "amountDue", "amountPaid", "status", "dueDate"],
-        rows.map((r) => [r.id, r.memberId, r.amountDue.toString(), r.amountPaid.toString(), r.status, r.dueDate.toISOString()])
+        rows.map((r) => [r.id, r.memberId, r.amountDue.toString(), r.amountPaid.toString(), r.status, calendarDay(r.dueDate, timeZone)])
       );
     }
     case "CONTRIBUTIONS": {
-      const rows = await prisma.contribution.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 2000 });
+      const rows = await prisma.contribution.findMany({ where: { organizationId, voidedAt: null }, orderBy: { createdAt: "desc" }, take: 2000 });
       return toCsv(
-        ["id", "memberId", "campaignId", "eventId", "amount", "source", "date"],
-        rows.map((r) => [r.id, r.memberId, r.campaignId, r.eventId, r.amount.toString(), r.source, r.contributionDate.toISOString()])
+        ["id", "memberId", "campaignId", "eventId", "amount", "source", "date", "refundedAmount", "disputeStatus"],
+        rows.map((r) => [r.id, r.memberId, r.campaignId, r.eventId, r.amount.toString(), r.source, calendarDay(r.contributionDate, timeZone), r.refundedAmount?.toString() ?? "", r.providerDisputeStatus])
       );
     }
     case "CAMPAIGNS": {
       const rows = await prisma.campaign.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 2000 });
       return toCsv(
         ["id", "name", "status", "goal", "startDate", "endDate"],
-        rows.map((r) => [r.id, r.name, r.status, r.goal?.toString() ?? "", r.startDate?.toISOString() ?? "", r.endDate?.toISOString() ?? ""])
+        rows.map((r) => [r.id, r.name, r.status, r.goal?.toString() ?? "", calendarDay(r.startDate, timeZone), calendarDay(r.endDate, timeZone)])
       );
     }
     case "EVENTS": {
       const rows = await prisma.event.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 2000 });
       return toCsv(
         ["id", "title", "status", "location", "startAt", "endAt"],
-        rows.map((r) => [r.id, r.title, r.status, r.location, r.startAt?.toISOString() ?? "", r.endAt?.toISOString() ?? ""])
+        rows.map((r) => [r.id, r.title, r.status, r.location, wallClockInputValue(r.startAt, timeZone), wallClockInputValue(r.endAt, timeZone)])
       );
     }
     case "EXPENDITURES": {
-      const rows = await prisma.expenditure.findMany({ where: { organizationId }, orderBy: { createdAt: "desc" }, take: 2000 });
+      const rows = await prisma.expenditure.findMany({ where: { organizationId, voidedAt: null }, orderBy: { createdAt: "desc" }, take: 2000 });
       return toCsv(
         ["id", "description", "amount", "category", "date", "vendor"],
-        rows.map((r) => [r.id, r.description, r.amount.toString(), r.category, r.date.toISOString(), r.vendor])
+        rows.map((r) => [r.id, r.description, r.amount.toString(), r.category, calendarDay(r.date, timeZone), r.vendor])
       );
     }
     default:

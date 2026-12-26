@@ -1,8 +1,10 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { CampaignForm } from "@/components/forms/CampaignForm";
-import { formatDateInputValue } from "@/lib/formatting";
+
 import { prisma } from "@/lib/prisma";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EditCampaignPage({
   params,
@@ -10,6 +12,7 @@ export default async function EditCampaignPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId } = await requirePermission("campaigns:write");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   const campaign = await prisma.campaign.findFirst({
@@ -51,8 +54,8 @@ export default async function EditCampaignPage({
             name: campaign.name,
             description: campaign.description,
             goal: campaign.goal?.toString() ?? "",
-            startDate: formatDateInputValue(campaign.startDate),
-            endDate: formatDateInputValue(campaign.endDate),
+            startDate: calendarDay(campaign.startDate, timeZone),
+            endDate: calendarDay(campaign.endDate, timeZone),
             status: campaign.status,
             notes: campaign.notes,
           }}

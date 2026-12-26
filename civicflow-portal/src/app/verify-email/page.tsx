@@ -56,8 +56,9 @@ export default async function VerifyEmailPage({ searchParams }: { searchParams: 
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-red-100 text-red-600 text-2xl">✕</div>
             <h1 className="text-xl font-bold text-slate-900">Verification failed</h1>
             <p className="mt-2 text-sm text-slate-600">{result.error}</p>
-            <Link href="/signup" className="mt-4 inline-block text-sm font-medium text-emerald-600 hover:underline">
-              Back to sign up
+            <p className="mt-2 text-sm text-slate-600">Sign in with your email and password to get a new link.</p>
+            <Link href="/login" className="mt-4 inline-block text-sm font-medium text-emerald-600 hover:underline">
+              Go to sign in
             </Link>
           </>
         )}

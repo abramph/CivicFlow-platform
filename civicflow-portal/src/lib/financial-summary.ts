@@ -1,4 +1,8 @@
-import { prisma } from "@/lib/prisma";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
+import { addDays, todayIn } from "@/lib/calendar-dates";
+import { receivedDuesCents } from "@/lib/income";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Shared "safe" financial summary — mirrors the main org dashboard's own
@@ -16,42 +20,31 @@ import { prisma } from "@/lib/prisma";
  */
 
 export interface MemberPaymentsFinancialSummary {
-  /** All-time DuesPayment total. */
+  /** All dues received, less refunds and reversals (see income.ts). */
   totalDuesCollectedCents: number;
-  /** All-time Contribution total (voided contributions excluded). */
+  /** All-time Contribution total after refunds (voided contributions excluded). */
   totalContributionsCents: number;
-  /** Sum of (amountDue - amountPaid) across PENDING/PARTIAL DuesCharge rows. */
+  /** Dues still owed on open charges (see dues-outstanding.ts). */
   duesOutstandingCents: number;
-  /** DuesPayment total from the trailing 30 days (server-local time, matching the dashboard). */
+  /** Dues received in the last 30 days on the organization's calendar, less what went back in them. */
   duesCollected30dCents: number;
 }
 
 export async function getMemberPaymentsFinancialSummary(organizationId: string): Promise<MemberPaymentsFinancialSummary> {
-  const last30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const since = addDays(todayIn(timeZone), -30);
 
-  const [duesOutstanding, duesCollected30d, duesTotal, contributionsTotal] = await Promise.all([
-    prisma.duesCharge.aggregate({
-      where: { organizationId, status: { in: ["PENDING", "PARTIAL"] } },
-      _sum: { amountDue: true, amountPaid: true },
-    }),
-    prisma.duesPayment.aggregate({
-      where: { organizationId, paymentDate: { gte: last30 } },
-      _sum: { amount: true },
-    }),
-    prisma.duesPayment.aggregate({
-      where: { organizationId },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
-      where: { organizationId, voidedAt: null },
-      _sum: { amount: true },
-    }),
+  const [duesOutstandingCents, duesCollected30d, duesTotal, contributionsTotal] = await Promise.all([
+    outstandingDuesCents({ organizationId }),
+    receivedDuesCents({ organizationId }, { from: since, timeZone }),
+    receivedDuesCents({ organizationId }),
+    totalNetGifts({ organizationId, voidedAt: null }),
   ]);
 
   return {
-    totalDuesCollectedCents: Math.round(Number(duesTotal._sum.amount || 0) * 100),
-    totalContributionsCents: Math.round(Number(contributionsTotal._sum.amount || 0) * 100),
-    duesOutstandingCents: Math.round((Number(duesOutstanding._sum.amountDue || 0) - Number(duesOutstanding._sum.amountPaid || 0)) * 100),
-    duesCollected30dCents: Math.round(Number(duesCollected30d._sum.amount || 0) * 100),
+    totalDuesCollectedCents: duesTotal,
+    totalContributionsCents: Math.round(contributionsTotal * 100),
+    duesOutstandingCents,
+    duesCollected30dCents: duesCollected30d,
   };
 }

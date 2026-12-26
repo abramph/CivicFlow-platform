@@ -4,6 +4,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { classNames, fieldClassName, fieldErrorClassName, helperTextClassName } from "@/components/forms/formStyles";
 import { formatDateTime, formatEnumLabel } from "@/lib/formatting";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type MemberOption = {
   id: string;
@@ -32,6 +33,7 @@ export function RemindersManager({
   rows: ReminderRow[];
   canWrite: boolean;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [form, setForm] = useState({
     memberId: "",
@@ -215,8 +217,8 @@ export function RemindersManager({
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.status)}</td>
                   <td className="px-4 py-3 text-slate-900">{row.recipientEmail ?? "No recipient"}</td>
                   <td className="px-4 py-3 text-slate-900">{row.memberName ?? "No member"}</td>
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.createdAt)}</td>
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.sentAt)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.createdAt, timeZone)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(row.sentAt, timeZone)}</td>
                 </tr>
               ))
             )}

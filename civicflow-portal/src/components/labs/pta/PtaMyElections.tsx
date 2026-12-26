@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface OpenElectionView {
   electionId: string;
@@ -23,6 +25,7 @@ interface CertifiedResultsView {
 /** PTA-L — the member ballot. Selection state is local; the server enforces
  * eligibility, the seat limits, and ballot secrecy (see elections.ts). */
 export function PtaMyElections({ open, certified }: { open: OpenElectionView[]; certified: CertifiedResultsView[] }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +87,7 @@ export function PtaMyElections({ open, certified }: { open: OpenElectionView[]; 
               ? "Secret ballot: your choices are stored without your identity."
               : "Open vote: your choices are recorded with your name."}
             {election.eligibilityNote ? ` · ${election.eligibilityNote}` : ""}
-            {election.votingClosesAt ? ` · closes ${new Date(election.votingClosesAt).toLocaleString()}` : ""}
+            {election.votingClosesAt ? ` · closes ${formatDateTime(election.votingClosesAt, timeZone)}` : ""}
           </p>
           {election.hasVoted ? (
             <p className="mt-2 text-sm font-semibold text-emerald-800">Your ballot has been cast. Thank you for voting!</p>

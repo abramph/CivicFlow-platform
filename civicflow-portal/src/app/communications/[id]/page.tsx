@@ -3,9 +3,11 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatEnumLabel, formatPersonName, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function CommunicationDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId } = await requirePermission("communications:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const row = await prisma.communicationLog.findFirst({
     where: { id, organizationId },
@@ -33,8 +35,8 @@ export default async function CommunicationDetailPage({ params }: { params: Prom
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Type" value={formatEnumLabel(row.communicationType)} />
         <StatCard label="Direction" value={formatEnumLabel(row.direction)} />
-        <StatCard label="Date" value={formatDateTime(row.communicationDate)} />
-        <StatCard label="Follow-up" value={row.followUpRequired ? formatDateTime(row.followUpDate, "Required") : "None"} />
+        <StatCard label="Date" value={formatDateTime(row.communicationDate, timeZone)} />
+        <StatCard label="Follow-up" value={row.followUpRequired ? formatDateTime(row.followUpDate, timeZone, "Required") : "None"} />
       </div>
       <SectionCard title="Context" description="Linked records remain scoped to the current organization.">
         <div className="grid gap-4 md:grid-cols-3">

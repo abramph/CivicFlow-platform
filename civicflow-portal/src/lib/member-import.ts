@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { checkMemberLimit } from "@/lib/plan-gate";
 import { parseImportEmail } from "@/lib/email";
+import { storedDayFromText } from "@/lib/calendar-dates";
 
 /**
  * Bulk member-import logic shared by the CSV/Excel/SQLite importer
@@ -39,8 +40,7 @@ export function buildFieldGetter(mapping: Record<string, string>): (row: Record<
 
 export function parseDate(val: string): Date | null {
   if (!val) return null;
-  const d = new Date(val);
-  return isNaN(d.getTime()) ? null : d;
+  return storedDayFromText(val);
 }
 
 export interface ImportRowResult {

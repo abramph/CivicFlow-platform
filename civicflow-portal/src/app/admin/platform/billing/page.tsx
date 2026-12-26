@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
-import { formatDate, formatCurrency, formatEnumLabel } from "@/lib/formatting";
+import { planLabel } from "@/lib/plans";
+import { formatCurrency, formatEnumLabel, formatMomentDate } from "@/lib/formatting";
 import { listSubscriptions, getBillingOperationsSummary } from "@/lib/platform-operations/billing";
 import { Breadcrumbs, Pagination, StatusPill, MetricValue, EmptyState } from "@/components/admin/OperationsUI";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200";
@@ -64,7 +66,7 @@ export default async function PlatformBillingPage({
                   <Link href={`/admin/platform/organizations/${t.organizationId}`} className="font-semibold text-emerald-700 hover:underline">
                     {t.organizationName}
                   </Link>
-                  <span className="text-slate-700">{formatDate(t.trialEndsAt)}</span>
+                  <span className="text-slate-700">{formatMomentDate(t.trialEndsAt, PLATFORM_TIME_ZONE)}</span>
                 </li>
               ))}
             </ul>
@@ -81,7 +83,7 @@ export default async function PlatformBillingPage({
                   <Link href={`/admin/platform/organizations/${o.organizationId}`} className="font-semibold text-emerald-700 hover:underline">
                     {o.organizationName}
                   </Link>
-                  <span className="text-slate-700">{formatEnumLabel(o.plan)}</span>
+                  <span className="text-slate-700">{planLabel(o.plan)}</span>
                 </li>
               ))}
             </ul>
@@ -97,7 +99,7 @@ export default async function PlatformBillingPage({
         <div className="flex flex-wrap gap-2">
           {summary.planDistribution.map((p) => (
             <span key={p.plan} className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-800">
-              {formatEnumLabel(p.plan)}: {p.count}
+              {planLabel(p.plan)}: {p.count}
             </span>
           ))}
         </div>
@@ -158,9 +160,9 @@ export default async function PlatformBillingPage({
                         {sub.organizationName}
                       </Link>
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatEnumLabel(sub.plan)}</td>
+                    <td className="px-4 py-3 text-slate-900">{planLabel(sub.plan)}</td>
                     <td className="px-4 py-3"><StatusPill status={sub.status} /></td>
-                    <td className="px-4 py-3 text-slate-700">{formatDate(sub.currentPeriodEnd)}</td>
+                    <td className="px-4 py-3 text-slate-700">{formatMomentDate(sub.currentPeriodEnd, PLATFORM_TIME_ZONE)}</td>
                     <td className="px-4 py-3">
                       {sub.stripeDashboardUrl ? (
                         <a href={sub.stripeDashboardUrl} target="_blank" rel="noreferrer" className="font-semibold text-emerald-700 hover:underline">

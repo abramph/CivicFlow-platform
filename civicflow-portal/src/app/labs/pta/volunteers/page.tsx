@@ -9,6 +9,7 @@ import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
 import { VolunteerSlotClaimButton } from "@/components/labs/pta/VolunteerSlotClaimButton";
 import { canClaimSlot, canCancelSignup } from "@/lib/labs/pta/volunteer-ui-rules";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const COMMITMENT_STATUS_TONE: Record<string, string> = {
   SIGNED_UP: "healthy",
@@ -35,6 +36,7 @@ function isPast(deadline: Date | null): boolean {
 
 export default async function PtaVolunteersPage() {
   const { organizationId, session, can } = await requireOrganization();
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const access = await checkPtaVerticalAvailable(organizationId);
 
   if (!access.available) {
@@ -104,7 +106,7 @@ export default async function PtaVolunteersPage() {
               <li key={c.id} className="flex items-center justify-between py-2 text-sm">
                 <div>
                   <p>{c.slot.opportunity.title} — {c.slot.label ?? "shift"}</p>
-                  <p className="text-xs text-slate-500">{formatDateTime(c.updatedAt)}</p>
+                  <p className="text-xs text-slate-500">{formatDateTime(c.updatedAt, timeZone)}</p>
                 </div>
                 <StatusPill status={COMMITMENT_STATUS_TONE[c.status] ?? "unknown"} label={c.status.replace("_", " ")} />
               </li>
@@ -123,13 +125,13 @@ export default async function PtaVolunteersPage() {
             <SectionCard
               key={opp.id}
               title={opp.title}
-              description={opp.event ? `${opp.event.title}${opp.event.startAt ? ` — ${formatDateTime(opp.event.startAt)}` : ""}` : (opp.description ?? undefined)}
+              description={opp.event ? `${opp.event.title}${opp.event.startAt ? ` — ${formatDateTime(opp.event.startAt, timeZone)}` : ""}` : (opp.description ?? undefined)}
             >
               {opp.event && opp.description ? <p className="mb-3 text-sm text-slate-700">{opp.description}</p> : null}
               {opp.supplyRequest ? <p className="mb-3 text-sm text-slate-700">Requested supplies: {opp.supplyRequest}</p> : null}
               {opp.signupDeadline ? (
                 <p className="mb-3 text-xs text-slate-500">
-                  Signup deadline: {formatDateTime(opp.signupDeadline)}
+                  Signup deadline: {formatDateTime(opp.signupDeadline, timeZone)}
                   {signupDeadlinePassed ? " (passed)" : ""}
                 </p>
               ) : null}

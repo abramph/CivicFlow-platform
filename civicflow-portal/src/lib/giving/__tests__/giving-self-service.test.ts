@@ -29,9 +29,11 @@ const stripeClient = {
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     recurringContributionSchedule: {
       findFirst: (...a: unknown[]) => findFirstSchedule(...a),
       update: (...a: unknown[]) => updateScheduleRow(...a),
+      updateMany: async (...a: unknown[]) => (updateScheduleRow(...a), { count: 1 }),
     },
     user: { findUnique: (...a: unknown[]) => findUniqueUser(...a) },
     organizationStripeAccount: { findUnique: (...a: unknown[]) => findUniqueStripeAccount(...a) },
@@ -62,6 +64,8 @@ const ownSchedule = {
   amount: 100,
   frequency: "MONTHLY",
   fund: { name: "General Fund" },
+  organization: { name: "Test Org" },
+  contributorUser: { email: "member@example.org" },
   stripeConnectedAccountId: null as string | null,
 };
 
@@ -69,6 +73,8 @@ const caller = { organizationId: "org-1", contributorUserId: "u1", scheduleId: "
 
 beforeEach(() => {
   vi.clearAllMocks();
+  subscriptionsCancel.mockResolvedValue({ status: "canceled" });
+  invoicesList.mockResolvedValue({ data: [] });
   findUniqueUser.mockResolvedValue({ email: "member@example.org" });
   updateScheduleRow.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ ...ownSchedule, ...args.data }));
   subscriptionsRetrieve.mockResolvedValue({ items: { data: [{ id: "si_1", price: { product: "prod_1" } }] }, current_period_end: 1_900_000_000 });
@@ -159,13 +165,13 @@ describe("cancel (§15/§112)", () => {
     expect(subscriptionsCancel).toHaveBeenCalledWith("sub_1", undefined);
     expect(updateScheduleRow.mock.calls[0][0].data).toMatchObject({ status: "CANCELLED", cancelReason: "prefer_manual_giving" });
 
-    findFirstSchedule.mockResolvedValueOnce({ ...ownSchedule, status: "CANCELLED" });
+    findFirstSchedule.mockResolvedValueOnce({ ...ownSchedule, status: "CANCELLED", cancelReason: "prefer_manual_giving" });
+    subscriptionsRetrieve.mockResolvedValueOnce({ status: "canceled" });
     await cancelSchedule({ ...caller });
     expect(subscriptionsCancel).toHaveBeenCalledTimes(1);
   });
 
   it("unknown reasons are rejected; no reason is required", async () => {
-    findFirstSchedule.mockResolvedValueOnce({ ...ownSchedule });
     await expect(cancelSchedule({ ...caller, reason: "because" })).rejects.toMatchObject({ name: "FinanceError" });
     findFirstSchedule.mockResolvedValueOnce({ ...ownSchedule });
     await expect(cancelSchedule({ ...caller })).resolves.toBeTruthy();

@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth-guards";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
-import { formatDate, formatEnumLabel } from "@/lib/formatting";
+import { formatEnumLabel, formatMomentDate } from "@/lib/formatting";
 import { listPeople, findDuplicateLookingAccounts } from "@/lib/platform-operations/people";
 import { Breadcrumbs, Pagination, StatusPill, EmptyState } from "@/components/admin/OperationsUI";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200";
@@ -100,7 +101,7 @@ export default async function PlatformPeoplePage({
                   <div className="mt-3 grid gap-3 border-t border-slate-100 pt-3 text-sm sm:grid-cols-2">
                     <div>
                       <p className="font-medium text-slate-700">Created</p>
-                      <p className="text-slate-900">{formatDate(person.createdAt)}</p>
+                      <p className="text-slate-900">{formatMomentDate(person.createdAt, PLATFORM_TIME_ZONE)}</p>
                     </div>
                     <div>
                       <p className="font-medium text-slate-700">Last sign-in</p>

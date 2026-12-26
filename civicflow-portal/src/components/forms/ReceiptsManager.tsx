@@ -2,6 +2,8 @@
 
 import { useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { GiftAmount } from "@/components/giving/GiftAmount";
 import { fieldClassName, helperTextClassName } from "@/components/forms/formStyles";
 import { formatCurrency, formatDate, formatDateTime, formatEnumLabel } from "@/lib/formatting";
 
@@ -9,6 +11,7 @@ type ContributionOption = {
   id: string;
   contributionDate: string;
   amount: string;
+  refundedAmount: number | null;
   paymentMethodLabel: string | null;
   member: {
     id: string;
@@ -18,6 +21,9 @@ type ContributionOption = {
   } | null;
 };
 
+const giftText = (gift: ContributionOption) =>
+  formatCurrency(gift.amount) + (gift.refundedAmount !== null ? ` (${formatCurrency(gift.refundedAmount)} refunded)` : "");
+
 type ReceiptRow = {
   id: string;
   receiptNumber: string;
@@ -25,7 +31,7 @@ type ReceiptRow = {
   deliveredAt: string | null;
   createdAt: string;
   memberName: string | null;
-  contributionAmount: string;
+  gift: { amount: string; refundedAmount: number | null; providerDisputeStatus: string | null; voidedAt: string | null };
   attachmentId: string | null;
 };
 
@@ -39,6 +45,7 @@ export function ReceiptsManager({
   canWrite: boolean;
 }) {
   const router = useRouter();
+  const timeZone = useTimeZone();
   const [form, setForm] = useState({
     contributionId: contributions[0]?.id ?? "",
   });
@@ -99,7 +106,7 @@ export function ReceiptsManager({
           >
             {contributions.map((contribution) => (
               <option key={contribution.id} value={contribution.id}>
-            {formatDate(contribution.contributionDate)} · {formatCurrency(contribution.amount)} · {contribution.member ? `${contribution.member.lastName}, ${contribution.member.firstName}` : "No member"}
+            {formatDate(contribution.contributionDate, timeZone)} · {giftText(contribution)} · {contribution.member ? `${contribution.member.lastName}, ${contribution.member.firstName}` : "No member"}
                 {contribution.paymentMethodLabel ? ` · ${contribution.paymentMethodLabel}` : ""}
               </option>
             ))}
@@ -110,7 +117,7 @@ export function ReceiptsManager({
           <p className="font-semibold text-slate-950">Selected contribution</p>
           <p className="mt-1">
             {selectedContribution
-              ? `${formatDate(selectedContribution.contributionDate)} · ${formatCurrency(selectedContribution.amount)} · ${selectedContribution.member ? `${selectedContribution.member.firstName} ${selectedContribution.member.lastName}` : "No member"}${selectedContribution.paymentMethodLabel ? ` · ${selectedContribution.paymentMethodLabel}` : ""}`
+              ? `${formatDate(selectedContribution.contributionDate, timeZone)} · ${giftText(selectedContribution)} · ${selectedContribution.member ? `${selectedContribution.member.firstName} ${selectedContribution.member.lastName}` : "No member"}${selectedContribution.paymentMethodLabel ? ` · ${selectedContribution.paymentMethodLabel}` : ""}`
               : "Select a contribution to issue a receipt."}
           </p>
           <p className={`mt-1 ${helperTextClassName}`}>
@@ -164,9 +171,9 @@ export function ReceiptsManager({
                   <td className="px-4 py-3 text-slate-900">{receipt.receiptNumber}</td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(receipt.deliveryStatus)}</td>
                   <td className="px-4 py-3 text-slate-900">{receipt.memberName ?? "No member"}</td>
-                  <td className="px-4 py-3 text-slate-900">{formatCurrency(receipt.contributionAmount)}</td>
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(receipt.createdAt)}</td>
-                  <td className="px-4 py-3 text-slate-900">{formatDateTime(receipt.deliveredAt)}</td>
+                  <td className="px-4 py-3 text-slate-900"><GiftAmount gift={receipt.gift} /></td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(receipt.createdAt, timeZone)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDateTime(receipt.deliveredAt, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900">
                     {receipt.attachmentId ? (
                       <a href={`/api/attachments/${receipt.attachmentId}/download`} className="text-emerald-700 hover:underline">Download</a>

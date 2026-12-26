@@ -14,7 +14,7 @@ export async function GET() {
       where: { organizationId },
       orderBy: [{ createdAt: "desc" }],
       include: {
-        contribution: { select: { id: true, amount: true, contributionDate: true, paymentMethod: true, memberId: true } },
+        contribution: { select: { id: true, amount: true, refundedAmount: true, contributionDate: true, paymentMethod: true, memberId: true } },
         member: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
       take: 200,

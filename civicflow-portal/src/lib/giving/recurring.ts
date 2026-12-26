@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
 import { logGivingEvent } from "./telemetry";
 import { ensureContributionsEnabled } from "./module";
+import { storedDayOf } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-C — recurring giving (docs/core-contributions-giving.md §3).
@@ -152,17 +154,40 @@ export async function linkScheduleFromCheckout(input: {
     where: { id: input.scheduleId, organizationId: input.organizationId },
   });
   if (!schedule) return "REJECTED";
-  await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: {
-      providerSubscriptionId: input.providerSubscriptionId,
-      providerCustomerId: input.providerCustomerId,
-      status: schedule.status === "PENDING_SETUP" ? "ACTIVE" : schedule.status,
-      ...(input.stripeConnectedAccountId
-        ? { stripeConnectedAccountId: input.stripeConnectedAccountId, providerAccountContext: "CONNECTED_ACCOUNT_PAYMENT" }
-        : {}),
+  const link = {
+    providerSubscriptionId: input.providerSubscriptionId,
+    providerCustomerId: input.providerCustomerId,
+    ...(input.stripeConnectedAccountId
+      ? { stripeConnectedAccountId: input.stripeConnectedAccountId, providerAccountContext: "CONNECTED_ACCOUNT_PAYMENT" as const }
+      : {}),
+  };
+  // Decided by the row as it is now: it may have been cancelled meanwhile.
+  // A gift that is already linked keeps its subscription: the account's owner
+  // controls what a checkout there says about itself.
+  const linked = await prisma.recurringContributionSchedule.updateMany({
+    where: {
+      id: schedule.id,
+      status: { not: "CANCELLED" },
+      OR: [{ providerSubscriptionId: null }, { providerSubscriptionId: input.providerSubscriptionId }],
     },
+    data: link,
   });
+  if (linked.count === 0) {
+    // The payment page was finished after the gift had been cancelled, so it
+    // is charging after all. (A repeated notice about the subscription that
+    // was cancelled changes nothing, if Stripe has stopped that one.)
+    const { stopClosedGift, stopIfStillRunning } = await import("./recurring-cancellation");
+    const closed = await prisma.recurringContributionSchedule.findUnique({ where: { id: schedule.id } });
+    if (closed?.status !== "CANCELLED") return "REJECTED";
+    if (closed.providerSubscriptionId !== input.providerSubscriptionId) await stopClosedGift(closed, link);
+    else await stopIfStillRunning(schedule.id);
+    return "LINKED";
+  }
+  const started = await prisma.recurringContributionSchedule.updateMany({ where: { id: schedule.id, status: "PENDING_SETUP" }, data: { status: "ACTIVE" } });
+  // Someone has asked to stop it, and that didn't work or wasn't finished.
+  const { finishIfWaiting } = await import("./recurring-cancellation");
+  if (await finishIfWaiting(schedule.id)) return "LINKED";
+  if (started.count === 0) return "LINKED"; // another notice was first
   const { createAuditEvent } = await import("@/lib/audit");
   logGivingEvent("GIVING_RECURRING_CREATED", { organizationId: schedule.organizationId, scheduleId: schedule.id });
   await createAuditEvent({
@@ -184,6 +209,17 @@ export interface RecurringInvoiceInput {
   periodEnd: number | null;
   paymentIntentId: string | null;
   defaultPaymentMethodDescriptor?: string | null;
+  /** When the money was paid (Stripe's own time); now, when it isn't known. */
+  paidAt?: Date | null;
+}
+
+/** The organization's own Stripe account a connected-account event came from.
+ *  A schedule of another organization, or set up under another account, is
+ *  never touched by it. */
+export type EventAccount = { organizationId: string; stripeAccountId: string };
+function otherAccount(schedule: { organizationId: string; stripeConnectedAccountId: string | null }, account?: EventAccount) {
+  if (!account) return false;
+  return schedule.organizationId !== account.organizationId || (schedule.stripeConnectedAccountId !== null && schedule.stripeConnectedAccountId !== account.stripeAccountId);
 }
 
 export type RecurringInvoiceResult =
@@ -194,12 +230,13 @@ export type RecurringInvoiceResult =
 
 /** invoice.paid: schedule is resolved by OUR unique providerSubscriptionId —
  * never by trusting invoice metadata. Idempotent on the invoice id. */
-export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): Promise<RecurringInvoiceResult> {
+export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput, account?: EventAccount): Promise<RecurringInvoiceResult> {
   const schedule = await prisma.recurringContributionSchedule.findUnique({
     where: { providerSubscriptionId: input.providerSubscriptionId },
     include: { contributionProgram: { select: { taxDeductibility: true } } },
   });
   if (!schedule) return { outcome: "NOT_GIVING" };
+  if (otherAccount(schedule, account)) return { outcome: "REJECTED", reason: "other_account" };
   if (!Number.isInteger(input.amountPaidCents) || input.amountPaidCents <= 0) {
     return { outcome: "REJECTED", reason: "invalid_amount" };
   }
@@ -208,7 +245,18 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
     where: { organizationId: schedule.organizationId, providerInvoiceId: input.providerInvoiceId },
     select: { id: true },
   });
-  if (existing) return { outcome: "DUPLICATE" };
+  const { stopIfStillRunning } = await import("./recurring-cancellation");
+  if (existing) {
+    // An earlier attempt may have stopped after recording the money.
+    if (schedule.pledgeId) {
+      const { markFulfilledIfComplete } = await import("./pledges");
+      await markFulfilledIfComplete(schedule.organizationId, schedule.pledgeId);
+    }
+    await markSchedulePaid(schedule.id, input);
+    // A gift stopped in Unestra but still running at Stripe is stopped (fault 4).
+    await stopIfStillRunning(schedule.id);
+    return { outcome: "DUPLICATE" };
+  }
 
   // CONNECT-F (§40): the schedule's own `amount` is the immutable
   // fund-principal figure — whatever Stripe actually invoiced beyond that
@@ -220,6 +268,7 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
   const recordedBaseCents = input.amountPaidCents - coverageCents;
 
   const { withContributionNumber } = await import("./contribution-numbers");
+  const timeZone = await getOrganizationTimeZone(schedule.organizationId);
   const contribution = await withContributionNumber(schedule.organizationId, (contributionNumber) =>
     prisma.contribution.create({
       data: {
@@ -235,7 +284,7 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
         processingCostCoverageAmount: coverageCents > 0 ? coverageCents / 100 : null,
         totalChargedAmount: input.amountPaidCents / 100,
         currency: input.currency.toUpperCase(),
-        contributionDate: new Date(),
+        contributionDate: storedDayOf(input.paidAt ?? new Date(), timeZone),
         paymentMethod: "STRIPE",
         source: "MEMBER_PROFILE",
         providerInvoiceId: input.providerInvoiceId,
@@ -255,17 +304,7 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
     await markFulfilledIfComplete(schedule.organizationId, schedule.pledgeId);
   }
 
-  await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: {
-      status: "ACTIVE",
-      failureCount: 0,
-      lastSuccessfulContributionAt: new Date(),
-      lastAttemptAt: new Date(),
-      nextContributionDate: input.periodEnd ? new Date(input.periodEnd * 1000) : null,
-      ...(input.defaultPaymentMethodDescriptor ? { paymentMethodDescriptor: input.defaultPaymentMethodDescriptor } : {}),
-    },
-  });
+  await markSchedulePaid(schedule.id, input);
 
   const { createAuditEvent } = await import("@/lib/audit");
   await createAuditEvent({
@@ -276,34 +315,70 @@ export async function recordRecurringInvoicePaid(input: RecurringInvoiceInput): 
     entityId: contribution.id,
     metadata: { scheduleId: schedule.id, amountCents: input.amountPaidCents },
   });
+  // A payment on a gift that is closed here: it may still be running.
+  await stopIfStillRunning(schedule.id);
   return { outcome: "RECORDED", contributionId: contribution.id, organizationId: schedule.organizationId };
+}
+
+/** The last invoice can arrive after the cancellation: the money is recorded,
+ *  but a cancelled schedule stays cancelled. */
+async function markSchedulePaid(scheduleId: string, input: RecurringInvoiceInput) {
+  await prisma.recurringContributionSchedule.updateMany({
+    where: { id: scheduleId, status: { not: "CANCELLED" } },
+    data: {
+      status: "ACTIVE",
+      failureCount: 0,
+      lastSuccessfulContributionAt: new Date(),
+      lastAttemptAt: new Date(),
+      nextContributionDate: input.periodEnd ? new Date(input.periodEnd * 1000) : null,
+      ...(input.defaultPaymentMethodDescriptor ? { paymentMethodDescriptor: input.defaultPaymentMethodDescriptor } : {}),
+    },
+  });
 }
 
 /** invoice.payment_failed: a schedule status, NEVER a debt (§16/§112). */
 export async function markRecurringInvoiceFailed(input: {
   providerSubscriptionId: string;
   requiresAction: boolean;
-}): Promise<"MARKED" | "NOT_GIVING"> {
+  providerInvoiceId?: string;
+}, account?: EventAccount): Promise<"MARKED" | "NOT_GIVING" | "OTHER_ACCOUNT"> {
   const schedule = await prisma.recurringContributionSchedule.findUnique({
     where: { providerSubscriptionId: input.providerSubscriptionId },
   });
   if (!schedule) return "NOT_GIVING";
-  await prisma.recurringContributionSchedule.update({
-    where: { id: schedule.id },
-    data: {
-      status: input.requiresAction ? "PAYMENT_ACTION_REQUIRED" : "PAYMENT_FAILED",
-      failureCount: { increment: 1 },
-      lastAttemptAt: new Date(),
-    },
-  });
+  if (otherAccount(schedule, account)) return "OTHER_ACCOUNT";
+  // A late notice: the schedule has ended, or this invoice was paid since.
+  if (schedule.status === "CANCELLED") return "MARKED";
+  if (input.providerInvoiceId) {
+    const paid = await prisma.contribution.findFirst({
+      where: { organizationId: schedule.organizationId, providerInvoiceId: input.providerInvoiceId },
+      select: { id: true },
+    });
+    if (paid) return "MARKED";
+  }
   const { createAuditEvent } = await import("@/lib/audit");
-  await createAuditEvent({
-    organizationId: schedule.organizationId,
-    actorUserId: schedule.contributorUserId,
-    action: "giving.recurring_payment_failed",
-    entityType: "recurring_contribution_schedule",
-    entityId: schedule.id,
-    metadata: { requiresAction: input.requiresAction },
+  // Together, so that repeating the event after a failure can't count it twice.
+  await prisma.$transaction(async (tx) => {
+    // Conditional, so that a gift stopped at this very moment stays stopped
+    // (fault 4); then nothing is audited, as nothing changed.
+    const marked = await tx.recurringContributionSchedule.updateMany({
+      where: { id: schedule.id, status: { not: "CANCELLED" } },
+      data: {
+        status: input.requiresAction ? "PAYMENT_ACTION_REQUIRED" : "PAYMENT_FAILED",
+        failureCount: { increment: 1 },
+        lastAttemptAt: new Date(),
+      },
+    });
+    if (marked.count === 0) return;
+    await createAuditEvent({
+      organizationId: schedule.organizationId,
+      actorUserId: schedule.contributorUserId,
+      action: "giving.recurring_payment_failed",
+      entityType: "recurring_contribution_schedule",
+      entityId: schedule.id,
+      metadata: { requiresAction: input.requiresAction },
+      tx,
+    });
   });
   return "MARKED";
 }
@@ -315,18 +390,48 @@ export async function syncScheduleFromSubscription(input: {
   providerStatus: string;
   cancelAtPeriodEnd: boolean;
   deleted: boolean;
-}): Promise<"SYNCED" | "NOT_GIVING"> {
+  /** Whose gift it is, if the notice that set it up was lost. For a
+   * connected account, `organizationId` comes from the verified account. */
+  setup?: { scheduleId: string | undefined; organizationId: string | null; providerCustomerId: string | null; stripeConnectedAccountId?: string | null };
+}, account?: EventAccount): Promise<"SYNCED" | "NOT_GIVING" | "OTHER_ACCOUNT"> {
   const schedule = await prisma.recurringContributionSchedule.findUnique({
     where: { providerSubscriptionId: input.providerSubscriptionId },
   });
-  if (!schedule) return "NOT_GIVING";
+  if (!schedule) {
+    const { scheduleId, organizationId, providerCustomerId = null, stripeConnectedAccountId } = input.setup ?? {};
+    // "incomplete": the first payment isn't through, the page may still fail.
+    const running = !input.deleted && ["active", "trialing", "past_due", "unpaid", "paused"].includes(input.providerStatus);
+    if (!scheduleId || !organizationId || !running) return "NOT_GIVING";
+    // A connected account's notice may only set up its own organization's gift.
+    if (account && (organizationId !== account.organizationId || (stripeConnectedAccountId ?? null) !== account.stripeAccountId)) return "OTHER_ACCOUNT";
+    const waiting = await prisma.recurringContributionSchedule.findFirst({
+      where: { id: scheduleId, organizationId, providerSubscriptionId: null },
+      select: { id: true },
+    });
+    if (!waiting) return "NOT_GIVING";
+    const linked = await linkScheduleFromCheckout({
+      scheduleId,
+      organizationId,
+      providerSubscriptionId: input.providerSubscriptionId,
+      providerCustomerId,
+      stripeConnectedAccountId,
+    });
+    return linked === "LINKED" ? "SYNCED" : "NOT_GIVING";
+  }
+  if (otherAccount(schedule, account)) return "OTHER_ACCOUNT";
 
   if (input.deleted || input.providerStatus === "canceled") {
     if (schedule.status !== "CANCELLED") {
+      const { pendingCancellations, finishIfWaiting } = await import("./recurring-cancellation");
+      const waiting = (await pendingCancellations([schedule])).has(schedule.id);
       await prisma.recurringContributionSchedule.update({
         where: { id: schedule.id },
-        data: { status: "CANCELLED", cancelledAt: new Date() },
+        data: { status: "CANCELLED", cancelledAt: new Date(), nextContributionDate: null },
       });
+      if (waiting) {
+        await finishIfWaiting(schedule.id);
+        return "SYNCED";
+      }
       const { createAuditEvent } = await import("@/lib/audit");
       await createAuditEvent({
         organizationId: schedule.organizationId,
@@ -336,15 +441,21 @@ export async function syncScheduleFromSubscription(input: {
         entityId: schedule.id,
         metadata: { via: "provider" },
       });
+    } else if (!schedule.cancelReason) {
+      // The same notice again, after finishing the request had failed.
+      const { finishIfWaiting } = await import("./recurring-cancellation");
+      await finishIfWaiting(schedule.id);
     }
     return "SYNCED";
   }
   if (input.providerStatus === "paused") {
-    await prisma.recurringContributionSchedule.update({
-      where: { id: schedule.id },
+    await prisma.recurringContributionSchedule.updateMany({
+      where: { id: schedule.id, status: { not: "CANCELLED" } },
       data: { status: "PAUSED", pausedAt: schedule.pausedAt ?? new Date() },
     });
   }
+  const { stopIfStillRunning } = await import("./recurring-cancellation");
+  await stopIfStillRunning(schedule.id);
   return "SYNCED";
 }
 

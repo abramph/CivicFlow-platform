@@ -7,6 +7,7 @@ import { exportMeetingMinutes, minutesExportContentType, minutesExportFileName }
 import { requirePlanFeature } from "@/lib/plan-gate";
 import { createAuditEvent } from "@/lib/audit";
 import type { StructuredMeetingMinutes } from "@/lib/labs/meeting-intelligence/minutes";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Export is gated by two independent systems, deliberately not merged
@@ -51,11 +52,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ jobI
       approvedByName = approver?.displayName ?? approver?.email ?? null;
     }
 
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const buffer = await exportMeetingMinutes(
       {
         organizationName: organization.name,
         meetingTitle: meeting.title,
         meetingDate: meeting.meetingDate?.toISOString() ?? null,
+        timeZone,
         isApproved: draft.status === "APPROVED",
         approvedByName,
         approvedAt: draft.approvedAt?.toISOString() ?? null,
@@ -79,7 +82,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ jobI
     return new Response(body, {
       headers: {
         "Content-Type": minutesExportContentType(format),
-        "Content-Disposition": `attachment; filename="${minutesExportFileName(meeting.title, format)}"`,
+        "Content-Disposition": `attachment; filename="${minutesExportFileName(meeting.title, format, timeZone)}"`,
       },
     });
   });

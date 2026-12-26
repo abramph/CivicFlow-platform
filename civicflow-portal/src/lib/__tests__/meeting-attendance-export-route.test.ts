@@ -18,6 +18,7 @@ const findFirstMeeting = vi.fn();
 const findManyAttendanceRecord = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     meeting: { findFirst: (...args: unknown[]) => findFirstMeeting(...args) },
     attendanceRecord: { findMany: (...args: unknown[]) => findManyAttendanceRecord(...args) },
   },

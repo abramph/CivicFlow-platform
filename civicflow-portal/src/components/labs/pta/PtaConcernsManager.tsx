@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDate, formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const CATEGORY_LABELS: Record<string, string> = {
   BYLAWS_CONCERN: "Bylaws concern",
@@ -83,11 +85,6 @@ interface CaseDetail {
   notes: { id: string; kind: string; body: string; createdAt: string; author: { displayName: string | null; email: string } | null }[];
 }
 
-function formatDate(value: string | null): string {
-  if (!value) return "—";
-  return new Date(value).toLocaleDateString();
-}
-
 function statusBadgeClass(status: string): string {
   if (status === "RESOLVED" || status === "CLOSED") return "bg-emerald-100 text-emerald-800";
   if (status === "DISMISSED") return "bg-slate-200 text-slate-700";
@@ -118,6 +115,7 @@ export function PtaConcernsManager({
   governanceDocuments: { id: string; label: string }[];
   viewer: { canManage: boolean; canAssign: boolean; canResolve: boolean };
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -410,8 +408,8 @@ export function PtaConcernsManager({
                       {STATUS_LABELS[row.status] ?? row.status}
                     </span>
                   </td>
-                  <td className="py-2 pr-4 text-slate-700">{formatDate(row.submittedAt)}</td>
-                  <td className="py-2 pr-4 text-slate-700">{formatDate(row.responseDeadline)}</td>
+                  <td className="py-2 pr-4 text-slate-700">{formatMomentDate(row.submittedAt, timeZone, "—")}</td>
+                  <td className="py-2 pr-4 text-slate-700">{formatDate(row.responseDeadline, timeZone, "—")}</td>
                   <td className="py-2 text-right">
                     <button
                       type="button"
@@ -443,7 +441,7 @@ export function PtaConcernsManager({
                 <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${statusBadgeClass(row.status)}`}>
                   {STATUS_LABELS[row.status] ?? row.status}
                 </span>
-                <span className="text-red-800">{formatDate(row.submittedAt)}</span>
+                <span className="text-red-800">{formatMomentDate(row.submittedAt, timeZone, "—")}</span>
                 {viewer.canAssign ? (
                   <span className="flex items-center gap-2">
                     <select value={assignUserId} onChange={(event) => setAssignUserId(event.target.value)} className={inputClass + " w-56"}>
@@ -482,7 +480,7 @@ export function PtaConcernsManager({
                 ) : null}
               </h3>
               <p className="text-xs text-slate-500">
-                {CATEGORY_LABELS[detail.category] ?? detail.category} · submitted {formatDate(detail.submittedAt)}
+                {CATEGORY_LABELS[detail.category] ?? detail.category} · submitted {formatMomentDate(detail.submittedAt, timeZone, "—")}
                 {detail.assignedCommittee ? ` · referred to ${detail.assignedCommittee.name}` : ""}
                 {detail.applicableGovernance ? ` · governed by ${detail.applicableGovernance.title} (v${detail.applicableGovernance.version})` : ""}
               </p>
@@ -509,17 +507,17 @@ export function PtaConcernsManager({
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Incident date</dt>
-              <dd className="text-slate-800">{formatDate(detail.incidentDate)}</dd>
+              <dd className="text-slate-800">{formatDate(detail.incidentDate, timeZone, "—")}</dd>
             </div>
             <div>
               <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Response due</dt>
-              <dd className="text-slate-800">{formatDate(detail.responseDeadline)}</dd>
+              <dd className="text-slate-800">{formatDate(detail.responseDeadline, timeZone, "—")}</dd>
             </div>
           </dl>
 
           {detail.resolution ? (
             <div className="rounded-lg bg-emerald-50 p-3 text-sm">
-              <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Resolution{detail.resolvedAt ? ` · ${formatDate(detail.resolvedAt)}` : ""}</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Resolution{detail.resolvedAt ? ` · ${formatMomentDate(detail.resolvedAt, timeZone, "—")}` : ""}</p>
               <p className="whitespace-pre-wrap text-emerald-900">{detail.resolution}</p>
             </div>
           ) : null}
@@ -611,7 +609,7 @@ export function PtaConcernsManager({
                 {detail.notes.map((note) => (
                   <li key={note.id} className="rounded-lg bg-slate-50 p-3 text-sm">
                     <p className="text-xs text-slate-500">
-                      {NOTE_KIND_LABELS[note.kind] ?? note.kind} · {note.author?.displayName || note.author?.email || "Unknown"} · {formatDate(note.createdAt)}
+                      {NOTE_KIND_LABELS[note.kind] ?? note.kind} · {note.author?.displayName || note.author?.email || "Unknown"} · {formatMomentDate(note.createdAt, timeZone, "—")}
                     </p>
                     <p className="whitespace-pre-wrap text-slate-800">{note.body}</p>
                   </li>

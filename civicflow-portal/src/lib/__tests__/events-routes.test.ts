@@ -18,6 +18,7 @@ const createEvent = vi.fn();
 const updateEvent = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     event: {
       findMany: (...args: unknown[]) => findManyEvent(...args),
       findFirst: (...args: unknown[]) => findFirstEvent(...args),

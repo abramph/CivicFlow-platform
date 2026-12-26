@@ -5,6 +5,7 @@ import { listJobTypeSummaries } from "@/lib/platform-operations/jobs";
 import { Breadcrumbs, StatusPill } from "@/components/admin/OperationsUI";
 import { SchedulerPanel } from "@/components/admin/SchedulerPanel";
 import { getSchedulerStatus } from "@/lib/scheduler/admin";
+import { PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 export default async function PlatformJobsPage() {
   await requireSuperAdmin();
@@ -42,7 +43,7 @@ export default async function PlatformJobsPage() {
                   <td className="px-4 py-3 font-semibold text-slate-900">{job.jobType}</td>
                   <td className="px-4 py-3"><code className="text-xs text-slate-700">{job.route}</code></td>
                   <td className="px-4 py-3"><StatusPill status={job.status} /></td>
-                  <td className="px-4 py-3 text-slate-700">{job.lastSuccessAt ? formatDateTime(job.lastSuccessAt) : "Unknown"}</td>
+                  <td className="px-4 py-3 text-slate-700">{job.lastSuccessAt ? formatDateTime(job.lastSuccessAt, PLATFORM_TIME_ZONE) : "Unknown"}</td>
                   <td className="px-4 py-3 text-slate-700">{job.status === "unknown" ? "—" : job.recentFailureCount7d}</td>
                   <td className="px-4 py-3 text-slate-600">{job.notes}</td>
                 </tr>

@@ -11,6 +11,7 @@ vi.mock("@/lib/member-web-session", () => ({
   requireMemberWebSession: (...args: unknown[]) => requireMemberWebSession(...args),
 }));
 
+vi.mock("@/lib/card-dues", () => ({ cardDuesRefusal: async () => null, assertCardDuesAllowed: async () => undefined }));
 const findActivePaymentLink = vi.fn();
 vi.mock("@/lib/payment-links", () => ({
   findActivePaymentLink: (...args: unknown[]) => findActivePaymentLink(...args),

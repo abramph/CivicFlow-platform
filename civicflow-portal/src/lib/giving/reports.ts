@@ -1,7 +1,12 @@
+import { csvRow } from "@/lib/csv-safety";
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
-import { ensureContributionsEnabled } from "./module";
+import { MOVE_LABEL, refundReference } from "@/lib/money-moves";
+import { type GiftLine, giftLines, sumLines } from "./gift-totals";
+import { ensureGivingRecordsAccessible } from "./module";
 import { monthlyRunRate } from "./finance-dashboard";
+import { addDays, calendarDay, momentDay, yearDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-K (§52/§53) — giving reports as uniform { columns, rows }.
@@ -35,18 +40,25 @@ export interface ReportResult {
   rows: (string | number)[][];
 }
 
+/** Days ("2026-01-01"), the last one not included. */
 interface Range {
-  from: Date;
-  to: Date;
+  from: string;
+  to: string;
 }
 
 function money(value: number): string {
-  return `$${value.toFixed(2)}`;
+  return `${value < 0 ? "-" : ""}$${Math.abs(value).toFixed(2)}`;
 }
 
-function effective(amount: unknown, refunded: unknown): number {
-  return Number(amount) - Number(refunded ?? 0);
-}
+const attribution = (gift: GiftLine["gift"]) => (gift.member ? `${gift.member.firstName} ${gift.member.lastName}`.trim() : (gift.contributorName ?? "—"));
+
+/** Each gift counts on its day, each refund on the day of the refund (money-moves.ts). */
+const GROUPS: Record<"summary" | "by-fund" | "by-program" | "methods", [string, (line: GiftLine) => string]> = {
+  summary: ["Month", (line) => line.day.slice(0, 7)],
+  "by-fund": ["Fund", ({ gift }) => gift.fund?.name ?? "(no fund)"],
+  "by-program": ["Program", ({ gift }) => gift.contributionProgram?.name ?? "(no program)"],
+  methods: ["Method", ({ gift }) => gift.paymentMethod ?? "(unknown)"],
+};
 
 export async function runGivingReport(
   organizationId: string,
@@ -54,90 +66,24 @@ export async function runGivingReport(
   range: Range,
   options: { fundId?: string | null } = {}
 ): Promise<ReportResult> {
-  await ensureContributionsEnabled(organizationId);
-  const baseWhere = {
-    organizationId,
-    voidedAt: null,
-    contributionDate: { gte: range.from, lt: range.to },
-    ...(options.fundId ? { fundId: options.fundId } : {}),
-  };
+  await ensureGivingRecordsAccessible(organizationId);
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const days = { from: range.from, to: addDays(range.to, -1) };
+  const giftWhere = { organizationId, ...(options.fundId ? { fundId: options.fundId } : {}) };
 
   switch (type) {
-    case "summary": {
-      const rows = await prisma.contribution.findMany({
-        where: baseWhere,
-        select: { amount: true, refundedAmount: true, contributionDate: true },
-      });
-      const byMonth = new Map<string, { total: number; count: number }>();
-      for (const row of rows) {
-        const key = row.contributionDate.toISOString().slice(0, 7);
-        const bucket = byMonth.get(key) ?? { total: 0, count: 0 };
-        bucket.total += effective(row.amount, row.refundedAmount);
-        bucket.count += 1;
-        byMonth.set(key, bucket);
-      }
-      return {
-        type,
-        columns: ["Month", "Contributions", "Net amount"],
-        rows: [...byMonth.entries()].sort().map(([month, bucket]) => [month, bucket.count, money(bucket.total)]),
-      };
-    }
-    case "by-fund": {
-      const rows = await prisma.contribution.findMany({
-        where: baseWhere,
-        select: { amount: true, refundedAmount: true, fund: { select: { name: true } } },
-      });
-      const byFund = new Map<string, { total: number; count: number }>();
-      for (const row of rows) {
-        const key = row.fund?.name ?? "(no fund)";
-        const bucket = byFund.get(key) ?? { total: 0, count: 0 };
-        bucket.total += effective(row.amount, row.refundedAmount);
-        bucket.count += 1;
-        byFund.set(key, bucket);
-      }
-      return {
-        type,
-        columns: ["Fund", "Contributions", "Net amount"],
-        rows: [...byFund.entries()].sort((a, b) => b[1].total - a[1].total).map(([fund, bucket]) => [fund, bucket.count, money(bucket.total)]),
-      };
-    }
-    case "by-program": {
-      const rows = await prisma.contribution.findMany({
-        where: baseWhere,
-        select: { amount: true, refundedAmount: true, contributionProgram: { select: { name: true } } },
-      });
-      const byProgram = new Map<string, { total: number; count: number }>();
-      for (const row of rows) {
-        const key = row.contributionProgram?.name ?? "(no program)";
-        const bucket = byProgram.get(key) ?? { total: 0, count: 0 };
-        bucket.total += effective(row.amount, row.refundedAmount);
-        bucket.count += 1;
-        byProgram.set(key, bucket);
-      }
-      return {
-        type,
-        columns: ["Program", "Contributions", "Net amount"],
-        rows: [...byProgram.entries()].sort((a, b) => b[1].total - a[1].total).map(([program, bucket]) => [program, bucket.count, money(bucket.total)]),
-      };
-    }
+    case "summary":
+    case "by-fund":
+    case "by-program":
     case "methods": {
-      const rows = await prisma.contribution.findMany({
-        where: baseWhere,
-        select: { amount: true, refundedAmount: true, paymentMethod: true },
-      });
-      const byMethod = new Map<string, { total: number; count: number }>();
-      for (const row of rows) {
-        const key = row.paymentMethod ?? "(unknown)";
-        const bucket = byMethod.get(key) ?? { total: 0, count: 0 };
-        bucket.total += effective(row.amount, row.refundedAmount);
-        bucket.count += 1;
-        byMethod.set(key, bucket);
+      const [heading, keyOf] = GROUPS[type];
+      const groups = new Map<string, { cents: number; count: number }>();
+      for (const line of await giftLines(giftWhere, { ...days, timeZone })) {
+        const group = groups.get(keyOf(line)) ?? { cents: 0, count: 0 };
+        groups.set(keyOf(line), { cents: group.cents + line.cents, count: group.count + (line.move ? 0 : 1) });
       }
-      return {
-        type,
-        columns: ["Method", "Contributions", "Net amount"],
-        rows: [...byMethod.entries()].sort((a, b) => b[1].total - a[1].total).map(([method, bucket]) => [method, bucket.count, money(bucket.total)]),
-      };
+      const rows = [...groups].sort(type === "summary" ? ([a], [b]) => a.localeCompare(b) : (a, b) => b[1].cents - a[1].cents);
+      return { type, columns: [heading, "Contributions", "Net amount"], rows: rows.map(([key, group]) => [key, group.count, money(group.cents / 100)]) };
     }
     case "recurring": {
       const schedules = await prisma.recurringContributionSchedule.findMany({
@@ -156,7 +102,7 @@ export async function runGivingReport(
           schedule.frequency,
           money(monthlyRunRate(Number(schedule.amount), schedule.frequency)),
           schedule.status,
-          schedule.nextContributionDate?.toISOString().slice(0, 10) ?? "—",
+          schedule.nextContributionDate ? momentDay(schedule.nextContributionDate, timeZone) : "—",
         ]),
       };
     }
@@ -192,70 +138,53 @@ export async function runGivingReport(
           schedule.fund.name,
           money(Number(schedule.amount)),
           schedule.status,
-          schedule.updatedAt.toISOString().slice(0, 10),
+          momentDay(schedule.updatedAt, timeZone),
         ]),
       };
     }
     case "refunds": {
-      const rows = await prisma.contribution.findMany({
-        where: {
-          organizationId,
-          refundedAt: { gte: range.from, lt: range.to },
-          ...(options.fundId ? { fundId: options.fundId } : {}),
-        },
-        include: { fund: { select: { name: true } }, member: { select: { firstName: true, lastName: true } } },
-        orderBy: { refundedAt: "desc" },
-        take: 500,
-      });
+      const lines = (await giftLines(giftWhere, { ...days, timeZone })).filter((line) => line.move).slice(0, 500);
       return {
         type,
-        columns: ["Number", "Date refunded", "Attribution", "Fund", "Original", "Refunded", "Reason"],
-        rows: rows.map((row) => [
-          row.contributionNumber ?? "—",
-          row.refundedAt?.toISOString().slice(0, 10) ?? "—",
-          row.member ? `${row.member.firstName} ${row.member.lastName}`.trim() : (row.contributorName ?? "—"),
-          row.fund?.name ?? "—",
-          money(Number(row.amount)),
-          money(Number(row.refundedAmount ?? 0)),
-          row.refundReason ?? "—",
+        columns: ["Number", "Date refunded", "Type", "Attribution", "Fund", "Date given", "Original", "Refunded", "Reason", "Refund reference"],
+        rows: lines.map(({ gift, day, cents, move }) => [
+          gift.contributionNumber ?? "—",
+          day,
+          move ? MOVE_LABEL[move.kind] : "",
+          attribution(gift),
+          gift.fund?.name ?? "—",
+          calendarDay(gift.contributionDate, timeZone),
+          money(Number(gift.amount)),
+          money(-cents / 100),
+          gift.refundReason ?? "—",
+          refundReference(move),
         ]),
       };
     }
     case "offline": {
-      const rows = await prisma.contribution.findMany({
-        where: { ...baseWhere, source: { in: ["MANUAL", "IMPORT"] } },
-        include: { fund: { select: { name: true } }, member: { select: { firstName: true, lastName: true } } },
-        orderBy: { contributionDate: "desc" },
-        take: 500,
-      });
+      const lines = (await giftLines({ ...giftWhere, source: { in: ["MANUAL", "IMPORT"] } }, { ...days, timeZone })).slice(0, 500);
       return {
         type,
-        columns: ["Number", "Date", "Attribution", "Fund", "Method", "Amount"],
-        rows: rows.map((row) => [
-          row.contributionNumber ?? "—",
-          row.contributionDate.toISOString().slice(0, 10),
-          row.anonymityMode === "PUBLICLY_ANONYMOUS" ? "(anonymous)" : row.member ? `${row.member.firstName} ${row.member.lastName}`.trim() : (row.contributorName ?? "—"),
-          row.fund?.name ?? "—",
-          row.paymentMethod ?? "—",
-          money(effective(row.amount, row.refundedAmount)),
+        columns: ["Number", "Date", "Type", "Attribution", "Fund", "Method", "Amount"],
+        rows: lines.map(({ gift, day, cents, move }) => [
+          gift.contributionNumber ?? "—",
+          day,
+          move ? MOVE_LABEL[move.kind] : "Gift",
+          gift.anonymityMode === "PUBLICLY_ANONYMOUS" ? "(anonymous)" : attribution(gift),
+          gift.fund?.name ?? "—",
+          gift.paymentMethod ?? "—",
+          money(cents / 100),
         ]),
       };
     }
     case "year-over-year": {
-      const thisYear = range.to.getUTCFullYear() - 1 >= range.from.getUTCFullYear() ? range.to.getUTCFullYear() : range.from.getUTCFullYear();
-      const years = [thisYear - 2, thisYear - 1, thisYear];
+      const [firstYear, toYear] = [range.from, range.to].map((day) => Number(day.slice(0, 4)));
+      const thisYear = toYear - 1 >= firstYear ? toYear : firstYear;
       const rows: (string | number)[][] = [];
-      for (const year of years) {
-        const agg = await prisma.contribution.findMany({
-          where: {
-            organizationId,
-            voidedAt: null,
-            contributionDate: { gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) },
-            ...(options.fundId ? { fundId: options.fundId } : {}),
-          },
-          select: { amount: true, refundedAmount: true },
-        });
-        rows.push([String(year), agg.length, money(agg.reduce((sum, row) => sum + effective(row.amount, row.refundedAmount), 0))]);
+      for (const year of [thisYear - 2, thisYear - 1, thisYear]) {
+        const [from, to] = yearDays(year);
+        const lines = await giftLines(giftWhere, { from, to, timeZone });
+        rows.push([String(year), lines.filter((line) => !line.move).length, money(sumLines(lines) / 100)]);
       }
       return { type, columns: ["Year", "Contributions", "Net amount"], rows };
     }
@@ -266,9 +195,5 @@ export async function runGivingReport(
 
 /** §53 — CSV of exactly the displayed columns, nothing else. */
 export function reportToCsv(report: ReportResult): string {
-  const escape = (value: string | number) => {
-    const text = String(value);
-    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-  };
-  return [report.columns.map(escape).join(","), ...report.rows.map((row) => row.map(escape).join(","))].join("\n");
+  return [report.columns, ...report.rows].map(csvRow).join("\n");
 }

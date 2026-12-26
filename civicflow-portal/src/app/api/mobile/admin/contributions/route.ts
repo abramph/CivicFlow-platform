@@ -5,6 +5,7 @@ import { PERMISSIONS } from "@/lib/rbac";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { ValidationError, parseJsonBody, z } from "@/lib/validation";
 import { createContribution, createContributionSchema } from "@/lib/contribution-mutations";
+import { phonePaymentDay, recordCorrection } from "@/lib/payments/legacy-phone-date";
 
 const createMobileContributionSchema = createContributionSchema.extend({ organizationId: z.string().min(1) });
 
@@ -29,6 +30,7 @@ export async function GET(request: Request) {
       select: {
         id: true,
         amount: true,
+        refundedAmount: true,
         contributionDate: true,
         source: true,
         paymentMethod: true,
@@ -56,10 +58,13 @@ export async function POST(request: Request) {
     const { organizationId, ...input } = await parseJsonBody(request, createMobileContributionSchema);
     const { userId, email } = await requireMobilePaymentsPermission(request, organizationId, "managePayments", PERMISSIONS.CONTRIBUTIONS_WRITE);
 
-    const result = await createContribution(organizationId, { userId, userEmail: email }, input);
+    const day = await phonePaymentDay(request, organizationId, new Date(input.contributionDate));
+    const result = await createContribution(organizationId, { userId, userEmail: email }, day.correction ? { ...input, contributionDate: day.date.toISOString() } : input);
     if (!result.ok) {
       return Response.json({ ok: false, error: result.error }, { status: result.status });
     }
+
+    await recordCorrection(day, { organizationId, actorUserId: userId, actorEmail: email, entityType: "contribution", entityId: result.data.id });
 
     return Response.json({ ok: true, data: result.data }, { status: 201 });
   });

@@ -330,7 +330,7 @@ export function UnionCaseDeadlineForm({ caseId }: { caseId: string }) {
       const res = await fetch(`/api/union/cases/${caseId}/deadlines`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ deadlineType, dueAt: new Date(dueAt).toISOString() }),
+        body: JSON.stringify({ deadlineType, dueAt }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {

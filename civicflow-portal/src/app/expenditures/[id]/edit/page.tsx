@@ -4,6 +4,8 @@ import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { ExpenditureForm } from "@/components/forms/ExpenditureForm";
 import { getExpenditureFormOptions } from "@/lib/expenditure-options";
 import { canEditFinancialRecord, getFinancialEditPolicy } from "@/lib/financial-edit-policy";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EditExpenditurePage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId, session, role } = await requirePermission("expenditures:write");
@@ -43,7 +45,7 @@ export default async function EditExpenditurePage({ params }: { params: Promise<
           basePath="/expenditures"
           expenditure={{
             id: row.id,
-            date: row.date.toISOString().slice(0, 10),
+            date: calendarDay(row.date, await getOrganizationTimeZone(organizationId)),
             vendor: row.vendor,
             categoryId: row.categoryId,
             category: row.category,

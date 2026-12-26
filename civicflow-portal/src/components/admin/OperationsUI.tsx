@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { Metric, RiskSeverity, ServiceStatus } from "@/lib/platform-operations/types";
+import { formatDateTime, PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 const STATUS_STYLES: Record<string, string> = {
   healthy: "bg-emerald-100 text-emerald-800",
@@ -47,7 +48,7 @@ export function StatusPill({ status, label }: { status: ServiceStatus | RiskSeve
 export function MetricValue<T>({ metric, format }: { metric: Metric<T>; format: (value: T) => ReactNode }) {
   if (metric.status === "ok") {
     return (
-      <span title={`Source: ${metric.source} · As of ${new Date(metric.asOf).toLocaleString()}`}>
+      <span title={`Source: ${metric.source} · As of ${formatDateTime(metric.asOf, PLATFORM_TIME_ZONE)}`}>
         {format(metric.value)}
       </span>
     );

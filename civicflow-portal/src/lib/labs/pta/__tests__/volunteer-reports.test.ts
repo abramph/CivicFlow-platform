@@ -6,6 +6,7 @@ const findManyOpportunities = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     ptaProfile: { findUnique: (...a: unknown[]) => findUniqueProfile(...a) },
     ptaVolunteerHourEntry: { findMany: (...a: unknown[]) => findManyEntries(...a) },
     ptaVolunteerOpportunity: { findMany: (...a: unknown[]) => findManyOpportunities(...a) },

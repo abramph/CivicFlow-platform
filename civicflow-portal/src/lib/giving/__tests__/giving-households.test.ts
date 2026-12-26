@@ -15,6 +15,16 @@ const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // Filing: the statement that is current now, which here is always the one just looked up.
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({
+        $executeRaw: async () => 0,
+        contributionStatement: {
+          findMany: async () => [await findFirstStatement.mock.results.at(-1)?.value].filter(Boolean),
+          create: (...a: unknown[]) => createStatement(...a),
+          updateMany: (...a: unknown[]) => updateStatement(...a),
+        },
+      }),
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     household: {
       findFirst: (...a: unknown[]) => findFirstHousehold(...a),
@@ -26,11 +36,13 @@ vi.mock("@/lib/prisma", () => ({
     },
     contribution: { findMany: (...a: unknown[]) => findManyContributions(...a) },
     contributionStatement: {
-      findFirst: (...a: unknown[]) => findFirstStatement(...a),
-      create: (...a: unknown[]) => createStatement(...a),
-      update: (...a: unknown[]) => updateStatement(...a),
+      findMany: async (...a: unknown[]) => [await findFirstStatement(...a)].filter(Boolean),
     },
-    organization: { findUnique: (...a: unknown[]) => findUniqueOrg(...a) },
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: {
+      findUnique: (...a: unknown[]) =>
+        Promise.resolve(findUniqueOrg(...a)).then((org) => (org ? { primaryVertical: "CHURCH", ...(org as object) } : org)),
+    },
   },
 }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: (...args: unknown[]) => createAuditEvent(...args) }));
@@ -210,12 +222,12 @@ describe("household statements respect the mode", () => {
   it("reissue requires a reason and supersedes the prior version", async () => {
     findFirstHousehold.mockResolvedValue(HOUSEHOLD);
     findManyContributions.mockResolvedValue([contributionRow("m-a", 100)]);
-    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1 });
+    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1, status: "GENERATED" });
     await expect(
       generateHouseholdStatement({ organizationId: "org-1", householdId: "hh-1", year: 2026, generatedByUserId: "fin-1" })
     ).rejects.toMatchObject({ status: 409 });
 
-    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1 });
+    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1, status: "GENERATED" });
     const second = await generateHouseholdStatement({
       organizationId: "org-1",
       householdId: "hh-1",
@@ -225,7 +237,7 @@ describe("household statements respect the mode", () => {
     });
     expect(second.version).toBe(2);
     expect(updateStatement.mock.calls[0][0]).toMatchObject({
-      where: { id: "st-old" },
+      where: { id: { in: ["st-old"] } },
       data: { status: "SUPERSEDED", supersededById: "st-hh" },
     });
   });

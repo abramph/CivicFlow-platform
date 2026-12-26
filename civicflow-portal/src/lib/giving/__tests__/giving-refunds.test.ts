@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 const findFirstContribution = vi.fn();
 const updateContribution = vi.fn();
 const aggregateContributions = vi.fn();
+const findManyContributions = vi.fn();
 const findFirstFund = vi.fn();
 const findFirstOrgMember = vi.fn();
 const createAdjustment = vi.fn();
@@ -15,18 +16,24 @@ const findUniqueStripeAccount = vi.fn();
 const stripeRefundsCreate = vi.fn();
 const stripeRefundsCreateConnected = vi.fn();
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
+/** issueRefund reads the gift again under its lock: here, the same row as before. */
+let lastFound: unknown = null;
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     contribution: {
-      findFirst: (...a: unknown[]) => findFirstContribution(...a),
+      findFirst: async (...a: unknown[]) => (lastFound = await findFirstContribution(...a)),
       update: (...a: unknown[]) => updateContribution(...a),
       aggregate: (...a: unknown[]) => aggregateContributions(...a),
+      findMany: (...a: unknown[]) => findManyContributions(...a),
     },
-    contributionRefundEvent: { create: (...a: unknown[]) => createRefundEvent(...a) },
+    // Refunds set aside or recorded earlier: none here (see gift-refund-safety.integration.test.ts).
+    contributionRefundEvent: { create: (...a: unknown[]) => createRefundEvent(...a), findMany: async () => [] },
     fund: { findFirst: (...a: unknown[]) => findFirstFund(...a) },
     orgMember: { findFirst: (...a: unknown[]) => findFirstOrgMember(...a) },
     contributionAdjustment: { create: (...a: unknown[]) => createAdjustment(...a) },
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: { findUnique: async () => ({ primaryVertical: "CHURCH" }) },
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     organizationStripeAccount: { findUnique: (...a: unknown[]) => findUniqueStripeAccount(...a) },
     $transaction: (...a: unknown[]) => transaction(...a),
@@ -79,15 +86,17 @@ beforeEach(() => {
     if (typeof arg === "function") {
       const tx = {
         $queryRaw: (...a: unknown[]) => queryRawLocked(...a),
-        contributionRefundEvent: { create: (...a: unknown[]) => createRefundEvent(...a) },
-        contribution: { update: (...a: unknown[]) => updateContribution(...a) },
+        $executeRaw: async () => 1,
+        contributionRefundEvent: { create: (...a: unknown[]) => createRefundEvent(...a), findMany: async () => [] },
+        contribution: { update: (...a: unknown[]) => updateContribution(...a), findUniqueOrThrow: async () => lastFound },
       };
       return arg(tx);
     }
     return Promise.all(arg as Promise<unknown>[]);
   });
   createAdjustment.mockResolvedValue({ id: "adj-1" });
-  createRefundEvent.mockResolvedValue({ id: "cre-1" });
+  queryRawLocked.mockResolvedValue([{ id: "c-1", totalChargedAmount: null, amount: 100, refundedAmount: null }]);
+  createRefundEvent.mockImplementation(async ({ data }: { data: object }) => ({ id: "cre-1", ...data }));
   updateContribution.mockResolvedValue({});
 });
 
@@ -192,7 +201,7 @@ describe("issueRefund (§34)", () => {
     await issueRefund({ organizationId: "org-1", contributionId: "c-1", amount: 25, reason: "duplicate gift", actorUserId: "fin" });
     expect(stripeRefundsCreate).not.toHaveBeenCalled();
     expect(stripeRefundsCreateConnected.mock.calls[0][0]).toMatchObject({ payment_intent: "pi_1", amount: 2500 });
-    expect(stripeRefundsCreateConnected.mock.calls[0][1]).toEqual({ stripeAccount: "acct_connected1" });
+    expect(stripeRefundsCreateConnected.mock.calls[0][1]).toEqual({ stripeAccount: "acct_connected1", idempotencyKey: "giving-refund:cre-1" });
     expect(findUniqueStripeAccount.mock.calls[0][0].where).toEqual({ stripeAccountId: "acct_connected1" });
   });
 
@@ -203,7 +212,7 @@ describe("issueRefund (§34)", () => {
     queryRawLocked.mockResolvedValueOnce([{ id: "c-1", totalChargedAmount: null, amount: 100, refundedAmount: null }]);
     await issueRefund({ organizationId: "org-1", contributionId: "c-1", amount: 25, reason: "duplicate gift", actorUserId: "fin" });
     expect(stripeRefundsCreateConnected).not.toHaveBeenCalled();
-    expect(stripeRefundsCreate.mock.calls[0][1]).toBeUndefined();
+    expect(stripeRefundsCreate.mock.calls[0][1]).toEqual({ idempotencyKey: "giving-refund:cre-1" });
   });
 
   it("a pending provider refund does NOT mark the row — the webhook will", async () => {
@@ -381,9 +390,8 @@ describe("controlled adjustments (§100)", () => {
 
 describe("pledge credit subtracts refunds (§34.9)", () => {
   it("progress = sum(amount) − sum(refundedAmount), floored at zero", async () => {
-    aggregateContributions
-      .mockResolvedValueOnce({ _sum: { amount: 500 } })
-      .mockResolvedValueOnce({ _sum: { refundedAmount: 120 } });
+    aggregateContributions.mockResolvedValueOnce({ _sum: { amount: 500 } });
+    findManyContributions.mockResolvedValueOnce([{ amount: 200, refundedAmount: 120 }]);
     await expect(pledgeProgress("org-1", "pl-1")).resolves.toBe(380);
   });
 });

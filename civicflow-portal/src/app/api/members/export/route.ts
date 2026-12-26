@@ -15,18 +15,16 @@ import {
   type MemberExportRow,
 } from "@/lib/member-filters";
 import { prisma } from "@/lib/prisma";
-import { formatCurrency } from "@/lib/formatting";
+import { formatCurrency, formatDateTime } from "@/lib/formatting";
 import { csvCell, sanitizeFormulaCell } from "@/lib/csv-safety";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { calendarDay, todayIn } from "@/lib/calendar-dates";
 
 const EXPORT_LIMIT = 5000;
 const formats = new Set(["csv", "xlsx", "pdf", "print"]);
 
-function isoDate(value: Date | null | undefined) {
-  return value ? value.toISOString().slice(0, 10) : "";
-}
-
-function exportDateStamp() {
-  return new Date().toISOString().slice(0, 10).replace(/-/g, "");
+function exportDateStamp(timeZone: string) {
+  return todayIn(timeZone).replace(/-/g, "");
 }
 
 function memberName(member: MemberExportRow) {
@@ -40,7 +38,7 @@ function memberName(member: MemberExportRow) {
  * as-is and Excel treats a leading =/+/-/@ as a formula regardless of
  * whether the file arrived as .csv or .xlsx.
  */
-function buildRows(members: MemberExportRow[]) {
+function buildRows(members: MemberExportRow[], timeZone: string) {
   return members.map((member) => ({
     "Member ID": member.id,
     "First Name": sanitizeFormulaCell(member.firstName),
@@ -48,8 +46,8 @@ function buildRows(members: MemberExportRow[]) {
     "Preferred Name": sanitizeFormulaCell(member.preferredName ?? ""),
     Status: member.membershipStatus,
     Category: sanitizeFormulaCell(member.membershipCategory?.name ?? ""),
-    DOB: isoDate(member.dateOfBirth),
-    Age: calculateAge(member.dateOfBirth),
+    DOB: calendarDay(member.dateOfBirth, timeZone),
+    Age: calculateAge(member.dateOfBirth, timeZone),
     Gender: sanitizeFormulaCell(member.gender ?? ""),
     Email: sanitizeFormulaCell(member.email ?? ""),
     Phone: sanitizeFormulaCell(member.phone ?? ""),
@@ -60,10 +58,10 @@ function buildRows(members: MemberExportRow[]) {
     ZIP: sanitizeFormulaCell(member.zipCode ?? ""),
     County: sanitizeFormulaCell(member.county ?? ""),
     Country: sanitizeFormulaCell(member.country ?? ""),
-    "Join Date": isoDate(member.joinDate),
+    "Join Date": calendarDay(member.joinDate, timeZone),
     Delinquent: member.isDelinquent ? "Yes" : "No",
     "Outstanding Dues": formatCurrency(calculateMemberOutstandingDues(member)),
-    "Created At": member.createdAt.toISOString(),
+    "Created At": formatDateTime(member.createdAt, timeZone),
   }));
 }
 
@@ -113,7 +111,9 @@ async function buildPdf(input: {
   organizationName: string;
   filtersSummary: string;
   members: MemberExportRow[];
+  timeZone: string;
 }) {
+  const { timeZone } = input;
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const boldFont = await pdf.embedFont(StandardFonts.HelveticaBold);
@@ -153,7 +153,7 @@ async function buildPdf(input: {
     y -= 18;
     page.drawText("Filtered Member List", { x: margin, y, size: 12, font: boldFont, color: textColor });
     y -= 14;
-    page.drawText(`Generated: ${new Date().toLocaleString("en-US")}`, { x: margin, y, size: 8, font, color: mutedColor });
+    page.drawText(`Generated: ${formatDateTime(new Date(), timeZone)}`, { x: margin, y, size: 8, font, color: mutedColor });
     y -= 12;
     page.drawText(`Filters: ${truncate(input.filtersSummary, 720, 8)}`, { x: margin, y, size: 8, font, color: mutedColor });
     y -= 18;
@@ -174,13 +174,13 @@ async function buildPdf(input: {
       memberName(member),
       member.membershipStatus,
       member.membershipCategory?.name ?? "",
-      String(calculateAge(member.dateOfBirth)),
+      String(calculateAge(member.dateOfBirth, timeZone)),
       member.email ?? "",
       member.phone ?? "",
       member.city ?? "",
       member.state ?? "",
       member.zipCode ?? "",
-      isoDate(member.joinDate),
+      calendarDay(member.joinDate, timeZone),
       member.isDelinquent ? "Yes" : "No",
     ];
     columns.forEach((column, index) => {
@@ -211,7 +211,8 @@ export async function GET(request: Request) {
     }
 
     const filters = parseMemberFilters(url.searchParams);
-    const where = buildMemberWhere(organizationId, filters);
+    const timeZone = await getOrganizationTimeZone(organizationId);
+    const where = buildMemberWhere(organizationId, filters, timeZone);
     const count = await prisma.orgMember.count({ where });
     if (count > EXPORT_LIMIT) {
       return Response.json(
@@ -240,12 +241,12 @@ export async function GET(request: Request) {
       metadata: { format, count: members.length, filters: filtersSummary },
     });
 
-    const filenameBase = `unestra-members-filtered-${exportDateStamp()}`;
+    const filenameBase = `unestra-members-filtered-${exportDateStamp(timeZone)}`;
     if (format === "print") {
       return Response.redirect(new URL(`/members/print?${url.searchParams.toString()}`, url.origin));
     }
     if (format === "xlsx") {
-      const buffer = await buildXlsx(buildRows(members));
+      const buffer = await buildXlsx(buildRows(members, timeZone));
       return new Response(new Uint8Array(buffer), {
         headers: {
           "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -259,6 +260,7 @@ export async function GET(request: Request) {
           organizationName: organization?.name ?? "Unestra Organization",
           filtersSummary,
           members,
+          timeZone,
         });
         const body = new ArrayBuffer(buffer.byteLength);
         new Uint8Array(body).set(buffer);
@@ -280,7 +282,7 @@ export async function GET(request: Request) {
       }
     }
 
-    const csv = buildCsv(buildRows(members));
+    const csv = buildCsv(buildRows(members, timeZone));
     return new Response(csv, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

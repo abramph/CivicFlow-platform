@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDateTime } from "@/lib/formatting";
 
 export interface HouseholdAgreementStatusLike {
   required: boolean;
@@ -61,7 +62,7 @@ export function PtaVolunteerAgreementAcceptance({ status, organizationTimezone }
       <div className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
         <p className="text-sm font-semibold text-emerald-900">
           Accepted{status.acceptance.typedName ? ` by ${status.acceptance.typedName}` : ""} on{" "}
-          {new Date(status.acceptance.acceptedAt).toLocaleString(undefined, { timeZone: organizationTimezone })} ({organizationTimezone})
+          {formatDateTime(status.acceptance.acceptedAt, organizationTimezone)} ({organizationTimezone})
         </p>
         <p className="text-xs text-emerald-800">
           Agreement version: v{status.assignedVersion.versionNumber} — {status.assignedVersion.title}
@@ -70,7 +71,7 @@ export function PtaVolunteerAgreementAcceptance({ status, organizationTimezone }
           status.contractLinkedEligibleNow ? (
             <p className="text-sm text-emerald-900">
               You&apos;re eligible for contract-linked buyout pricing until{" "}
-              {status.contractLinkedEligibleUntil ? new Date(status.contractLinkedEligibleUntil).toLocaleString(undefined, { timeZone: organizationTimezone }) : ""}{" "}
+              {formatDateTime(status.contractLinkedEligibleUntil, organizationTimezone, "")}{" "}
               ({organizationTimezone}).
             </p>
           ) : (

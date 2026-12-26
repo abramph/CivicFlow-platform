@@ -1,12 +1,8 @@
 import { createAuditEvent } from "@/lib/audit";
+import { addDays, calendarDay, usableTimeZone } from "@/lib/calendar-dates";
+import { owedCents } from "@/lib/dues-money";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
-
-function addDays(date: Date, days: number) {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-}
 
 export async function evaluateMemberDelinquency(
   memberId: string,
@@ -22,6 +18,8 @@ export async function evaluateMemberDelinquency(
     create: { organizationId: member.organizationId },
   });
 
+  const timeZone = usableTimeZone(settings.timezone);
+  const asOfDay = calendarDay(asOfDate, timeZone);
   const openCharges = await prisma.duesCharge.findMany({
     where: {
       organizationId: member.organizationId,
@@ -33,9 +31,7 @@ export async function evaluateMemberDelinquency(
   });
 
   const overdueCharges = openCharges.filter((charge) => {
-    const adjusted = charge.adjustments.reduce((sum, adjustment) => sum + Number(adjustment.amount), 0);
-    const balance = Number(charge.amountDue) - Number(charge.amountPaid) - adjusted;
-    return balance > 0 && addDays(charge.dueDate, settings.gracePeriodDays) < asOfDate;
+    return owedCents(charge) > 0 && addDays(calendarDay(charge.dueDate, timeZone), settings.gracePeriodDays) < asOfDay;
   });
 
   const unpaidPeriods = overdueCharges.length;
@@ -43,7 +39,7 @@ export async function evaluateMemberDelinquency(
   const delinquentByMonths = unpaidPeriods >= settings.delinquentAfterMonths;
   const delinquentByDays =
     Boolean(settings.delinquentAfterDays && oldestDueDate) &&
-    addDays(oldestDueDate as Date, settings.delinquentAfterDays ?? 0) < asOfDate;
+    addDays(calendarDay(oldestDueDate, timeZone), settings.delinquentAfterDays ?? 0) < asOfDay;
   const shouldBeDelinquent = settings.autoMarkDelinquent && (delinquentByMonths || delinquentByDays);
   const delinquentSince = shouldBeDelinquent ? member.delinquentSince ?? oldestDueDate ?? asOfDate : null;
 

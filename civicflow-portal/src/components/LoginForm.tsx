@@ -4,6 +4,7 @@ import { FormEvent, useState } from "react";
 import { getSession, signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { EMAIL_NOT_VERIFIED } from "@/lib/email-not-verified";
 import { PASSWORD_BUSY_MESSAGE } from "@/lib/password-busy";
 
 /** Only the QR attendance check-in link ever needs to survive a login
@@ -19,6 +20,8 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
+  const [resend, setResend] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const router = useRouter();
   const redirectTo = safeRedirectTo(useSearchParams().get("redirectTo"));
   const destination = redirectTo ?? "/select-organization";
@@ -27,6 +30,8 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
     event.preventDefault();
     setSubmitting(true);
     setError(null);
+    setUnconfirmed(null);
+    setResend("idle");
 
     const emailInput = email.trim().toLowerCase();
     const passwordInput = password;
@@ -57,6 +62,12 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
         return;
       }
 
+      if (result?.error === EMAIL_NOT_VERIFIED) {
+        setUnconfirmed(emailInput);
+        setSubmitting(false);
+        return;
+      }
+
       if (!result || result.error) {
         setError("Invalid email or password");
         setSubmitting(false);
@@ -82,6 +93,16 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
     }
   };
 
+  const sendNewLink = async () => {
+    setResend("sending");
+    const response = await fetch("/api/auth/resend-verification", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: unconfirmed }),
+    }).catch(() => null);
+    setResend(response?.ok ? "sent" : "failed");
+  };
+
   return (
     <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
       <h1 className="text-2xl font-bold text-slate-900">Unestra Cloud</h1>
@@ -96,6 +117,20 @@ export function LoginForm({ verified }: { verified?: boolean } = {}) {
       {error ? (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
+        </div>
+      ) : null}
+
+      {unconfirmed ? (
+        <div role="alert" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p>Your password is right, but {unconfirmed} hasn&apos;t been confirmed yet. Open the link in the email we sent you, then sign in.</p>
+          {resend === "sent" ? (
+            <p className="mt-2 font-medium">A new link should arrive within a few minutes. Check your spam folder too. If nothing comes, wait 15 minutes and ask again, or contact support.</p>
+          ) : (
+            <button type="button" disabled={resend === "sending"} onClick={sendNewLink} className="mt-2 font-semibold underline disabled:opacity-60">
+              {resend === "sending" ? "Sending…" : "Send a new link"}
+            </button>
+          )}
+          {resend === "failed" ? <p className="mt-2 text-red-700">The email could not be sent. Please try again in a few minutes.</p> : null}
         </div>
       ) : null}
 

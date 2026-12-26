@@ -3,9 +3,11 @@ import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { formatDateTime } from "@/lib/formatting";
 import { AttendanceSessionManager } from "@/components/app/AttendanceSessionManager";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EventAttendanceSessionPage({ params }: { params: Promise<{ id: string }> }) {
   const { can, role, organizationId } = await requirePermission("attendance:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
   const event = await prisma.event.findFirst({ where: { id, organizationId } });
 
@@ -23,7 +25,7 @@ export default async function EventAttendanceSessionPage({ params }: { params: P
         title={`${event.title} — QR Attendance`}
         description={
           event.startAt
-            ? `Scheduled for ${formatDateTime(event.startAt)}. Open attendance to display a scannable check-in code.`
+            ? `Scheduled for ${formatDateTime(event.startAt, timeZone)}. Open attendance to display a scannable check-in code.`
             : "This event has no scheduled start time yet — set one before starting QR attendance."
         }
         actions={[

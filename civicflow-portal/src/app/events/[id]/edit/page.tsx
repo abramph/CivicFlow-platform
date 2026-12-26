@@ -1,8 +1,10 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { EventForm } from "@/components/forms/EventForm";
-import { formatDateTimeLocalInputValue } from "@/lib/formatting";
+
 import { prisma } from "@/lib/prisma";
+import { wallClockInputValue } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function EditEventPage({
   params,
@@ -10,6 +12,7 @@ export default async function EditEventPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId } = await requirePermission("events:write");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
   const event = await prisma.event.findFirst({
@@ -51,8 +54,8 @@ export default async function EditEventPage({
             title: event.title,
             description: event.description,
             location: event.location,
-            startAt: formatDateTimeLocalInputValue(event.startAt),
-            endAt: formatDateTimeLocalInputValue(event.endAt),
+            startAt: wallClockInputValue(event.startAt, timeZone),
+            endAt: wallClockInputValue(event.endAt, timeZone),
             status: event.status,
             notes: event.notes,
           }}

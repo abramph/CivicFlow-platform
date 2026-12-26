@@ -41,8 +41,17 @@ export async function POST() {
       throw new ValidationError("The SMS add-on is temporarily unavailable while its overage billing policy is finalized.");
     }
 
+    // A subscription with a payment outstanding can't take on a new paid
+    // add-on: the payment has to be settled first.
+    const outstanding = await prisma.subscription.findFirst({
+      where: { organizationId, status: { in: ["past_due", "unpaid"] } },
+      select: { id: true },
+    });
+    if (outstanding) {
+      throw new ValidationError("Your subscription has a payment outstanding. Update your payment method in the billing portal before adding the SMS add-on.");
+    }
     const subscription = await prisma.subscription.findFirst({
-      where: { organizationId, status: { in: ["active", "trialing", "past_due"] } },
+      where: { organizationId, status: { in: ["active", "trialing"] } },
       orderBy: { updatedAt: "desc" },
     });
 
@@ -66,7 +75,7 @@ export async function POST() {
         smsMonthlyLimit: SMS_ADDON.includedMessagesPerMonth,
         smsOverageRateCents: SMS_ADDON.overageRateCents,
         smsBillingPeriodStart: subscription.currentPeriodStart ?? now,
-        smsBillingPeriodEnd: subscription.currentPeriodEnd ?? new Date(now.getFullYear(), now.getMonth() + 1, now.getDate()),
+        smsBillingPeriodEnd: subscription.currentPeriodEnd ?? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate())),
         stripeSmsSubscriptionItemId: subscriptionItemId,
       },
       update: {

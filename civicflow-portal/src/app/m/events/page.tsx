@@ -1,11 +1,12 @@
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { formatDateTime } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MemberEventsPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -14,6 +15,7 @@ export default async function MemberEventsPage({ searchParams }: { searchParams:
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const events = await prisma.event.findMany({
     where: {
@@ -35,7 +37,7 @@ export default async function MemberEventsPage({ searchParams }: { searchParams:
             <div key={event.id} className="rounded-xl border border-slate-200 bg-white p-4">
               <p className="font-semibold text-slate-900">{event.title}</p>
               <p className="text-sm text-slate-600">
-                {event.startAt ? formatDateTime(event.startAt) : "Date TBD"}
+                {event.startAt ? formatDateTime(event.startAt, timeZone) : "Date TBD"}
                 {event.location ? ` · ${event.location}` : ""}
               </p>
               {event.description ? <p className="mt-2 text-sm text-slate-800">{event.description}</p> : null}

@@ -2,6 +2,10 @@ import type { Contribution } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
+import { entryLock, recentEntryCutoff, SAME_CONTRIBUTION_MESSAGE } from "@/lib/payments/duplicate-entry";
+import { requireArrivedPayment } from "@/lib/payments/payment-day";
+import { lockGift } from "@/lib/giving/gift-history";
+import { toCents } from "@/lib/giving/net-gift";
 import { z, ValidationError } from "@/lib/validation";
 
 /**
@@ -93,22 +97,25 @@ export async function createContribution(
     if (!event) return { ok: false, status: 404, error: "Event not found in organization" };
   }
 
-  const row = await prisma.contribution.create({
-    data: {
-      organizationId,
-      memberId,
-      campaignId,
-      eventId,
-      contributorName: memberId ? null : contributorName,
-      amount: input.amount,
-      contributionDate: new Date(input.contributionDate),
-      paymentMethod: input.paymentMethod ?? null,
-      source: input.source,
-      receiptRequested: input.receiptRequested ?? false,
-      notes,
-      createdByUserId: actor.userId,
-    },
+  const entry = {
+    organizationId,
+    memberId,
+    campaignId,
+    eventId,
+    contributorName: memberId ? null : contributorName,
+    amount: input.amount,
+    contributionDate: new Date(input.contributionDate),
+    paymentMethod: input.paymentMethod ?? null,
+    notes,
+  };
+  await requireArrivedPayment(organizationId, entry.contributionDate);
+  const row = await prisma.$transaction(async (tx) => {
+    await entryLock(tx, `contribution:${organizationId}:${memberId ?? contributorName ?? "-"}`);
+    const same = await tx.contribution.findFirst({ where: { ...entry, voidedAt: null, createdAt: { gte: recentEntryCutoff() } }, select: { id: true } });
+    if (same) return null;
+    return tx.contribution.create({ data: { ...entry, source: input.source, receiptRequested: input.receiptRequested ?? false, createdByUserId: actor.userId } });
   });
+  if (!row) return { ok: false, status: 409, error: SAME_CONTRIBUTION_MESSAGE };
 
   await createAuditEvent({
     organizationId,
@@ -149,27 +156,38 @@ export async function updateContribution(
   contributionId: string,
   input: UpdateContributionInput
 ): Promise<ContributionMutationResult<Contribution>> {
-  const existing = await prisma.contribution.findFirst({ where: { id: contributionId, organizationId } });
-  if (!existing) return { ok: false, status: 404, error: "Contribution not found" };
-  if (existing.voidedAt) return { ok: false, status: 400, error: "Cannot edit a voided contribution." };
-  if (existing.lockedAt && (input.amount !== undefined || input.contributionDate !== undefined)) {
-    return { ok: false, status: 400, error: "Amount and date cannot be changed on a locked contribution." };
-  }
-
   const notes = input.notes !== undefined ? (typeof input.notes === "string" ? input.notes.trim() || null : null) : undefined;
 
-  const updated = await prisma.contribution.update({
-    where: { id: contributionId },
-    data: {
-      ...(input.amount !== undefined ? { amount: input.amount } : {}),
-      ...(input.contributionDate !== undefined ? { contributionDate: new Date(input.contributionDate) } : {}),
-      ...(input.paymentMethod !== undefined ? { paymentMethod: input.paymentMethod } : {}),
-      ...(notes !== undefined ? { notes } : {}),
-      ...(input.receiptRequested !== undefined ? { receiptRequested: input.receiptRequested } : {}),
-      ...(input.editReason !== undefined ? { editReason: input.editReason.trim() || null } : {}),
-      revisionNumber: { increment: 1 },
-    },
+  const result = await prisma.$transaction(async (tx): Promise<ContributionMutationResult<{ existing: Contribution; updated: Contribution }>> => {
+    const existing = await lockGift(tx, organizationId, contributionId);
+    if (!existing) return { ok: false, status: 404, error: "Contribution not found" };
+    if (existing.voidedAt) return { ok: false, status: 400, error: "Cannot edit a voided contribution." };
+    if (existing.lockedAt && (input.amount !== undefined || input.contributionDate !== undefined)) {
+      return { ok: false, status: 400, error: "Amount and date cannot be changed on a locked contribution." };
+    }
+    const newDate = input.contributionDate !== undefined && new Date(input.contributionDate).getTime() !== existing.contributionDate.getTime() ? new Date(input.contributionDate) : null;
+    const moneyChanges = (input.amount !== undefined && toCents(input.amount) !== toCents(existing.amount)) || newDate !== null;
+    if (moneyChanges && (existing.providerPaymentIntentId || existing.refusal)) {
+      return { ok: false, status: 409, error: existing.refusal ?? "The amount and date of a card payment stay as they were recorded." };
+    }
+    if (newDate) await requireArrivedPayment(organizationId, newDate, tx);
+
+    const updated = await tx.contribution.update({
+      where: { id: contributionId },
+      data: {
+        ...(input.amount !== undefined ? { amount: input.amount } : {}),
+        ...(input.contributionDate !== undefined ? { contributionDate: new Date(input.contributionDate) } : {}),
+        ...(input.paymentMethod !== undefined ? { paymentMethod: input.paymentMethod } : {}),
+        ...(notes !== undefined ? { notes } : {}),
+        ...(input.receiptRequested !== undefined ? { receiptRequested: input.receiptRequested } : {}),
+        ...(input.editReason !== undefined ? { editReason: input.editReason.trim() || null } : {}),
+        revisionNumber: { increment: 1 },
+      },
+    });
+    return { ok: true, data: { existing, updated } };
   });
+  if (!result.ok) return result;
+  const { existing, updated } = result.data;
 
   await createAuditEvent({
     organizationId,
@@ -181,6 +199,8 @@ export async function updateContribution(
     metadata: {
       editReason: input.editReason ?? null,
       changes: Object.keys(input).filter((k) => k !== "editReason"),
+      before: { amount: existing.amount.toString(), contributionDate: existing.contributionDate.toISOString(), paymentMethod: existing.paymentMethod },
+      after: { amount: updated.amount.toString(), contributionDate: updated.contributionDate.toISOString(), paymentMethod: updated.paymentMethod },
     },
   });
 
@@ -205,21 +225,27 @@ export async function voidContribution(
   contributionId: string,
   input: VoidContributionInput
 ): Promise<ContributionMutationResult<Contribution>> {
-  const contribution = await prisma.contribution.findFirst({ where: { id: contributionId, organizationId } });
-  if (!contribution) return { ok: false, status: 404, error: "Contribution not found" };
-  if (contribution.voidedAt) return { ok: false, status: 400, error: "Contribution is already voided." };
-  if (contribution.lockedAt) {
-    return { ok: false, status: 400, error: "This contribution is locked and cannot be voided. Contact a platform admin." };
-  }
+  const result = await prisma.$transaction(async (tx): Promise<ContributionMutationResult<{ contribution: Contribution; voided: Contribution }>> => {
+    const contribution = await lockGift(tx, organizationId, contributionId);
+    if (!contribution) return { ok: false, status: 404, error: "Contribution not found" };
+    if (contribution.voidedAt) return { ok: false, status: 400, error: "Contribution is already voided." };
+    if (contribution.lockedAt) {
+      return { ok: false, status: 400, error: "This contribution is locked and cannot be voided. Contact a platform admin." };
+    }
+    if (contribution.refusal) return { ok: false, status: 409, error: contribution.refusal };
 
-  const voided = await prisma.contribution.update({
-    where: { id: contributionId },
-    data: {
-      voidedAt: new Date(),
-      voidedByUserId: actor.userId,
-      voidReason: input.reason?.trim() || null,
-    },
+    const voided = await tx.contribution.update({
+      where: { id: contributionId },
+      data: {
+        voidedAt: new Date(),
+        voidedByUserId: actor.userId,
+        voidReason: input.reason?.trim() || null,
+      },
+    });
+    return { ok: true, data: { contribution, voided } };
   });
+  if (!result.ok) return result;
+  const { contribution, voided } = result.data;
 
   await createAuditEvent({
     organizationId,

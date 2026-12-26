@@ -6,6 +6,7 @@ import { Breadcrumbs, EmptyState } from "@/components/admin/OperationsUI";
 import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
 import { HourEntryApprovalControls } from "@/components/labs/pta/HourEntryApprovalControls";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 function minutesToHours(minutes: number): string {
   return (minutes / 60).toFixed(2).replace(/\.?0+$/, "") || "0";
@@ -13,6 +14,7 @@ function minutesToHours(minutes: number): string {
 
 export default async function PtaVolunteerHourApprovalsPage() {
   const { organizationId, access } = await getPtaPageGate("pta:volunteer-hours:approve");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -50,7 +52,7 @@ export default async function PtaVolunteerHourApprovalsPage() {
                     {minutesToHours(entry.creditedMinutes)} hour(s) proposed
                     {entry.signup.attendance?.checkInAt && entry.signup.attendance?.checkOutAt ? " (from check-in/out)" : ""}
                   </p>
-                  <p className="text-xs text-slate-500">Submitted {formatDateTime(entry.createdAt)}</p>
+                  <p className="text-xs text-slate-500">Submitted {formatDateTime(entry.createdAt, timeZone)}</p>
                 </div>
                 <HourEntryApprovalControls entryId={entry.id} defaultMinutes={entry.creditedMinutes} />
               </li>

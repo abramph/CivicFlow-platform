@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface AgendaItem {
   id: string;
@@ -61,6 +63,7 @@ export function MeetingOperationsPanel({
   actionItems: ActionItem[];
   canWrite: boolean;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -304,7 +307,7 @@ export function MeetingOperationsPanel({
                 <span className={item.status === "COMPLETED" ? "text-slate-400 line-through" : ""}>
                   {item.title}
                   {item.ownerName ? ` — ${item.ownerName}` : ""}
-                  {item.dueDate ? ` · due ${new Date(item.dueDate).toLocaleDateString()}` : ""}
+                  {item.dueDate ? ` · due ${formatDate(item.dueDate, timeZone)}` : ""}
                   {item.priority === "HIGH" ? " · high priority" : ""}
                 </span>
                 {canWrite && item.status !== "COMPLETED" && item.status !== "CANCELLED" ? (

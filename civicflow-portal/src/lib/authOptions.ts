@@ -2,6 +2,7 @@ import { clientAddressFromHeaders, countSignInAttempt, countSignInAttemptFromAdd
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
+import { EMAIL_NOT_VERIFIED } from "@/lib/email-not-verified";
 import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { prisma } from "@/lib/prisma";
 import { getEffectivePermissions } from "@/lib/role-permissions";
@@ -95,7 +96,7 @@ export const authOptions: NextAuthOptions = {
         const valid = await inPasswordTurn(() => bcrypt.compare(password, user.passwordHash));
         if (!valid) return null;
 
-        if (!user.emailVerified && process.env.NODE_ENV === "production") return null;
+        if (!user.emailVerified && process.env.NODE_ENV === "production") throw new Error(EMAIL_NOT_VERIFIED);
 
         // If MFA is enabled, return a pending state instead of a full session.
         if (user.mfaEnabled) {

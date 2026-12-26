@@ -16,6 +16,7 @@ const findManyCampaign = vi.fn();
 const createCampaign = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     campaign: {
       findMany: (...args: unknown[]) => findManyCampaign(...args),
       create: (...args: unknown[]) => createCampaign(...args),

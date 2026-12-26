@@ -105,10 +105,17 @@ function sharedNavigation(vertical: "COMMUNITY" | "UNION" | "HOA" | "CHURCH"): N
     { href: "/expenditures", label: "Expenditures" },
     // CORE-GIVE-A: module setup — appears only for holders of the new giving
     // capabilities (FINANCE+); the module itself is default-off per org.
-    { href: "/settings/giving", label: "Giving Setup", permission: "contributions:funds:manage" },
-    { href: "/giving/dashboard", label: "Giving Dashboard", permission: "contributions:summary:view" },
-    { href: "/giving/reports", label: "Giving Reports", permission: "contributions:summary:view" },
-    { href: "/giving/operations", label: "Giving Operations", permission: "contributions:offline:create" },
+    // Giving is a church module (src/lib/organization-modules.ts); the real
+    // gate is on the server (src/lib/giving/module.ts), this only keeps other
+    // organization types from seeing links to it.
+    ...(vertical === "CHURCH"
+      ? [
+          { href: "/settings/giving", label: "Giving Setup", permission: "contributions:funds:manage" as const },
+          { href: "/giving/dashboard", label: "Giving Dashboard", permission: "contributions:summary:view" as const },
+          { href: "/giving/reports", label: "Giving Reports", permission: "contributions:summary:view" as const },
+          { href: "/giving/operations", label: "Giving Operations", permission: "contributions:offline:create" as const },
+        ]
+      : []),
     // CORE-GIVE-I: core groups (ministries/committees/chapters). General
     // structure, independent of the giving module.
     { href: "/groups", label: "Groups", permission: "groups:view" },

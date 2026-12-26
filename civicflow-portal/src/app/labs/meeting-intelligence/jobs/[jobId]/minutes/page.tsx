@@ -7,9 +7,11 @@ import { MinutesEditor } from "@/components/labs/meeting-intelligence/MinutesEdi
 import { getLatestMeetingMinutesDraft, getMeetingMinutesDraftHistory } from "@/lib/labs/meeting-intelligence/minutes-review";
 import type { StructuredMeetingMinutes } from "@/lib/labs/meeting-intelligence/minutes";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MeetingIntelligenceMinutesPage({ params }: { params: Promise<{ jobId: string }> }) {
   const { organizationId, can, access } = await getMeetingIntelligencePageGate("meetingIntelligence:review");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { jobId } = await params;
 
   if (!access.available) {
@@ -53,7 +55,7 @@ export default async function MeetingIntelligenceMinutesPage({ params }: { param
                 <span>Version {row.version}</span>
                 <div className="flex items-center gap-3">
                   <StatusPill status={row.status.toLowerCase()} label={row.status} />
-                  <span className="text-xs text-slate-500">{formatDateTime(row.createdAt)}</span>
+                  <span className="text-xs text-slate-500">{formatDateTime(row.createdAt, timeZone)}</span>
                 </div>
               </li>
             ))}

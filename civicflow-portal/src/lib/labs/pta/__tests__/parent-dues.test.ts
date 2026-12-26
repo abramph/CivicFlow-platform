@@ -7,6 +7,8 @@ const findFirstCharge = vi.fn();
 const findActiveLink = vi.fn();
 const createPaymentReportAndNotify = vi.fn();
 
+vi.mock("@/lib/card-dues", () => ({ cardDuesRefusal: async () => null, assertCardDuesAllowed: async () => undefined }));
+vi.mock("@/lib/dues-ledger", () => ({ duesCreditCents: async () => 0 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     ptaProfile: { findUnique: (...a: unknown[]) => findUniqueProfile(...a) },

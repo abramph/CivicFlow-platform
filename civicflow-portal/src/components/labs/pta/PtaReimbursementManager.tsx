@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AttachmentManager } from "@/components/forms/AttachmentManager";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const STATUS_LABELS: Record<string, string> = {
   SUBMITTED: "Submitted",
@@ -69,6 +71,7 @@ export function PtaReimbursementManager({
   paymentMethods: PaymentMethodOption[];
   viewer: { canManageBudget: boolean; canSubmit: boolean; canManageReimbursements: boolean };
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const searchParams = useSearchParams();
   const highlightId = searchParams.get("highlight");
@@ -260,7 +263,7 @@ export function PtaReimbursementManager({
                   </p>
                   <p className="text-xs text-slate-500">
                     {row.submittedBy}
-                    {row.submittedByIsViewer ? " (you)" : ""} · {new Date(row.createdAt).toLocaleDateString()}
+                    {row.submittedByIsViewer ? " (you)" : ""} · {formatMomentDate(row.createdAt, timeZone)}
                     {row.categoryName ? ` · ${row.categoryName}` : ""}
                     {row.eventTitle ? ` · ${row.eventTitle}` : ""}
                     {row.committeeName ? ` · ${row.committeeName}` : ""}

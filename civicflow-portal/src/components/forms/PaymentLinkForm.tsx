@@ -4,6 +4,8 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { DuesPaymentMethod } from "@prisma/client";
 import { getPaymentMethodCategory } from "@/lib/payment-method-links";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { calendarDay } from "@/lib/calendar-dates";
 
 type Campaign = { id: string; name: string };
 type Event = { id: string; title: string };
@@ -39,6 +41,7 @@ const fieldClassName =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200";
 
 export function PaymentLinkForm({ mode, campaigns, events, paymentMethods, link }: PaymentLinkFormProps) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [form, setForm] = useState({
     title: link?.title ?? "",
@@ -49,7 +52,7 @@ export function PaymentLinkForm({ mode, campaigns, events, paymentMethods, link 
     campaignId: link?.campaignId ?? "",
     eventId: link?.eventId ?? "",
     status: link?.status ?? "active",
-    expiresAt: link?.expiresAt ? link.expiresAt.slice(0, 10) : "",
+    expiresAt: calendarDay(link?.expiresAt, timeZone),
   });
   const [selectedMethodIds, setSelectedMethodIds] = useState<string[]>(
     link?.paymentMethodConfigIds ??
@@ -102,7 +105,7 @@ export function PaymentLinkForm({ mode, campaigns, events, paymentMethods, link 
             campaignId: form.campaignId || null,
             eventId: form.eventId || null,
             status: form.status,
-            expiresAt: form.expiresAt ? new Date(`${form.expiresAt}T23:59:59`).toISOString() : null,
+            expiresAt: form.expiresAt || null,
             paymentMethodConfigIds: selectedMethodIds,
           }),
         }

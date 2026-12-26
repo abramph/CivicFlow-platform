@@ -21,6 +21,8 @@ const connectedInvoicesList = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: { findUnique: async () => ({ primaryVertical: "CHURCH" }) },
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
     fund: { findFirst: (...a: unknown[]) => findFirstFund(...a) },
     orgMember: { findFirst: (...a: unknown[]) => findFirstMember(...a) },
@@ -35,6 +37,18 @@ vi.mock("@/lib/prisma", () => ({
       groupBy: (...a: unknown[]) => groupByContributions(...a),
       aggregate: (...a: unknown[]) => aggregateContributions(...a),
     },
+    // Fault 12: an entry is made in a transaction that first looks for the same entry.
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({
+        $executeRaw: async () => 0,
+        contributionRefundEvent: { count: async () => 0 },
+        contribution: {
+          // By its own id: the gift that is being corrected. Otherwise: the search for the same entry.
+          findFirst: async (args: { where: { id?: unknown } }) => (typeof args.where.id === "string" ? findFirstContribution(args) : null),
+          create: (...a: unknown[]) => createContribution(...a),
+          update: (...a: unknown[]) => updateContribution(...a),
+        },
+      }),
     recurringContributionSchedule: { findMany: (...a: unknown[]) => findManySchedules(...a) },
     organizationStripeAccount: { findUnique: (...a: unknown[]) => findUniqueStripeAccount(...a) },
   },
@@ -124,8 +138,11 @@ describe("offline entry (§21)", () => {
 
 describe("corrections (§100)", () => {
   it("voids the original with a reason and links the replacement — nothing is deleted", async () => {
-    findFirstContribution.mockResolvedValueOnce({
+    findFirstContribution.mockResolvedValue({
       id: "c-orig",
+      amount: 50,
+      contributionDate: new Date("2026-08-01"),
+      memberId: null,
       voidedAt: null,
       providerPaymentIntentId: null,
       providerInvoiceId: null,
@@ -142,8 +159,7 @@ describe("corrections (§100)", () => {
     const voidCall = updateContribution.mock.calls.find((call) => call[0].where.id === "c-orig")!;
     expect(voidCall[0].data).toMatchObject({ voidReason: "Wrong amount on the deposit slip", correctedById: "c-new" });
     expect(voidCall[0].data.voidedAt).toBeInstanceOf(Date);
-    const linkCall = updateContribution.mock.calls.find((call) => call[0].where.id === "c-new")!;
-    expect(linkCall[0].data).toMatchObject({ correctionOfId: "c-orig", revisionNumber: 2 });
+    expect(createContribution.mock.calls[0][0].data).toMatchObject({ correctionOfId: "c-orig", revisionNumber: 2 });
   });
 
   it("provider-processed rows refuse offline correction (refunds own that path)", async () => {

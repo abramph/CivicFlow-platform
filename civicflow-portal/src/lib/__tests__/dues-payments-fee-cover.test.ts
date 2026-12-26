@@ -9,13 +9,22 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 const duesPaymentCreate = vi.fn();
 const duesChargeUpdate = vi.fn();
+const charge = vi.hoisted(() => ({ id: "charge-1", amountPaid: 0, amountDue: 50, status: "PENDING", dueDate: new Date("2026-08-31T12:00:00Z"), adjustments: [] }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     $transaction: async (fn: (tx: unknown) => unknown) =>
       fn({
         duesPayment: { create: (...args: unknown[]) => duesPaymentCreate(...args) },
-        duesCharge: { update: (...args: unknown[]) => duesChargeUpdate(...args) },
+        // Fault 7: the charge is locked and read again inside the transaction.
+        $queryRaw: async () => [{ id: "charge-1" }],
+        $executeRaw: async () => 0,
+        duesPaymentAllocation: { create: async () => ({}) },
+        duesCharge: {
+          findFirst: async () => charge,
+          findMany: async () => [charge],
+          update: (...args: unknown[]) => duesChargeUpdate(...args),
+        },
       }),
   },
 }));
@@ -37,6 +46,7 @@ describe("recordDuesPayment — processing-cost coverage split", () => {
       amount: 50, // base
       paymentDate: new Date("2026-08-19"),
       method: "STRIPE",
+      overpaymentConfirmed: true,
       reference: "cs_test_x",
       stripeConnectedAccountId: "acct_1",
       providerAccountContext: "CONNECTED_ACCOUNT_PAYMENT",
@@ -68,6 +78,7 @@ describe("recordDuesPayment — processing-cost coverage split", () => {
       amount: 20,
       paymentDate: new Date("2026-08-19"),
       method: "STRIPE",
+      overpaymentConfirmed: true,
       processingCostCoverageAmount: 0.92,
       totalChargedAmount: 20.92,
       charge: { id: "charge-1", amountPaid: 0, amountDue: 50 },
@@ -86,6 +97,7 @@ describe("recordDuesPayment — processing-cost coverage split", () => {
       amount: 50,
       paymentDate: new Date("2026-08-19"),
       method: "CASH",
+      overpaymentConfirmed: true,
     });
 
     expect(duesPaymentCreate).toHaveBeenCalledWith({

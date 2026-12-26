@@ -11,7 +11,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
 
     const now = new Date();
     const periodEnd = new Date(now);
-    periodEnd.setMonth(periodEnd.getMonth() + 1);
+    periodEnd.setUTCMonth(periodEnd.getUTCMonth() + 1);
 
     const settings = await prisma.organizationSmsSettings.update({
       where: { organizationId },

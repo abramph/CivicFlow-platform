@@ -2,13 +2,11 @@ import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { AttachmentManager } from "@/components/forms/AttachmentManager";
+import { GiftAmount } from "@/components/giving/GiftAmount";
+import { totalNetGiftsBy } from "@/lib/giving/gift-totals";
 import { prisma } from "@/lib/prisma";
-import {
-  formatCurrency,
-  formatDate,
-  formatEnumLabel,
-  formatText,
-} from "@/lib/formatting";
+import { formatCurrency, formatDate, formatEnumLabel, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function CampaignDetailPage({
   params,
@@ -16,17 +14,14 @@ export default async function CampaignDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { organizationId, can } = await requirePermission("campaigns:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
 
-  const [campaign, contributionSummary, contributions] = await Promise.all([
+  const [campaign, contributionTotals, contributions] = await Promise.all([
     prisma.campaign.findFirst({
       where: { id, organizationId },
     }),
-    prisma.contribution.aggregate({
-      where: { organizationId, campaignId: id },
-      _sum: { amount: true },
-      _count: { id: true },
-    }),
+    totalNetGiftsBy("campaignId", { organizationId, campaignId: id }),
     prisma.contribution.findMany({
       where: { organizationId, campaignId: id },
       orderBy: [{ contributionDate: "desc" }, { createdAt: "desc" }],
@@ -37,6 +32,8 @@ export default async function CampaignDetailPage({
       take: 100,
     }),
   ]);
+
+  const contributionSummary = contributionTotals.get(id) ?? { amount: 0, count: 0 };
 
   if (!campaign) {
     return (
@@ -53,7 +50,7 @@ export default async function CampaignDetailPage({
     );
   }
 
-  const raisedTotal = Number(contributionSummary._sum.amount ?? 0);
+  const raisedTotal = contributionSummary.amount;
   const goalTotal = Number(campaign.goal ?? 0);
   const remainingTotal = goalTotal - raisedTotal;
 
@@ -74,13 +71,13 @@ export default async function CampaignDetailPage({
         <StatCard label="Status" value={formatEnumLabel(campaign.status)} />
         <StatCard label="Goal" value={formatCurrency(campaign.goal)} />
         <StatCard label="Raised" value={formatCurrency(raisedTotal)} />
-        <StatCard label="Remaining" value={formatCurrency(remainingTotal)} helper={`${contributionSummary._count.id} contributions`} />
+        <StatCard label="Remaining" value={formatCurrency(remainingTotal)} helper={`${contributionSummary.count} contributions`} />
       </div>
 
       <SectionCard title="Campaign Overview" description="Core campaign metadata and purpose.">
         <div className="grid gap-4 md:grid-cols-2">
-          <StatCard label="Start Date" value={formatDate(campaign.startDate)} />
-          <StatCard label="End Date" value={formatDate(campaign.endDate)} />
+          <StatCard label="Start Date" value={formatDate(campaign.startDate, timeZone)} />
+          <StatCard label="End Date" value={formatDate(campaign.endDate, timeZone)} />
         </div>
         <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
           <p className="text-sm font-medium text-slate-900">Description</p>
@@ -122,7 +119,7 @@ export default async function CampaignDetailPage({
               ) : (
                 contributions.map((contribution) => (
                   <tr key={contribution.id} className="border-t border-slate-100">
-                    <td className="px-4 py-3 text-slate-900">{formatDate(contribution.contributionDate)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDate(contribution.contributionDate, timeZone)}</td>
                     <td className="px-4 py-3 text-slate-900">
                       {contribution.member
                         ? `${contribution.member.lastName}, ${contribution.member.firstName}`
@@ -138,7 +135,7 @@ export default async function CampaignDetailPage({
                         "—"
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-900">{formatCurrency(contribution.amount)}</td>
+                    <td className="px-4 py-3 text-slate-900"><GiftAmount gift={contribution} /></td>
                   </tr>
                 ))
               )}

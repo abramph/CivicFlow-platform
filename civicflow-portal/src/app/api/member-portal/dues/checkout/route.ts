@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { assertCardDuesAllowed } from "@/lib/card-dues";
 import { requireMemberWebSession } from "@/lib/member-web-session";
 import { findActivePaymentLink } from "@/lib/payment-links";
 import { requireRateLimit } from "@/lib/rate-limit";
@@ -40,6 +41,7 @@ export async function POST(request: Request) {
 
     const input = await parseJsonBody(request, bodySchema);
     const { organizationId, memberId } = await requireMemberWebSession(input.organizationId);
+    await assertCardDuesAllowed(organizationId);
 
     const link = await findActivePaymentLink({ organizationId, linkType: "DUES" });
     if (!link) {

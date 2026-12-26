@@ -94,6 +94,8 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 const resolveHouseholdRequirement = vi.fn();
+// The payment-state lookup has its own tests; here every Stripe payment is Stripe-confirmed.
+vi.mock("../payment-recovery", () => ({ paymentStates: async () => ({ confirmation: () => "STRIPE" }) }));
 vi.mock("../assignments", () => ({ resolveHouseholdRequirement: (...a: unknown[]) => resolveHouseholdRequirement(...a) }));
 
 const getHouseholdLedgerTotals = vi.fn();

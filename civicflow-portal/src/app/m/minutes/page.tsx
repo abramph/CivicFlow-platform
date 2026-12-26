@@ -1,6 +1,8 @@
 import { requireOrganization } from "@/lib/auth-guards";
 import { getApprovedMeetingMinutes } from "@/lib/meeting-minutes";
 import { EmptyState } from "@/components/admin/OperationsUI";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Member-facing approved minutes, for ANY member identity (conventional or
@@ -14,6 +16,7 @@ import { EmptyState } from "@/components/admin/OperationsUI";
  */
 export default async function MemberMinutesPage() {
   const { organizationId } = await requireOrganization();
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const minutes = await getApprovedMeetingMinutes(organizationId);
 
   return (
@@ -31,7 +34,7 @@ export default async function MemberMinutesPage() {
             <div key={m.id} className="rounded-xl border border-slate-200 bg-white p-6">
               <p className="text-sm font-semibold text-slate-900">{m.title}</p>
               <p className="mt-1 text-xs text-slate-500">
-                {m.meeting.title} · {new Date(m.meeting.meetingDate).toLocaleDateString()}
+                {m.meeting.title} · {formatMomentDate(m.meeting.meetingDate, timeZone)}
               </p>
               <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-800">{m.bodyText}</p>
             </div>

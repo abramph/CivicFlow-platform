@@ -10,6 +10,8 @@ export interface MinutesExportInput {
   organizationName: string;
   meetingTitle: string;
   meetingDate: string | null;
+  /** The organization's, for the meeting date and the approval. */
+  timeZone: string;
   isApproved: boolean;
   approvedByName?: string | null;
   approvedAt?: string | null;

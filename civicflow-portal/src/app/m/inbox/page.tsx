@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { formatDateTime } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MemberInboxPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -15,6 +16,7 @@ export default async function MemberInboxPage({ searchParams }: { searchParams: 
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const participations = await prisma.conversationParticipant.findMany({
     where: { userId: memberSession.userId, organizationId: memberSession.organizationId },
@@ -74,7 +76,7 @@ export default async function MemberInboxPage({ searchParams }: { searchParams: 
               </div>
               <p className="mt-1 text-xs text-slate-500">
                 {conversation.otherNames}
-                {conversation.lastMessageAt ? ` · ${formatDateTime(conversation.lastMessageAt)}` : ""}
+                {conversation.lastMessageAt ? ` · ${formatDateTime(conversation.lastMessageAt, timeZone)}` : ""}
               </p>
             </Link>
           ))

@@ -1,3 +1,4 @@
+import { inGrace } from "@/lib/billing/grace";
 import { prisma } from "@/lib/prisma";
 import { getPlatformSmsSettings } from "@/lib/sms-credentials";
 import { SMS_OVERAGE_POLICY } from "@/lib/sms-pricing";
@@ -28,7 +29,10 @@ export interface SmsEntitlement {
   limit: number;
 }
 
-const ACTIVE_STATUSES = new Set(["active", "trialing", "past_due"]);
+// A failed renewal keeps texts going only during its seven days of grace
+// (src/lib/billing/grace.ts); after that the subscription, and the add-on
+// billed on it, is suspended until paid.
+const ACTIVE_STATUSES = new Set(["active", "trialing"]);
 
 /**
  * The single source of truth for "can this org send SMS right now" — always
@@ -42,7 +46,7 @@ export async function getSmsEntitlement(organizationId: string): Promise<SmsEnti
     prisma.subscription.findFirst({
       where: { organizationId },
       orderBy: { updatedAt: "desc" },
-      select: { status: true },
+      select: { status: true, graceEndsAt: true },
     }),
     prisma.organization.findUnique({ where: { id: organizationId }, select: { billingExempt: true } }),
     getPlatformSmsSettings(),
@@ -91,7 +95,7 @@ export async function getSmsEntitlement(organizationId: string): Promise<SmsEnti
   // removing an org's billing exemption reconciles automatically: the next
   // send re-evaluates and (absent an active subscription) is denied — no
   // stale entitlement survives the flag flip.
-  const hasActiveSubscription = Boolean(subscription && ACTIVE_STATUSES.has(subscription.status));
+  const hasActiveSubscription = Boolean(subscription && (ACTIVE_STATUSES.has(subscription.status) || inGrace(subscription, new Date())));
   if (!hasActiveSubscription && !organization?.billingExempt) {
     return {
       allowed: false,
@@ -117,7 +121,7 @@ export async function getSmsEntitlement(organizationId: string): Promise<SmsEnti
   const now = new Date();
   if (settings.smsBillingPeriodEnd && now > settings.smsBillingPeriodEnd) {
     const newEnd = new Date(now);
-    newEnd.setMonth(newEnd.getMonth() + 1);
+    newEnd.setUTCMonth(newEnd.getUTCMonth() + 1);
     const rolled = await prisma.organizationSmsSettings.updateMany({
       where: { organizationId, smsBillingPeriodEnd: settings.smsBillingPeriodEnd },
       data: { smsUsedThisPeriod: 0, smsBillingPeriodStart: now, smsBillingPeriodEnd: newEnd },

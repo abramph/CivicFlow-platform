@@ -7,16 +7,14 @@ import { formatDateTime } from "@/lib/formatting";
 import { SmsGlobalControls } from "@/components/admin/SmsGlobalControls";
 import { SmsCredentialsPanel } from "@/components/admin/SmsCredentialsPanel";
 import { SmsTollFreeVerificationCard } from "@/components/admin/SmsTollFreeVerificationCard";
+import { PLATFORM_TIME_ZONE, momentFromWallClock, todayIn } from "@/lib/calendar-dates";
 
 export default async function SmsAdministrationPage() {
   await requireSuperAdmin();
 
-  const now = new Date();
-  const todayStart = new Date(now);
-  todayStart.setHours(0, 0, 0, 0);
-  const monthStart = new Date(now);
-  monthStart.setDate(1);
-  monthStart.setHours(0, 0, 0, 0);
+  const today = todayIn(PLATFORM_TIME_ZONE);
+  const todayStart = momentFromWallClock(today, PLATFORM_TIME_ZONE);
+  const monthStart = momentFromWallClock(`${today.slice(0, 7)}-01`, PLATFORM_TIME_ZONE);
 
   const [settings, credentials, smsEnabledOrgsCount, messagesTodayCount, messagesThisMonthCount, failedThisMonthCount, deliveredThisMonthCount, costRows, activeOrgSettings] =
     await Promise.all([
@@ -125,7 +123,7 @@ export default async function SmsAdministrationPage() {
           submittedAt={settings.tollFreeVerificationSubmittedAt?.toISOString() ?? null}
           approvedAt={settings.tollFreeVerificationApprovedAt?.toISOString() ?? null}
           lastCheckedAt={settings.tollFreeVerificationLastCheckedAt?.toISOString() ?? null}
-          lastCheckedLabel={formatDateTime(settings.tollFreeVerificationLastCheckedAt)}
+          lastCheckedLabel={formatDateTime(settings.tollFreeVerificationLastCheckedAt, PLATFORM_TIME_ZONE)}
         />
       </SectionCard>
     </main>

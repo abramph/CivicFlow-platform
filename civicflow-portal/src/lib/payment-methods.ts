@@ -36,25 +36,10 @@ export async function ensureDefaultPaymentMethods(
   prisma: PrismaClient,
   organizationId: string
 ) {
-  await prisma.$transaction(
-    defaultPaymentMethods.map((method) =>
-      prisma.paymentMethodConfig.upsert({
-        where: {
-          organizationId_method: {
-            organizationId,
-            method: method.method,
-          },
-        },
-        update: {},
-        create: {
-          organizationId,
-          method: method.method,
-          label: method.label,
-          sortOrder: method.sortOrder,
-          isActive: true,
-        },
-      })
-    )
-  );
+  // Adds what is missing. Two requests may do this at the same moment.
+  await prisma.paymentMethodConfig.createMany({
+    data: defaultPaymentMethods.map(({ method, label, sortOrder }) => ({ organizationId, method, label, sortOrder, isActive: true })),
+    skipDuplicates: true,
+  });
 }
 

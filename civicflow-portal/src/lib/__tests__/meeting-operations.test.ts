@@ -16,6 +16,7 @@ const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     meeting: {
       findFirst: (...a: unknown[]) => findFirstMeeting(...a),
       update: (...a: unknown[]) => updateMeeting(...a),

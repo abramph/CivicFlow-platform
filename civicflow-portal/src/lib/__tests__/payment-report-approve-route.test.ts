@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const findFirstPaymentReport = vi.fn();
 const findUniqueOrThrowPaymentReport = vi.fn().mockResolvedValue({ id: "report-1", status: "approved" });
 const updateManyPaymentReport = vi.fn().mockResolvedValue({ count: 1 });
-const findFirstDuesCharge = vi.fn().mockResolvedValue(null);
+const findOpenDuesCharges = vi.fn().mockResolvedValue([]);
 const createContribution = vi.fn().mockResolvedValue({ id: "contribution-1", amount: 50 });
 
 const txClient = {
   paymentReport: { updateMany: (...args: unknown[]) => updateManyPaymentReport(...args) },
-  duesCharge: { findFirst: (...args: unknown[]) => findFirstDuesCharge(...args) },
+  duesCharge: { findMany: (...args: unknown[]) => findOpenDuesCharges(...args) },
   contribution: { create: (...args: unknown[]) => createContribution(...args) },
 };
 
@@ -25,6 +25,7 @@ vi.mock("@/lib/household-recipients", async (original) => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     paymentReport: {
       findFirst: (...args: unknown[]) => findFirstPaymentReport(...args),
       findUniqueOrThrow: (...args: unknown[]) => findUniqueOrThrowPaymentReport(...args),
@@ -89,7 +90,7 @@ describe("POST /api/admin/payment-reports/:id/approve", () => {
     updateManyPaymentReport.mockClear().mockResolvedValue({ count: 1 });
     recordDuesPayment.mockClear();
     createContribution.mockClear();
-    findFirstDuesCharge.mockClear();
+    findOpenDuesCharges.mockClear();
   });
 
   it("404s when the report doesn't belong to the caller's organization", async () => {
@@ -108,7 +109,7 @@ describe("POST /api/admin/payment-reports/:id/approve", () => {
 
   it("applies a pending report to the member's oldest outstanding charge and marks it approved", async () => {
     findFirstPaymentReport.mockResolvedValueOnce(pendingDuesReport());
-    findFirstDuesCharge.mockResolvedValueOnce({ id: "charge-1", amountDue: 50, amountPaid: 0 });
+    findOpenDuesCharges.mockResolvedValueOnce([{ id: "charge-1", amountDue: 50, amountPaid: 0 }]);
 
     const response = await POST(approveRequest(), { params: Promise.resolve({ id: "report-1" }) });
     expect(response.status).toBe(200);
@@ -133,7 +134,7 @@ describe("POST /api/admin/payment-reports/:id/approve", () => {
     expect(response.status).toBe(200);
 
     expect(recordDuesPayment).not.toHaveBeenCalled();
-    expect(findFirstDuesCharge).not.toHaveBeenCalled();
+    expect(findOpenDuesCharges).not.toHaveBeenCalled();
     expect(createContribution).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ organizationId: "org-a", memberId: "member-1", source: "MANUAL" }),

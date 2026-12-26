@@ -2,8 +2,10 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, z } from "@/lib/validation";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
+import { momentFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const optionalId = z.union([z.string().min(1), z.literal(""), z.null()]).optional();
 const optionalText = (max: number) =>
@@ -29,8 +31,8 @@ const communicationSchema = z.object({
   body: optionalText(8000),
   outcome: optionalText(1000),
   followUpRequired: z.boolean().optional(),
-  followUpDate: z.union([z.string().datetime(), z.literal(""), z.null()]).optional(),
-  communicationDate: z.string().datetime(),
+  followUpDate: z.union([momentText, z.literal(""), z.null()]).optional(),
+  communicationDate: momentText,
 });
 
 function text(value: string | null | undefined) {
@@ -86,6 +88,7 @@ export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     const { session, organizationId } = await requirePermission("communications:write", "throw");
     const input = await parseJsonBody(request, communicationSchema);
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const memberId = text(input.memberId);
     const campaignId = text(input.campaignId);
     const eventId = text(input.eventId);
@@ -107,8 +110,8 @@ export async function POST(request: Request) {
         message: text(input.message ?? input.body),
         outcome: text(input.outcome),
         followUpRequired: input.followUpRequired ?? false,
-        followUpDate: input.followUpDate ? new Date(input.followUpDate) : null,
-        communicationDate: new Date(input.communicationDate),
+        followUpDate: input.followUpDate ? momentFromInput(input.followUpDate, timeZone) : null,
+        communicationDate: momentFromInput(input.communicationDate, timeZone),
       },
     });
 

@@ -10,6 +10,7 @@ vi.mock("@/lib/auth-guards", async (importOriginal) => {
 });
 
 vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: vi.fn().mockResolvedValue(null) }));
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/audit", () => ({ createAuditEvent: vi.fn().mockResolvedValue(undefined) }));
 
 const batchCreate = vi.fn();
@@ -27,6 +28,9 @@ vi.mock("@/lib/prisma", () => ({
       findMany: (...args: unknown[]) => batchFindMany(...args),
     },
     paymentImportItem: { upsert: (...args: unknown[]) => itemUpsert(...args) },
+    // Fault 12: rows are added in one transaction that first looks for rows already imported.
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({ $executeRaw: async () => 0, paymentImportItem: { findUnique: async () => null, count: async () => 0, upsert: (...args: unknown[]) => itemUpsert(...args) } }),
     orgMember: {
       findFirst: (...args: unknown[]) => orgMemberFindFirst(...args),
       findMany: (...args: unknown[]) => orgMemberFindMany(...args),

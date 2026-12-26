@@ -1,6 +1,8 @@
 import type Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
 import { getStripe } from "@/lib/stripe";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-F — the §51 reconciliation view. COMPUTED, read-only: nothing
@@ -25,6 +27,7 @@ export async function getReconciliationReport(organizationId: string): Promise<{
   const items: ReconciliationItem[] = [];
   const dayMs = 24 * 60 * 60 * 1000;
   const now = Date.now();
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   // ── Unestra-side anomalies ────────────────────────────────────────────────
   const [abandonedSetups, failedSchedules, numberlessProviderRows] = await Promise.all([
@@ -54,7 +57,7 @@ export async function getReconciliationReport(organizationId: string): Promise<{
     items.push({
       classification: "UNESTRA_ONLY",
       kind: "abandoned_recurring_setup",
-      description: `Recurring setup started ${schedule.createdAt.toLocaleDateString("en-US")} ($${Number(schedule.amount)} ${schedule.frequency.toLowerCase()}) was never completed at the provider.`,
+      description: `Recurring setup started ${formatMomentDate(schedule.createdAt, timeZone)} ($${Number(schedule.amount)} ${schedule.frequency.toLowerCase()}) was never completed at the provider.`,
       reference: schedule.id,
       occurredAt: schedule.createdAt,
     });

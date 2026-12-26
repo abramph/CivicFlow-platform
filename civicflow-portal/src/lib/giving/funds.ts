@@ -2,7 +2,7 @@ import { Prisma, type GivingModuleStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { FinanceError } from "@/lib/finance-errors";
-import { ensureContributionsEnabled } from "./module";
+import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "./module";
 
 /**
  * CORE-GIVE-A — Funds: "where is the money designated?" (§4). Funds are
@@ -24,7 +24,7 @@ const FUND_STATUS_TRANSITIONS: Record<GivingModuleStatus, GivingModuleStatus[]> 
 };
 
 export async function listFunds(organizationId: string, options: { includeNonActive?: boolean } = {}) {
-  await ensureContributionsEnabled(organizationId);
+  await ensureGivingRecordsAccessible(organizationId);
   return prisma.fund.findMany({
     where: { organizationId, ...(options.includeNonActive ? {} : { status: "ACTIVE" }) },
     orderBy: [{ sortOrder: "asc" }, { name: "asc" }],

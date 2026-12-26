@@ -26,7 +26,7 @@ const TERMINOLOGY: Record<OrganizationVertical, VerticalTerminology> = {
     member: "Member",
     memberPlural: "Members",
     officer: "Officer",
-    duesLabel: "Dues & Contributions",
+    duesLabel: "Dues & Payments",
     meetingLabel: "Meeting",
     documentsLabel: "Documents",
     dashboardTitle: "Dashboard",
@@ -116,8 +116,8 @@ export const VERTICAL_SELECTION_CARDS: VerticalCardCopy[] = [
     icon: "Building2",
     description: "Civic associations, nonprofits, clubs, and cultural organizations.",
     examples: ["Civic associations", "Nonprofits", "Clubs", "Cultural organizations", "Alumni groups"],
-    terminologyPreview: "Members pay Dues & Contributions.",
-    highlights: ["Members", "Communications", "Events", "Committees", "Dues and contributions", "Meetings"],
+    terminologyPreview: "Members pay Dues; fundraising and event payments.",
+    highlights: ["Members", "Communications", "Events", "Committees", "Dues and fundraising", "Meetings"],
   },
   {
     vertical: "PTA",
@@ -153,7 +153,7 @@ export const VERTICAL_SELECTION_CARDS: VerticalCardCopy[] = [
     description: "Churches and faith communities managing giving, events, ministries, and communication.",
     examples: ["Churches", "Congregations", "Faith communities", "Ministries"],
     terminologyPreview: "Members give through Funds; Events include services and ministry activities.",
-    highlights: ["Members", "Giving and funds", "Events", "Ministries and groups", "Communications", "Pledges"],
+    highlights: ["Members", "Giving: tithes, offerings, recurring", "Events", "Ministries and groups", "Communications", "Pledges"],
   },
 ];
 

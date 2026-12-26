@@ -3,12 +3,20 @@ import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
+import { isDayEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
 import type { Permission, Role } from "@/lib/rbac";
 import { getEffectivePermissions } from "@/lib/role-permissions";
 import { setupBannerDismissCookieName } from "@/lib/dashboard-setup";
 import { DismissSetupBannerButton } from "@/components/app/DismissSetupBannerButton";
 import { getVerticalTerminology, getQuickActions, getHelpTopics, getEmptyStateCopy } from "@/lib/vertical-terminology";
+import { getGivingSettings } from "@/lib/giving/module";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
+import { addDays, calendarDay, formatDate, formatMomentDate, inDays, inMoments, todayIn } from "@/lib/calendar-dates";
+import { getIncome, receivedDuesCents, spentCents } from "@/lib/income";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { totalNetGifts } from "@/lib/giving/gift-totals";
+import { giftMoneySelect, netGiftCents } from "@/lib/giving/net-gift";
 import { getFinanceDashboard } from "@/lib/giving/finance-dashboard";
 import { getLandingRouteFor } from "@/lib/vertical-navigation";
 import { getUnionCaseDashboardCounts } from "@/lib/union/cases";
@@ -93,11 +101,6 @@ function toCurrencyDecimal(value: number) {
     currency: "USD",
     minimumFractionDigits: 2,
   }).format(Number(value || 0));
-}
-
-function toDisplayDate(value: Date | null | undefined) {
-  if (!value) return "—";
-  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" }).format(value);
 }
 
 const colorMap = {
@@ -196,9 +199,10 @@ export default async function DashboardPage() {
   const helpTopics = getHelpTopics(vertical);
 
   const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const ytdStart   = new Date(now.getFullYear(), 0, 1);
-  const last30     = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const timeZone = await getOrganizationTimeZone(orgId);
+  const today = todayIn(timeZone, now);
+  const spentSince = (firstDay: string | null) => spentCents({ organizationId: orgId, ...inDays("date", firstDay, null, timeZone) });
+  const last30 = addDays(today, -30);
 
   const [
     organization,
@@ -206,7 +210,7 @@ export default async function DashboardPage() {
     membershipBreakdown,
     delinquentCount,
     pastDueCount,
-    duesOutstanding,
+    outstandingCents,
     duesCollected30d,
     duesTotal,
     contributions,
@@ -237,42 +241,15 @@ export default async function DashboardPage() {
     prisma.orgMember.count({
       where: { organizationId: orgId, isDelinquent: true, membershipStatus: { in: ["active", "pending"] } },
     }),
-    prisma.duesCharge.aggregate({
-      where: { organizationId: orgId, status: { in: ["PENDING", "PARTIAL"] } },
-      _sum: { amountDue: true, amountPaid: true },
-    }),
-    prisma.duesPayment.aggregate({
-      where: { organizationId: orgId, paymentDate: { gte: last30 } },
-      _sum: { amount: true },
-    }),
-    prisma.duesPayment.aggregate({
-      where: { organizationId: orgId },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
-      where: { organizationId: orgId, voidedAt: null },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
-      where: { organizationId: orgId, voidedAt: null, campaignId: { not: null } },
-      _sum: { amount: true },
-    }),
-    prisma.contribution.aggregate({
-      where: { organizationId: orgId, voidedAt: null, eventId: { not: null } },
-      _sum: { amount: true },
-    }),
-    prisma.expenditure.aggregate({
-      where: { organizationId: orgId, date: { gte: monthStart } },
-      _sum: { amount: true },
-    }),
-    prisma.expenditure.aggregate({
-      where: { organizationId: orgId, date: { gte: ytdStart } },
-      _sum: { amount: true },
-    }),
-    prisma.expenditure.aggregate({
-      where: { organizationId: orgId, date: { gte: last30 } },
-      _sum: { amount: true },
-    }),
+    outstandingDuesCents({ organizationId: orgId }),
+    receivedDuesCents({ organizationId: orgId }, { from: last30, timeZone }),
+    receivedDuesCents({ organizationId: orgId }),
+    totalNetGifts({ organizationId: orgId, voidedAt: null }),
+    totalNetGifts({ organizationId: orgId, voidedAt: null, campaignId: { not: null } }),
+    totalNetGifts({ organizationId: orgId, voidedAt: null, eventId: { not: null } }),
+    spentSince(`${today.slice(0, 7)}-01`),
+    spentSince(`${today.slice(0, 4)}-01-01`),
+    spentSince(last30),
     prisma.event.count({
       where: { organizationId: orgId, startAt: { gte: now } },
     }),
@@ -282,15 +259,15 @@ export default async function DashboardPage() {
         id: true, name: true, goal: true,
         contributions: {
           where: { voidedAt: null },
-          select: { amount: true },
+          select: giftMoneySelect,
         },
       },
       take: 10,
     }),
     prisma.duesPayment.groupBy({
       by: ["method"],
-      where: { organizationId: orgId },
-      _sum: { amount: true },
+      where: { organizationId: orgId, voidedAt: null },
+      _sum: { amount: true, returnedAmount: true },
       orderBy: { _sum: { amount: "desc" } },
     }),
     // The real signal that "dues billing is set up" is whether a DuesAccount
@@ -365,14 +342,12 @@ export default async function DashboardPage() {
   // "30D" convention used elsewhere on this dashboard.
   const hoaArchitecturalRequestStats = vertical === "HOA"
     ? await (async () => {
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
         const [submittedCount, inReviewCount, changesRequestedCount, approvedThisPeriodCount, recentRequests] = await Promise.all([
           prisma.architecturalRequest.count({ where: { organizationId: orgId, status: "SUBMITTED" } }),
           prisma.architecturalRequest.count({ where: { organizationId: orgId, status: { in: ["IN_REVIEW", "RESUBMITTED"] } } }),
           prisma.architecturalRequest.count({ where: { organizationId: orgId, status: "CHANGES_REQUESTED" } }),
           prisma.architecturalRequest.count({
-            where: { organizationId: orgId, status: { in: ["APPROVED", "CONDITIONALLY_APPROVED"] }, decidedAt: { gte: thirtyDaysAgo } },
+            where: { organizationId: orgId, status: { in: ["APPROVED", "CONDITIONALLY_APPROVED"] }, ...inMoments("decidedAt", last30, null, timeZone) },
           }),
           prisma.architecturalRequest.findMany({
             where: { organizationId: orgId, status: { not: "DRAFT" } },
@@ -410,22 +385,24 @@ export default async function DashboardPage() {
     : null;
 
   // Derived values
-  const totalDuesCents    = Math.round(Number(duesTotal._sum.amount || 0) * 100);
-  const totalContribCents = Math.round(Number(contributions._sum.amount || 0) * 100);
-  const campaignCents     = Math.round(Number(campaignContributions._sum.amount || 0) * 100);
-  const eventCents        = Math.round(Number(eventContributions._sum.amount || 0) * 100);
-  const expMonthCents     = Math.round(Number(expendituresMonth._sum.amount || 0) * 100);
-  const expYtdCents       = Math.round(Number(expendituresYtd._sum.amount || 0) * 100);
-  const exp30dCents       = Math.round(Number(expenditures30d._sum.amount || 0) * 100);
-  const dues30dCents      = Math.round(Number(duesCollected30d._sum.amount || 0) * 100);
-  const outstandingCents  = Math.round((Number(duesOutstanding._sum.amountDue || 0) - Number(duesOutstanding._sum.amountPaid || 0)) * 100);
+  const totalDuesCents    = duesTotal;
+  const totalContribCents = Math.round(contributions * 100);
+  const campaignCents     = Math.round(campaignContributions * 100);
+  const eventCents        = Math.round(eventContributions * 100);
+  const expMonthCents     = expendituresMonth;
+  const expYtdCents       = expendituresYtd;
+  const exp30dCents       = expenditures30d;
+  const dues30dCents      = duesCollected30d;
   const openingCents      = openingBalance?.openingBalanceCents ?? 0;
-  const ledgerCents       = totalDuesCents + totalContribCents - expYtdCents + openingCents;
+  // What came in less what went out since the opening balance; without one, since the beginning.
+  const ledgerStart       = openingBalance?.openingBalanceDate ? calendarDay(openingBalance.openingBalanceDate, timeZone) : null;
+  const [ledgerIncome, ledgerSpent] = await Promise.all([getIncome(orgId, { from: ledgerStart, timeZone }), spentSince(ledgerStart)]);
+  const ledgerCents       = ledgerIncome.totalCents - ledgerSpent + openingCents;
 
 
   // CORE-GIVE-I (§54): permission-gated giving + groups snapshots.
   const givingSettingsRow = canSeeGivingSummary
-    ? await prisma.orgSettings.findUnique({ where: { organizationId: orgId }, select: { contributionsEnabled: true } })
+    ? await getGivingSettings(orgId)
     : null;
   const givingDashboard = givingSettingsRow?.contributionsEnabled ? await getFinanceDashboard(orgId) : null;
   const activeGroupsCount = canSeeGroups
@@ -458,7 +435,7 @@ export default async function DashboardPage() {
     id: c.id,
     name: c.name,
     goalCents: Math.round(Number(c.goal || 0) * 100),
-    raisedCents: c.contributions.reduce((s, r) => s + Math.round(Number(r.amount) * 100), 0),
+    raisedCents: c.contributions.reduce((s, r) => s + netGiftCents(r), 0),
   }));
 
   const PAYMENT_METHOD_LABELS: Record<string, string> = {
@@ -543,7 +520,7 @@ export default async function DashboardPage() {
         {widgets.duesInTopGrid && <StatCard label={`${terminology.duesLabel} Outstanding`} value={toCurrency(outstandingCents)}  subtext="Unpaid charges" icon={DollarSign} color="amber" href="/dues" />}
         {widgets.duesInTopGrid && <StatCard label={`${terminology.duesLabel} Collected (30d)`} value={toCurrency(dues30dCents)}      subtext="Last 30 days"  icon={DollarSign}  color="emerald" href="/dues" />}
         {canSeeExpenditures && <StatCard label="Expenses (30d)"          value={toCurrency(exp30dCents)}       subtext="Last 30 days"  icon={TrendingDown} color="amber" href="/expenditures" />}
-        {canSeeExpenditures && <StatCard label="Ledger Total"            value={toCurrency(ledgerCents)}       subtext="Income minus expenses" icon={DollarSign} color="sky" />}
+        {canSeeExpenditures && <StatCard label="Ledger Total"            value={toCurrency(ledgerCents)}       subtext="Opening balance plus income, minus expenses" icon={DollarSign} color="sky" />}
         {canSeeExpenditures && <StatCard label="Expenditures (Month)"    value={toCurrency(expMonthCents)}     subtext="Current month" icon={Receipt}     color="red"     href="/expenditures" />}
         {canSeeExpenditures && <StatCard label="Expenditures (YTD)"      value={toCurrency(expYtdCents)}       subtext="Year to date"  icon={Receipt}     color="red"     href="/expenditures" />}
         <StatCard label="Upcoming Events"         value={upcomingEventsCount}           subtext="Next 30 days"  icon={Calendar}    color="sky"     href="/events" />
@@ -666,7 +643,7 @@ export default async function DashboardPage() {
                   <Link href={`/hoa/properties/${p.id}`} className="font-medium text-emerald-700 hover:underline">
                     {p.displayName || (p.unitLabel ? `${p.addressLine1}, ${p.unitLabel}` : p.addressLine1)}
                   </Link>
-                  <span className="ml-2 text-slate-500">{toDisplayDate(p.createdAt)}</span>
+                  <span className="ml-2 text-slate-500">{formatMomentDate(p.createdAt, timeZone)}</span>
                 </li>
               ))}
             </ul>
@@ -802,7 +779,7 @@ export default async function DashboardPage() {
                   {PAYMENT_METHOD_LABELS[row.method ?? ""] ?? row.method ?? "Other"}
                 </span>
                 <span className="text-sm font-semibold text-slate-800">
-                  {toCurrencyDecimal(Number(row._sum.amount || 0))}
+                  {toCurrencyDecimal(Number(row._sum.amount || 0) - Number(row._sum.returnedAmount || 0))}
                 </span>
               </div>
             ))}
@@ -908,7 +885,7 @@ export default async function DashboardPage() {
             ) : recentTimelineEvents.map((row) => (
               <li key={row.id} className="rounded-lg bg-slate-50 px-3 py-2">
                 <Link href={`/members/${row.memberId}`} className="font-semibold text-emerald-700 hover:underline">{row.title}</Link>
-                <p className="text-slate-600">{row.member.firstName} {row.member.lastName} · {toDisplayDate(row.occurredAt)}</p>
+                <p className="text-slate-600">{row.member.firstName} {row.member.lastName} · {(isDayEvent(row.eventType) ? formatDate : formatMomentDate)(row.occurredAt, timeZone)}</p>
               </li>
             ))}
           </ul>
@@ -921,7 +898,7 @@ export default async function DashboardPage() {
             ) : upcomingMeetings.map((row) => (
               <li key={row.id} className="rounded-lg bg-slate-50 px-3 py-2">
                 <Link href={`/meetings/${row.id}`} className="font-semibold text-emerald-700 hover:underline">{row.title}</Link>
-                <p className="text-slate-600">{toDisplayDate(row.meetingDate)}</p>
+                <p className="text-slate-600">{formatMomentDate(row.meetingDate, timeZone)}</p>
               </li>
             ))}
           </ul>

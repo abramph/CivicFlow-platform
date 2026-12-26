@@ -15,6 +15,7 @@ import { ManualAssignVolunteerForm } from "@/components/labs/pta/ManualAssignVol
 import { SignupAttendanceControls } from "@/components/labs/pta/SignupAttendanceControls";
 import { formatDateTime } from "@/lib/formatting";
 import { canDeleteShift, canCancelShift, canRemoveSignup } from "@/lib/labs/pta/volunteer-ui-rules";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const OPPORTUNITY_STATUS_TONE: Record<string, string> = {
   DRAFT: "unknown",
@@ -39,6 +40,7 @@ const SIGNUP_STATUS_TONE: Record<string, string> = {
 export default async function PtaVolunteerOpportunityDetailPage({ params }: { params: Promise<{ opportunityId: string }> }) {
   const { opportunityId } = await params;
   const { organizationId, access, can } = await getPtaPageGate("pta:volunteers:manage");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -71,11 +73,11 @@ export default async function PtaVolunteerOpportunityDetailPage({ params }: { pa
           {opportunity.event ? (
             <span className="text-sm text-slate-600">
               Event: <Link href={`/events/${opportunity.event.id}`} className="text-emerald-700 hover:underline">{opportunity.event.title}</Link>
-              {opportunity.event.startAt ? ` (${formatDateTime(opportunity.event.startAt)})` : ""}
+              {opportunity.event.startAt ? ` (${formatDateTime(opportunity.event.startAt, timeZone)})` : ""}
             </span>
           ) : null}
-          {opportunity.signupDeadline ? <span className="text-sm text-slate-600">Signup deadline: {formatDateTime(opportunity.signupDeadline)}</span> : null}
-          {opportunity.cancellationDeadline ? <span className="text-sm text-slate-600">Cancellation deadline: {formatDateTime(opportunity.cancellationDeadline)}</span> : null}
+          {opportunity.signupDeadline ? <span className="text-sm text-slate-600">Signup deadline: {formatDateTime(opportunity.signupDeadline, timeZone)}</span> : null}
+          {opportunity.cancellationDeadline ? <span className="text-sm text-slate-600">Cancellation deadline: {formatDateTime(opportunity.cancellationDeadline, timeZone)}</span> : null}
         </div>
         {opportunity.instructions ? <p className="mb-3 text-sm text-slate-700">Instructions: {opportunity.instructions}</p> : null}
         <div className="flex flex-wrap items-center gap-2">

@@ -2,9 +2,11 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatText } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function AuditLogsPage() {
   const { organizationId } = await requirePermission("audit_logs:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const rows = await prisma.auditEvent.findMany({
     where: { organizationId },
     orderBy: { createdAt: "desc" },
@@ -50,7 +52,7 @@ export default async function AuditLogsPage() {
               ) : (
                 rows.map((row) => (
                   <tr key={row.id} className="border-t border-slate-100">
-                    <td className="px-4 py-3 text-slate-900">{formatDateTime(row.createdAt)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatDateTime(row.createdAt, timeZone)}</td>
                     <td className="px-4 py-3 text-slate-900">{row.action}</td>
                     <td className="px-4 py-3 text-slate-900">{row.resource}</td>
                     <td className="px-4 py-3 text-slate-900">{formatText(row.resourceId, "—")}</td>

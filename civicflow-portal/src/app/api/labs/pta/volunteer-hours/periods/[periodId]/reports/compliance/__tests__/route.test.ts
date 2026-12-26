@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * the same class of gap FC-3 fixed for Report A.
  */
 
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 const requireVolunteerHoursAccess = vi.fn();
 vi.mock("@/lib/labs/pta/volunteer-hours/guard", () => ({
   requireVolunteerHoursAccess: (...a: unknown[]) => requireVolunteerHoursAccess(...a),

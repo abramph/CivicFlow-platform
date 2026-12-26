@@ -109,12 +109,14 @@ describe("POST /api/billing/checkout — server-authoritative plan resolution", 
     expect(createCheckoutSession).not.toHaveBeenCalled();
   });
 
-  it("refuses when the org is already on the resolved plan", async () => {
+  it("lets an organization whose subscription ended subscribe again to the plan still on record", async () => {
+    // No subscription is running (the findFirst mock finds none); the plan
+    // field still names the plan that ended. That must not block recovery.
     findUniqueOrganization.mockResolvedValue({ name: "Org", email: "a@b.com", plan: "pta_monthly", primaryVertical: "PTA" });
 
     const res = await POST(buildRequest({ interval: "month" }));
-    expect(res.status).toBe(400);
-    expect(createCheckoutSession).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(createCheckoutSession).toHaveBeenCalledTimes(1);
   });
 
   it("404s for an organization that doesn't exist", async () => {

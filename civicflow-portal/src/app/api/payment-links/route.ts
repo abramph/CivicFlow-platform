@@ -1,10 +1,13 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { assertCardDuesAllowed } from "@/lib/card-dues";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
-import { parseJsonBody, ValidationError, z } from "@/lib/validation";
+import { dayText, parseJsonBody, ValidationError, z } from "@/lib/validation";
 import type { PaymentLinkType } from "@prisma/client";
+import { expiryFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const optionalTextField = (maxLength: number) =>
   z.union([z.string().trim().max(maxLength), z.literal(""), z.null()]).optional();
@@ -17,7 +20,7 @@ const createPaymentLinkSchema = z.object({
   minAmount: z.number().positive().nullable().optional(),
   campaignId: z.string().trim().min(1).nullable().optional(),
   eventId: z.string().trim().min(1).nullable().optional(),
-  expiresAt: z.union([z.string().datetime(), z.literal(""), z.null()]).optional(),
+  expiresAt: z.union([dayText, z.literal(""), z.null()]).optional(),
   paymentMethodConfigIds: z.array(z.string().trim().min(1)).min(1, "Select at least one payment method."),
 });
 
@@ -93,6 +96,8 @@ export async function POST(request: Request) {
       throw new ValidationError("One or more selected payment methods are invalid or inactive.");
     }
 
+    if (input.linkType === "DUES" && methodConfigs.some((config) => config.method === "STRIPE")) await assertCardDuesAllowed(organizationId);
+
     let slug = generateSlug(input.title);
     // Retry once on the unlikely collision
     const existing = await prisma.paymentLink.findUnique({ where: { slug } });
@@ -109,7 +114,7 @@ export async function POST(request: Request) {
         minAmount: input.minAmount ?? null,
         campaignId: input.campaignId ?? null,
         eventId: input.eventId ?? null,
-        expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+        expiresAt: input.expiresAt ? expiryFromInput(input.expiresAt, await getOrganizationTimeZone(organizationId)) : null,
         createdByUserId: session.userId,
         methods: {
           create: methodConfigs.map((config) => ({ paymentMethodConfigId: config.id })),

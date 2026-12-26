@@ -11,7 +11,7 @@ export async function GET(request: Request) {
     const organizationId = searchParams.get("org") ?? "";
     const memberSession = await requireMemberWebSession(organizationId);
     const yearParam = Number(searchParams.get("year"));
-    const year = Number.isInteger(yearParam) && yearParam > 2000 ? yearParam : new Date().getFullYear();
+    const year = Number.isInteger(yearParam) && yearParam > 2000 ? yearParam : undefined;
 
     if (!memberSession.memberId) return Response.json({ ok: true, data: { visibility: "NONE" } });
     const view = await getMyHouseholdGiving(memberSession.organizationId, memberSession.memberId, year);

@@ -44,7 +44,7 @@ export async function GET(request: Request) {
         where: { organizationId, memberId },
         orderBy: [{ paymentDate: "desc" }],
         take: 20,
-        select: { id: true, amount: true, paymentDate: true, method: true, reference: true, duesChargeId: true },
+        select: { id: true, amount: true, returnedAmount: true, voidedAt: true, paymentDate: true, method: true, reference: true, duesChargeId: true },
       }),
       prisma.duesAdjustment.findMany({
         where: { organizationId, memberId },

@@ -15,6 +15,7 @@ vi.mock("@/lib/member-standing", async (original) => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     ptaVolunteerSignup: {
       findMany: (...a: unknown[]) => findManySignups(...a),
       update: (...a: unknown[]) => updateSignup(...a),

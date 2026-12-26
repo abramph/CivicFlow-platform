@@ -16,14 +16,23 @@ const findFirstOrgMember = vi.fn();
 const findFirstDuesCharge = vi.fn();
 const createDuesAdjustment = vi.fn();
 const updateDuesCharge = vi.fn();
+let lastCharge: unknown = null;
+let saved: unknown[] = [];
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },
-    duesCharge: { findFirst: (...args: unknown[]) => findFirstDuesCharge(...args) },
+    duesCharge: { findFirst: async (...args: unknown[]) => (lastCharge = await findFirstDuesCharge(...args)) },
     $transaction: (fn: (tx: unknown) => unknown) =>
       fn({
-        duesAdjustment: { create: (...args: unknown[]) => createDuesAdjustment(...args) },
-        duesCharge: { update: (...args: unknown[]) => updateDuesCharge(...args) },
+        duesAdjustment: {
+          create: (args: { data: unknown }) => {
+            saved.push(args.data);
+            return createDuesAdjustment(args);
+          },
+        },
+        $executeRaw: async () => 0,
+        $queryRaw: async () => (lastCharge ? [{ id: (lastCharge as { id: string }).id }] : []),
+        duesCharge: { findFirstOrThrow: async () => ({ ...(lastCharge as { adjustments: unknown[] }), adjustments: [...(lastCharge as { adjustments: unknown[] }).adjustments, ...saved] }), update: (...args: unknown[]) => updateDuesCharge(...args) },
       }),
   },
 }));
@@ -55,6 +64,7 @@ describe("POST /api/dues/adjustments", () => {
     findFirstDuesCharge.mockReset();
     createDuesAdjustment.mockReset().mockResolvedValue({ id: "adj-1", adjustmentType: "WAIVER", amount: 60 });
     updateDuesCharge.mockReset();
+    saved = [];
   });
 
   it("404s when the member doesn't belong to the caller's organization", async () => {
@@ -127,7 +137,7 @@ describe("POST /api/dues/adjustments", () => {
     const response = await POST(postRequest({ ...validBody, amount: 10, duesChargeId: "charge-1" }));
 
     expect(response.status).toBe(201);
-    expect(updateDuesCharge).toHaveBeenCalledWith({ where: { id: "charge-1" }, data: { status: "PENDING" } });
+    expect(updateDuesCharge).not.toHaveBeenCalled();
   });
 
   it("creates an adjustment with no linked charge when duesChargeId is omitted", async () => {

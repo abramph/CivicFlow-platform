@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { assertCardDuesAllowed } from "@/lib/card-dues";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
@@ -47,6 +48,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     if (link.expiresAt && link.expiresAt < new Date()) {
       return Response.json({ ok: false, error: "This payment link has expired" }, { status: 410 });
     }
+
+    // Links given out before dues stopped being payable by card.
+    if (link.linkType === "DUES") await assertCardDuesAllowed(link.organizationId);
 
     // LAUNCH-BLOCKER subscription gate: a billing-inactive organization
     // must not keep accepting money through the platform, even though this

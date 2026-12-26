@@ -9,7 +9,8 @@ import { DismissSetupBannerButton } from "@/components/app/DismissSetupBannerBut
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { EmptyState } from "@/components/admin/OperationsUI";
 import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
-import { formatDateTime } from "@/lib/formatting";
+import { formatDate, formatDateTime, formatMomentDate, wallClockInputValue } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 function centsToDollars(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
@@ -23,6 +24,7 @@ function greetingForHour(hour: number): string {
 
 export default async function PtaDashboardPage() {
   const { organizationId, session, access, can } = await getPtaPageGate("pta:analytics:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -48,7 +50,7 @@ export default async function PtaDashboardPage() {
     getPtaDashboardMetrics(organizationId, profile.currentSchoolYear),
     getPtaDashboardV2(organizationId, profile.currentSchoolYear, { userId: session.userId, can }),
   ]);
-  const greeting = `${greetingForHour(new Date().getHours())}${v2.greetingName ? `, ${v2.greetingName}` : ""}`;
+  const greeting = `${greetingForHour(Number(wallClockInputValue(new Date(), timeZone).slice(11, 13)))}${v2.greetingName ? `, ${v2.greetingName}` : ""}`;
 
   // Parity fix: the generic (portal)/dashboard, /settings/dues, and HOA/Union
   // dashboards all show an ongoing "Finish organization setup" nag banner
@@ -124,7 +126,7 @@ export default async function PtaDashboardPage() {
             {v2.upcoming.map((item) => (
               <li key={`${item.kind}-${item.label}-${item.date.toISOString()}`}>
                 <span className="font-semibold">
-                  {item.date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                  {(item.kind === "DEADLINE" ? formatDate : formatMomentDate)(item.date, timeZone, undefined, { month: "short", day: "numeric" })}
                 </span>{" "}
                 — {item.label}
                 <span className="ml-2 text-xs uppercase tracking-wide text-slate-400">{item.kind.toLowerCase()}</span>
@@ -213,7 +215,7 @@ export default async function PtaDashboardPage() {
       <SectionCard title="Governance">
         <div className="grid gap-4 md:grid-cols-4">
           <StatCard label="Announcements (30d)" value={metrics.recentAnnouncementsCount} />
-          <StatCard label="Upcoming meeting" value={metrics.upcomingMeetingTitle ?? "None scheduled"} helper={metrics.upcomingMeetingDate ? formatDateTime(metrics.upcomingMeetingDate) : undefined} />
+          <StatCard label="Upcoming meeting" value={metrics.upcomingMeetingTitle ?? "None scheduled"} helper={metrics.upcomingMeetingDate ? formatDateTime(metrics.upcomingMeetingDate, timeZone) : undefined} />
           <StatCard label="Recently approved minutes" value={metrics.recentlyApprovedMinutesCount} />
           <StatCard label="Teachers on file" value={metrics.teachersCount} />
         </div>

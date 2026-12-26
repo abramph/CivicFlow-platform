@@ -2,6 +2,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guard";
 import { buildFamilyAgreementStatusReportData } from "@/lib/labs/pta/volunteer-hours/reports/family-agreement-status";
 import { parseVolunteerReportFilters, resolveGeneratedByName } from "@/lib/labs/pta/volunteer-hours/reports/shared";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** GET — Report H: Family Agreement Status Report, on-screen JSON.
  * Ordinary pta:volunteer-reports:view/"reports" capability gate — this
@@ -14,7 +15,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ peri
     const { organizationId, session } = await requireVolunteerHoursAccess("pta:volunteer-reports:view", "reports");
     const { periodId } = await params;
     const url = new URL(request.url);
-    const filters = parseVolunteerReportFilters(url, periodId);
+    const filters = parseVolunteerReportFilters(url, periodId, await getOrganizationTimeZone(organizationId));
     const generatedByName = await resolveGeneratedByName(session.userId);
     const data = await buildFamilyAgreementStatusReportData(organizationId, filters, generatedByName);
     return Response.json({ ok: true, data });

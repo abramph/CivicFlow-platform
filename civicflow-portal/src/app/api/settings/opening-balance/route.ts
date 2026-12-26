@@ -3,6 +3,8 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { parseJsonBody, z, ValidationError } from "@/lib/validation";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const schema = z.object({
   amountCents: z.number().int().min(0),
@@ -20,7 +22,7 @@ export async function GET() {
       ok: true,
       data: {
         amountCents: settings?.openingBalanceCents ?? 0,
-        date: settings?.openingBalanceDate?.toISOString().slice(0, 10) ?? null,
+        date: calendarDay(settings?.openingBalanceDate, await getOrganizationTimeZone(organizationId)) || null,
       },
     });
   });

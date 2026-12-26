@@ -2,14 +2,17 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 
 const METHODS = ["CASH", "CHECK", "ZELLE", "CASH_APP", "VENMO", "PAYPAL", "OTHER"] as const;
 
 export function PtaReportPaymentForm({ duesChargeId }: { duesChargeId: string }) {
   const router = useRouter();
+  const timeZone = useTimeZone();
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<(typeof METHODS)[number]>("CASH");
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentDate, setPaymentDate] = useState(todayIn(timeZone));
   const [note, setNote] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +66,7 @@ export function PtaReportPaymentForm({ duesChargeId }: { duesChargeId: string })
         </label>
         <label className="space-y-1 text-xs font-medium text-slate-700">
           <span>Payment date</span>
-          <input value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} type="date" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+          <input value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} type="date" max={method === "CHECK" ? undefined : todayIn(timeZone)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
         </label>
       </div>
       <label className="block space-y-1 text-xs font-medium text-slate-700">

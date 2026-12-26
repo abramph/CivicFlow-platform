@@ -5,6 +5,7 @@ import { withUpload } from "@/lib/uploads/read-upload";
 import { requireMobileAuth, requireMobileMembership } from "@/lib/mobile-auth";
 import { createPaymentReportAndNotify, DUES_PAYMENT_METHODS } from "@/lib/payment-reports";
 import { PAYMENT_REPORT_CATEGORIES } from "@/lib/payment-report-categories";
+import { phonePaymentDay, recordCorrection } from "@/lib/payments/legacy-phone-date";
 import { prisma } from "@/lib/prisma";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { buildSafeObjectKey, uploadBufferToSpaces } from "@/lib/storage";
@@ -66,17 +67,21 @@ export async function POST(request: Request) {
         : "MEMBERSHIP_DUES";
       const duesChargeId = textValue(formData.get("duesChargeId")) || null;
 
+      // A check may carry a later day on purpose, so its day is never corrected.
+      const day = paymentMethod === "CHECK" ? { date: paymentDate, correction: null } : await phonePaymentDay(request, verifiedOrgId, paymentDate);
       const report = await createPaymentReportAndNotify({
         organizationId: verifiedOrgId,
         memberId,
         amount,
         paymentMethod: paymentMethod as (typeof DUES_PAYMENT_METHODS)[number],
-        paymentDate,
+        paymentDate: day.date,
         referenceNumber,
         note,
         category,
         duesChargeId,
       });
+
+      await recordCorrection(day, { organizationId: verifiedOrgId, actorUserId: caller, entityType: "payment_report", entityId: report.id });
 
       if (receipt instanceof File && receipt.size > 0) {
         if (receipt.size > maxAttachmentBytes) {

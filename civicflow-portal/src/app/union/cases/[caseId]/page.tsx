@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { PERMISSIONS } from "@/lib/rbac";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { Breadcrumbs, StatusPill } from "@/components/admin/OperationsUI";
-import { formatDateTime } from "@/lib/formatting";
+import { formatDate, formatDateTime } from "@/lib/formatting";
 import {
   UnionCaseAssignForm,
   UnionCaseTransitionActions,
@@ -14,6 +14,7 @@ import {
   UnionCaseDeadlineForm,
   UnionCaseDeadlineCompleteButton,
 } from "@/components/union/UnionCaseActions";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_LABELS: Record<string, string> = {
   NEW: "New",
@@ -32,6 +33,7 @@ function memberLabel(m: { firstName: string; lastName: string } | null) {
 
 export default async function UnionCaseDetailPage({ params }: { params: Promise<{ caseId: string }> }) {
   const { organizationId, can } = await getUnionCasesPageGate(PERMISSIONS.UNION_CASES_READ);
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const { caseId } = await params;
   const canReadInternal = canReadUnionCaseInternal(can);
   const unionCase = await getUnionCaseDetail(organizationId, caseId, { includeInternal: canReadInternal });
@@ -57,7 +59,7 @@ export default async function UnionCaseDetailPage({ params }: { params: Promise<
       <Breadcrumbs items={[{ href: "/union/cases", label: "Union Case Center" }, { label: `UC-${unionCase.caseNumber}` }]} />
       <PageHeader
         title={unionCase.title}
-        description={`UC-${unionCase.caseNumber} · ${memberLabel(unionCase.member)} · ${unionCase.caseType} · Opened ${formatDateTime(unionCase.openedAt)}`}
+        description={`UC-${unionCase.caseNumber} · ${memberLabel(unionCase.member)} · ${unionCase.caseType} · Opened ${formatDateTime(unionCase.openedAt, timeZone)}`}
       />
 
       <SectionCard title="Status">
@@ -66,9 +68,9 @@ export default async function UnionCaseDetailPage({ params }: { params: Promise<
           <span className="text-sm text-slate-700">Assigned to: {memberLabel(unionCase.assignedTo)}</span>
           {unionCase.isFormalGrievance ? <span className="text-sm font-semibold text-amber-800">Formal grievance</span> : null}
           {unionCase.representationRequested ? <span className="text-sm text-slate-700">Representation requested</span> : null}
-          {unionCase.incidentDate ? <span className="text-sm text-slate-700">Incident {formatDateTime(unionCase.incidentDate)}</span> : null}
-          {unionCase.resolvedAt ? <span className="text-sm text-slate-700">Resolved {formatDateTime(unionCase.resolvedAt)}</span> : null}
-          {unionCase.closedAt ? <span className="text-sm text-slate-700">Closed {formatDateTime(unionCase.closedAt)}</span> : null}
+          {unionCase.incidentDate ? <span className="text-sm text-slate-700">Incident {formatDate(unionCase.incidentDate, timeZone)}</span> : null}
+          {unionCase.resolvedAt ? <span className="text-sm text-slate-700">Resolved {formatDateTime(unionCase.resolvedAt, timeZone)}</span> : null}
+          {unionCase.closedAt ? <span className="text-sm text-slate-700">Closed {formatDateTime(unionCase.closedAt, timeZone)}</span> : null}
         </div>
         <p className="mt-3 text-sm leading-6 text-slate-700">{unionCase.description}</p>
         {unionCase.resolutionSummary ? (
@@ -106,7 +108,7 @@ export default async function UnionCaseDetailPage({ params }: { params: Promise<
             {unionCase.comments.map((c) => (
               <li key={c.id} className="rounded-lg border border-slate-200 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  {c.isPrivate ? "Internal (union staff only)" : "Visible to member"} · {formatDateTime(c.createdAt)}
+                  {c.isPrivate ? "Internal (union staff only)" : "Visible to member"} · {formatDateTime(c.createdAt, timeZone)}
                 </p>
                 <p className="mt-1 text-sm text-slate-800">{c.body}</p>
               </li>
@@ -140,7 +142,7 @@ export default async function UnionCaseDetailPage({ params }: { params: Promise<
             {unionCase.deadlines.map((d) => (
               <li key={d.id} className="flex items-center justify-between text-sm">
                 <span className={d.completedAt ? "text-slate-500 line-through" : !d.completedAt && d.dueAt < new Date() ? "font-semibold text-red-700" : "text-slate-800"}>
-                  {d.deadlineType} — {formatDateTime(d.dueAt)}
+                  {d.deadlineType} — {formatDateTime(d.dueAt, timeZone)}
                   {d.description ? ` — ${d.description}` : ""}
                 </span>
                 {canDeadlinesManage && !d.completedAt ? <UnionCaseDeadlineCompleteButton caseId={unionCase.id} deadlineId={d.id} /> : null}
@@ -160,7 +162,7 @@ export default async function UnionCaseDetailPage({ params }: { params: Promise<
                 <strong>{STATUS_LABELS[h.toStatus] ?? h.toStatus}</strong>
                 {h.notes ? <span className="text-slate-500"> — {h.notes}</span> : null}
               </span>
-              <span className="text-slate-500">{formatDateTime(h.createdAt)}</span>
+              <span className="text-slate-500">{formatDateTime(h.createdAt, timeZone)}</span>
             </li>
           ))}
         </ul>

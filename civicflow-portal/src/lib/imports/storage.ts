@@ -40,6 +40,6 @@ export const IMPORT_SOURCE_RETENTION_DAYS = 30;
 
 export function computeImportRetentionDate(uploadedAt: Date): Date {
   const deletionDate = new Date(uploadedAt);
-  deletionDate.setDate(deletionDate.getDate() + IMPORT_SOURCE_RETENTION_DAYS);
+  deletionDate.setUTCDate(deletionDate.getUTCDate() + IMPORT_SOURCE_RETENTION_DAYS);
   return deletionDate;
 }

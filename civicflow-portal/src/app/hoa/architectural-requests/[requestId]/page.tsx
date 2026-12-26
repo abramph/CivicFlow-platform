@@ -4,8 +4,9 @@ import { getArchitecturalRequestDetail } from "@/lib/hoa/architectural-requests"
 import { PERMISSIONS } from "@/lib/rbac";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { Breadcrumbs, StatusPill } from "@/components/admin/OperationsUI";
-import { formatDateTime } from "@/lib/formatting";
+import { formatDate, formatDateTime } from "@/lib/formatting";
 import { ArchitecturalRequestActions, ArchitecturalRequestCommentForm } from "@/components/hoa/ArchitecturalRequestActions";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: "Draft",
@@ -27,6 +28,7 @@ function propertyLabel(p: { addressLine1: string; unitLabel: string | null; disp
 
 export default async function ArchitecturalRequestDetailPage({ params }: { params: Promise<{ requestId: string }> }) {
   const { organizationId, access, can } = await getArchitecturalRequestsPageGate(PERMISSIONS.HOA_ARCHITECTURAL_REQUESTS_READ);
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -45,7 +47,7 @@ export default async function ArchitecturalRequestDetailPage({ params }: { param
       <PageHeader
         title={request.title}
         description={`AR-${request.requestNumber} · ${propertyLabel(request.property)} · ${request.category} · Submitted ${
-          request.submittedAt ? formatDateTime(request.submittedAt) : "not yet submitted"
+          request.submittedAt ? formatDateTime(request.submittedAt, timeZone) : "not yet submitted"
         }`}
         actions={[{ href: `/hoa/properties/${request.property.id}`, label: "View property" }]}
       />
@@ -53,9 +55,9 @@ export default async function ArchitecturalRequestDetailPage({ params }: { param
       <SectionCard title="Status">
         <div className="flex flex-wrap items-center gap-4">
           <StatusPill status={request.status.toLowerCase()} label={STATUS_LABELS[request.status] ?? request.status} />
-          {request.proposedStartDate ? <span className="text-sm text-slate-700">Proposed start {formatDateTime(request.proposedStartDate)}</span> : null}
-          {request.decidedAt ? <span className="text-sm text-slate-700">Decided {formatDateTime(request.decidedAt)}</span> : null}
-          {request.expirationDate ? <span className="text-sm text-slate-700">Expires {formatDateTime(request.expirationDate)}</span> : null}
+          {request.proposedStartDate ? <span className="text-sm text-slate-700">Proposed start {formatDate(request.proposedStartDate, timeZone)}</span> : null}
+          {request.decidedAt ? <span className="text-sm text-slate-700">Decided {formatDateTime(request.decidedAt, timeZone)}</span> : null}
+          {request.expirationDate ? <span className="text-sm text-slate-700">Expires {formatDate(request.expirationDate, timeZone)}</span> : null}
         </div>
         <p className="mt-3 text-sm leading-6 text-slate-700">{request.projectDescription}</p>
         {request.decisionSummary ? (
@@ -91,7 +93,7 @@ export default async function ArchitecturalRequestDetailPage({ params }: { param
             {request.comments.map((c) => (
               <li key={c.id} className="rounded-lg border border-slate-200 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  {c.isPrivate ? "Private (board/committee-only)" : "Visible to resident"} · {formatDateTime(c.createdAt)}
+                  {c.isPrivate ? "Private (board/committee-only)" : "Visible to resident"} · {formatDateTime(c.createdAt, timeZone)}
                 </p>
                 <p className="mt-1 text-sm text-slate-800">{c.body}</p>
               </li>
@@ -110,7 +112,7 @@ export default async function ArchitecturalRequestDetailPage({ params }: { param
                 <strong>{STATUS_LABELS[h.toStatus] ?? h.toStatus}</strong>
                 {h.notes ? <span className="text-slate-500"> — {h.notes}</span> : null}
               </span>
-              <span className="text-slate-500">{formatDateTime(h.createdAt)}</span>
+              <span className="text-slate-500">{formatDateTime(h.createdAt, timeZone)}</span>
             </li>
           ))}
         </ul>

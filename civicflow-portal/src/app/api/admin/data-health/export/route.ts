@@ -2,9 +2,10 @@ import { requireSuperAdmin } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { csvCell } from "@/lib/csv-safety";
 import { getDataHealthFindings } from "@/lib/platform-operations/data-health";
+import { PLATFORM_TIME_ZONE, todayIn } from "@/lib/calendar-dates";
 
 function exportDateStamp() {
-  return new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  return todayIn(PLATFORM_TIME_ZONE).replace(/-/g, "");
 }
 
 /** GET: CSV export of every current data-health finding, across every organization. Read-only — this route never modifies data, mirroring the tool's own "detect, never repair" rule. */

@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 import {
   classNames,
   fieldClassName,
@@ -65,11 +67,12 @@ export function DuesChargesManager({
   canWrite: boolean;
 }) {
   const router = useRouter();
+  const timeZone = useTimeZone();
   const [form, setForm] = useState({
     memberId: defaultMemberId,
     duesAccountId: "",
     amountDue: "",
-    dueDate: new Date().toISOString().slice(0, 10),
+    dueDate: todayIn(timeZone),
     notes: "",
   });
   const [saving, setSaving] = useState(false);
@@ -155,7 +158,7 @@ export function DuesChargesManager({
         memberId: defaultMemberId,
         duesAccountId: "",
         amountDue: "",
-        dueDate: new Date().toISOString().slice(0, 10),
+        dueDate: todayIn(timeZone),
         notes: "",
       });
     } catch (submitError) {
@@ -298,7 +301,7 @@ export function DuesChargesManager({
                     </Link>
                     {charge.notes ? <p className="mt-1 text-xs text-slate-700">{charge.notes}</p> : null}
                   </td>
-                  <td className="px-4 py-3 text-slate-900">{formatDate(charge.dueDate)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatDate(charge.dueDate, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(charge.status)}</td>
                   <td className="px-4 py-3 text-slate-900">{formatCurrency(charge.amountDue)}</td>
                   <td className="px-4 py-3 text-slate-900">{formatCurrency(charge.amountPaid)}</td>

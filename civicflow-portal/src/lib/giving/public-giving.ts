@@ -1,8 +1,13 @@
 import { prisma } from "@/lib/prisma";
+import { totalNetGifts } from "./gift-totals";
+import { giftMoneySelect, refundShown } from "./net-gift";
 import { FinanceError } from "@/lib/finance-errors";
+import { givingAllowedFor } from "@/lib/organization-modules";
 import { validateGivingRequest } from "./checkout";
 import { logGivingEvent } from "./telemetry";
 import { resolveCoverageSplit } from "./processing-cost-coverage";
+import { storedDayOf } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-J — the public giving page (docs/core-contributions-giving.md
@@ -20,9 +25,12 @@ import { resolveCoverageSplit } from "./processing-cost-coverage";
 export async function getPublicGivingPage(slug: string) {
   const organization = await prisma.organization.findUnique({
     where: { slug },
-    select: { id: true, name: true, logoUrl: true },
+    select: { id: true, name: true, logoUrl: true, primaryVertical: true },
   });
   if (!organization) return null;
+  // Giving is a church module (src/lib/organization-modules.ts): no public
+  // giving page for any other organization type.
+  if (!givingAllowedFor(organization.primaryVertical)) return null;
   const settings = await prisma.orgSettings.findUnique({
     where: { organizationId: organization.id },
     select: {
@@ -70,16 +78,13 @@ export async function getPublicGivingPage(slug: string) {
 
   const campaignProgress = await Promise.all(
     campaigns.map(async (campaign) => {
-      const raised = await prisma.contribution.aggregate({
-        where: { organizationId: organization.id, campaignId: campaign.id, voidedAt: null },
-        _sum: { amount: true },
-      });
+      const raised = await totalNetGifts({ organizationId: organization.id, campaignId: campaign.id, voidedAt: null });
       return {
         id: campaign.id,
         name: campaign.name,
         description: campaign.description,
         goal: campaign.goal !== null ? Number(campaign.goal) : null,
-        raised: Number(raised._sum.amount ?? 0),
+        raised,
         endDate: campaign.endDate,
       };
     })
@@ -111,8 +116,11 @@ export async function getPublicGivingPage(slug: string) {
  * on any), then the shared giving validation PLUS fund.isPublic — a
  * non-public fund 404s without confirming it exists. */
 export async function validatePublicGivingRequest(input: { slug: string; fundId: string; amount: number }) {
-  const organization = await prisma.organization.findUnique({ where: { slug: input.slug }, select: { id: true } });
-  if (!organization) throw new FinanceError("Page not found.", 404);
+  const organization = await prisma.organization.findUnique({
+    where: { slug: input.slug },
+    select: { id: true, primaryVertical: true },
+  });
+  if (!organization || !givingAllowedFor(organization.primaryVertical)) throw new FinanceError("Page not found.", 404);
   const settings = await prisma.orgSettings.findUnique({
     where: { organizationId: organization.id },
     select: { contributionsEnabled: true, publicGivingEnabled: true },
@@ -147,6 +155,8 @@ export interface RecordPublicGivingInput {
    * see the identical field on RecordGivingInput for the full rationale. */
   baseAmountCents?: number | null;
   coverageAmountCents?: number | null;
+  /** When the money was paid (Stripe's own time); now, when it isn't known. */
+  paidAt?: Date | null;
 }
 
 export type RecordPublicGivingResult =
@@ -190,6 +200,7 @@ export async function recordPublicGivingContribution(input: RecordPublicGivingIn
   const anonymityMode = input.anonymityMode === "PUBLICLY_ANONYMOUS" ? "PUBLICLY_ANONYMOUS" : "NONE";
 
   const { withContributionNumber } = await import("./contribution-numbers");
+  const timeZone = await getOrganizationTimeZone(input.organizationId);
   const contribution = await withContributionNumber(input.organizationId, (contributionNumber) =>
     prisma.contribution.create({
       data: {
@@ -200,7 +211,7 @@ export async function recordPublicGivingContribution(input: RecordPublicGivingIn
         processingCostCoverageAmount: coverageAmountCents > 0 ? coverageAmountCents / 100 : null,
         totalChargedAmount: input.amountTotalCents / 100,
         currency: input.currency.toUpperCase(),
-        contributionDate: new Date(),
+        contributionDate: storedDayOf(input.paidAt ?? new Date(), timeZone),
         paymentMethod: "STRIPE",
         source: "PUBLIC_PAGE",
         providerPaymentIntentId: reference,
@@ -244,7 +255,7 @@ export async function listGuestContributions(organizationId: string) {
     select: {
       id: true,
       contributionNumber: true,
-      amount: true,
+      ...giftMoneySelect,
       contributionDate: true,
       contributorName: true,
       guestEmail: true,
@@ -274,6 +285,8 @@ export async function listGuestContributions(organizationId: string) {
     id: row.id,
     contributionNumber: row.contributionNumber,
     amount: Number(row.amount),
+    refundedAmount: refundShown(row),
+    providerDisputeStatus: row.providerDisputeStatus,
     date: row.contributionDate,
     guestName: row.contributorName,
     guestEmail: row.guestEmail,

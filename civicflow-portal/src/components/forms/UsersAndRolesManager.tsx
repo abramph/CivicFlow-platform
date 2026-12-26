@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { classNames, fieldClassName, fieldErrorClassName } from "@/components/forms/formStyles";
 import { formatDateTime, formatText } from "@/lib/formatting";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const roleOptions = ["ORG_OWNER", "ORG_ADMIN", "FINANCE", "STAFF", "READ_ONLY"] as const;
 type RoleOption = (typeof roleOptions)[number];
@@ -50,6 +51,7 @@ export function UsersAndRolesManager({
    * src/app/settings/users/page.tsx's searchParams handling. */
   prefill?: { displayName?: string; email?: string; role?: string };
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const assignableRoleOptions = roleOptions.filter((option) => ROLE_RANK[option] <= (ROLE_RANK[actorRole] ?? -1));
   const defaultInviteRole = assignableRoleOptions.includes("STAFF")
@@ -325,7 +327,7 @@ export function UsersAndRolesManager({
               <tr key={membership.id} className="border-t border-slate-100">
                 <td className="px-4 py-3 text-slate-900">
                   <p className="font-semibold">{formatText(membership.user.displayName, "Unnamed user")}</p>
-                  <p className="text-xs text-slate-700">Account created {formatDateTime(membership.user.createdAt)}</p>
+                  <p className="text-xs text-slate-700">Account created {formatDateTime(membership.user.createdAt, timeZone)}</p>
                 </td>
                 <td className="px-4 py-3 text-slate-900">{membership.user.email}</td>
                 <td className="px-4 py-3 text-slate-900">
@@ -358,7 +360,7 @@ export function UsersAndRolesManager({
                     );
                   })()}
                 </td>
-                <td className="px-4 py-3 text-slate-900">{formatDateTime(membership.joinedAt)}</td>
+                <td className="px-4 py-3 text-slate-900">{formatDateTime(membership.joinedAt, timeZone)}</td>
                 <td className="px-4 py-3 text-slate-900">
                   {canManage ? (
                     <button

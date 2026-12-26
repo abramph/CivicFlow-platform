@@ -3,6 +3,8 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { csvRow } from "@/lib/csv-safety";
+import { formatDateTime, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Same permission as the roster (attendance:read) — an export is just the
@@ -34,6 +36,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       "Correction Reason",
       "Notes",
     ]);
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const lines = [header, ...rows.map((row) =>
       csvRow([
         row.member.firstName,
@@ -41,8 +44,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         row.member.email ?? "",
         row.attendanceStatus,
         row.method,
-        row.checkInTime ? row.checkInTime.toISOString() : "",
-        row.checkOutTime ? row.checkOutTime.toISOString() : "",
+        formatDateTime(row.checkInTime, timeZone, ""),
+        formatDateTime(row.checkOutTime, timeZone, ""),
         row.correctionReason ?? "",
         row.notes ?? "",
       ])
@@ -58,7 +61,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       metadata: { count: rows.length },
     });
 
-    const fileName = `unestra-attendance-${meeting.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
+    const fileName = `unestra-attendance-${meeting.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${todayIn(timeZone)}.csv`;
     return new Response(lines.join("\r\n"), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

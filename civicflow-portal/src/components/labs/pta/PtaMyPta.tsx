@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 const DOC_TYPE_LABELS: Record<string, string> = {
   BYLAWS: "Bylaws",
@@ -44,6 +46,7 @@ export function PtaMyPta({
   meetings: { title: string; date: string; location: string | null }[];
   myHandoff: MyHandoffView | null;
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -192,7 +195,7 @@ export function PtaMyPta({
             <ul className="mt-1 space-y-1 text-sm text-slate-800">
               {meetings.map((meeting) => (
                 <li key={`${meeting.title}-${meeting.date}`}>
-                  {new Date(meeting.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })} — {meeting.title}
+                  {formatMomentDate(meeting.date, timeZone, undefined, { month: "short", day: "numeric" })} — {meeting.title}
                   {meeting.location ? <span className="text-xs text-slate-500"> @ {meeting.location}</span> : null}
                 </li>
               ))}

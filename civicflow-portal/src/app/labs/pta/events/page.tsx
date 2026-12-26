@@ -5,6 +5,7 @@ import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { EmptyState } from "@/components/admin/OperationsUI";
 import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * Events themselves are the existing, unmodified base-platform Event model —
@@ -15,6 +16,7 @@ import { formatDateTime } from "@/lib/formatting";
  */
 export default async function PtaEventsPage() {
   const { organizationId, access } = await getPtaPageGate("pta:events:manage");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -52,7 +54,7 @@ export default async function PtaEventsPage() {
                     {e.title}
                   </Link>
                   <p className="text-slate-600">
-                    {e.startAt ? formatDateTime(e.startAt) : "No date set"}
+                    {e.startAt ? formatDateTime(e.startAt, timeZone) : "No date set"}
                     {e.location ? ` · ${e.location}` : ""}
                   </p>
                 </div>

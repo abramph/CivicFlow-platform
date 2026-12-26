@@ -26,6 +26,7 @@ const txClient = {
 };
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     paymentLinkOfflineReport: {
       findFirst: (...args: unknown[]) => findFirstReport(...args),
       updateMany: (...args: unknown[]) => updateManyReport(...args),
@@ -59,6 +60,8 @@ const pendingReport = {
   organizationId: "org-a",
   status: "pending",
   amount: 50,
+  // 8:30 pm on New Year's Eve in New Jersey, approved at some later time.
+  createdAt: new Date("2027-01-01T01:30:00.000Z"),
   payerName: "Jane Smith",
   payerEmail: "jane@example.com",
   referenceNumber: null,
@@ -110,7 +113,7 @@ describe("POST /api/admin/payment-link-reports/[id]/approve", () => {
     expect(body.ok).toBe(true);
     expect(createContribution).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ organizationId: "org-a", paymentMethod: "CHECK", amount: 50 }),
+        data: expect.objectContaining({ organizationId: "org-a", paymentMethod: "CHECK", amount: 50, contributionDate: new Date("2026-12-31T12:00:00.000Z") }),
       })
     );
     expect(updateManyReport).toHaveBeenCalledWith(

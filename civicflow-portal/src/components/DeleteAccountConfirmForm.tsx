@@ -1,7 +1,14 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
+
+type RecurringGift = { organizationName: string; fundName: string; amount: number; currency: string; frequency: string };
+
+function describeGift(gift: RecurringGift): string {
+  const amount = new Intl.NumberFormat("en-US", { style: "currency", currency: gift.currency || "USD" }).format(gift.amount);
+  return `${amount} ${gift.frequency.toLowerCase()} to ${gift.fundName} (${gift.organizationName})`;
+}
 
 /**
  * Token-gated final confirmation, reached from the emailed deletion link.
@@ -17,6 +24,38 @@ export function DeleteAccountConfirmForm({ token }: { token: string }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [blockedByOrganizations, setBlockedByOrganizations] = useState<{ id: string; name: string }[] | null>(null);
+  const [recurringGifts, setRecurringGifts] = useState<RecurringGift[]>([]);
+  const [cancelledGifts, setCancelledGifts] = useState<RecurringGift[]>([]);
+
+  // Before the person confirms: is deletion currently possible, and which
+  // recurring gifts will it cancel? Read-only; does not use up the link.
+  useEffect(() => {
+    let active = true;
+    fetch("/api/account/delete-preflight", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    })
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (!active) return;
+        if (!ok) {
+          setError(data.error || "This link is not valid. Please request a new one.");
+          return;
+        }
+        if (Array.isArray(data.blockedByOrganizations) && data.blockedByOrganizations.length > 0) {
+          setBlockedByOrganizations(data.blockedByOrganizations);
+        }
+        if (Array.isArray(data.recurringGifts)) setRecurringGifts(data.recurringGifts);
+      })
+      .catch(() => {
+        // The confirmation itself re-checks everything; a failed preview
+        // only means the details below are not shown.
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -40,10 +79,11 @@ export function DeleteAccountConfirmForm({ token }: { token: string }) {
         if (data.code === "SOLE_ORG_OWNER" && Array.isArray(data.blockedByOrganizations)) {
           setBlockedByOrganizations(data.blockedByOrganizations);
         }
-        setError(data.error || "Deletion failed. Please request a new link.");
+        setError(data.error || "Deletion failed. Please try again.");
         setSubmitting(false);
         return;
       }
+      if (Array.isArray(data.cancelledRecurringGifts)) setCancelledGifts(data.cancelledRecurringGifts);
       setDone(true);
     } catch {
       setError("Unable to connect. Please try again.");
@@ -57,6 +97,16 @@ export function DeleteAccountConfirmForm({ token }: { token: string }) {
         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-red-100 text-red-600 text-2xl">✓</div>
         <h1 className="text-xl font-bold text-slate-900">Account deleted</h1>
         <p className="mt-2 text-sm text-slate-600">Your account has been permanently deleted.</p>
+        {cancelledGifts.length > 0 ? (
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-left text-sm text-slate-700">
+            <p className="font-medium">These recurring gifts were cancelled. No further payments will be taken:</p>
+            <ul className="mt-1 list-disc pl-5">
+              {cancelledGifts.map((gift, index) => (
+                <li key={index}>{describeGift(gift)}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -65,8 +115,25 @@ export function DeleteAccountConfirmForm({ token }: { token: string }) {
     <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
       <h1 className="text-2xl font-bold text-slate-900">Confirm account deletion</h1>
       <p className="mt-1 text-sm text-slate-600">
-        This permanently deletes your login and profile. It does not delete any organization you belong to.
+        This permanently deletes your Unestra login and profile. It does not delete any organization you belong to,
+        and records the organization keeps about you (such as its member roster and past payments) stay with the
+        organization.
       </p>
+
+      {recurringGifts.length > 0 ? (
+        <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p className="font-medium">Deleting your account cancels these recurring gifts:</p>
+          <ul className="mt-1 list-disc pl-5">
+            {recurringGifts.map((gift, index) => (
+              <li key={index}>{describeGift(gift)}</li>
+            ))}
+          </ul>
+          <p className="mt-2">
+            No further payments will be taken. Payments already made are not refunded, and the organization keeps its
+            record of them.
+          </p>
+        </div>
+      ) : null}
 
       {blockedByOrganizations && blockedByOrganizations.length > 0 ? (
         <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -76,7 +143,12 @@ export function DeleteAccountConfirmForm({ token }: { token: string }) {
               <li key={org.id}>{org.name}</li>
             ))}
           </ul>
-          <p className="mt-2">Transfer ownership or promote another owner before deleting your account.</p>
+          <p className="mt-2">
+            Your account can&apos;t be deleted while you are the only owner. Sign in to the web portal, open Settings →
+            Users and give another person the Owner role, then come back to this page and confirm — nothing has been
+            deleted and this link stays valid until it expires. If nobody else can take over, or you want the
+            organization closed, contact support@getunestra.com.
+          </p>
         </div>
       ) : null}
 

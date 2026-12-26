@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { useTimeZone } from "@/components/OrganizationTime";
 import { fieldClassName } from "@/components/forms/formStyles";
 import { ReportRecipientSelector, type ReportRecipientSelectorValue } from "@/components/forms/ReportRecipientSelector";
 import { formatDateTime, formatEnumLabel } from "@/lib/formatting";
@@ -81,6 +82,7 @@ export function ReportsManager({
   pdfExportEnabled: boolean;
 }) {
   const router = useRouter();
+  const timeZone = useTimeZone();
   const [form, setForm] = useState({
     reportType: initial.reportType || "GENERAL_FINANCIAL",
     startDate: initial.startDate,
@@ -342,8 +344,8 @@ export function ReportsManager({
                 <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.reportType)}</td>
                 <td className="px-4 py-3 text-slate-900">{row.outputFormat.toUpperCase()}</td>
                 <td className="px-4 py-3 text-slate-900">{formatEnumLabel(row.status)}</td>
-                <td className="px-4 py-3 text-slate-900">{formatDateTime(row.requestedAt)}</td>
-                <td className="px-4 py-3 text-slate-900">{formatDateTime(row.completedAt)}</td>
+                <td className="px-4 py-3 text-slate-900">{formatDateTime(row.requestedAt, timeZone)}</td>
+                <td className="px-4 py-3 text-slate-900">{formatDateTime(row.completedAt, timeZone)}</td>
                 <td className="px-4 py-3 text-slate-900">
                   {row.attachmentId ? <a href={`/api/attachments/${row.attachmentId}/download`} className="text-emerald-700 hover:underline">Download</a> : "-"}
                 </td>

@@ -1,17 +1,20 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePermission } from "@/lib/auth-guards";
-import { ensureContributionsEnabled } from "@/lib/giving/module";
+import { FinanceError } from "@/lib/finance-errors";
+import { ensureContributionsEnabled, ensureGivingRecordsAccessible } from "@/lib/giving/module";
 import { generateHouseholdStatement, generateStatement, statementExceptions } from "@/lib/giving/statements";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, z } from "@/lib/validation";
+import { inDays, todayIn, yearDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /** GET /api/giving/statements?year= — admin list + §96 exception report. */
 export async function GET(request: Request) {
   return withApiErrorHandling(async () => {
     const { organizationId } = await requirePermission("contributions:statements:generate", "throw");
-    await ensureContributionsEnabled(organizationId);
+    await ensureGivingRecordsAccessible(organizationId);
     const { searchParams } = new URL(request.url);
-    const year = Number(searchParams.get("year")) || new Date().getFullYear();
+    const year = Number(searchParams.get("year")) || Number(todayIn(await getOrganizationTimeZone(organizationId)).slice(0, 4));
 
     const [statements, exceptions] = await Promise.all([
       prisma.contributionStatement.findMany({
@@ -33,6 +36,8 @@ export async function GET(request: Request) {
         exceptions,
         statements: statements.map((statement) => ({
           id: statement.id,
+          memberId: statement.memberId,
+          householdId: statement.householdId,
           subject: statement.household
             ? `${statement.household.name} (household)`
             : statement.member
@@ -57,6 +62,8 @@ const postSchema = z.object({
   memberId: z.string().max(64).nullable().optional(),
   householdId: z.string().max(64).nullable().optional(),
   reason: z.string().max(500).nullable().optional(),
+  /** Id of the statement being replaced, as shown in the list. */
+  replaces: z.string().max(64).nullable().optional(),
 });
 
 export async function POST(request: Request) {
@@ -72,6 +79,7 @@ export async function POST(request: Request) {
         householdId: input.householdId,
         year: input.year,
         reason: input.reason ?? null,
+        replacesId: input.replaces ?? null,
         ...actor,
       });
       return Response.json({ ok: true, data: { generated: 1, statementId: statement.id } }, { status: 201 });
@@ -86,6 +94,7 @@ export async function POST(request: Request) {
         subjectName: `${member.firstName} ${member.lastName}`.trim(),
         year: input.year,
         reason: input.reason ?? null,
+        replacesId: input.replaces ?? null,
         ...actor,
       });
       return Response.json({ ok: true, data: { generated: 1, statementId: statement.id } }, { status: 201 });
@@ -95,15 +104,14 @@ export async function POST(request: Request) {
 
     // Bulk: every member with eligible contributions in the year, skipping
     // subjects that already have a current statement (reissues are explicit).
-    const periodStart = new Date(Date.UTC(input.year, 0, 1));
-    const periodEnd = new Date(Date.UTC(input.year + 1, 0, 1));
+    const timeZone = await getOrganizationTimeZone(organizationId);
     const memberIds = await prisma.contribution.findMany({
       where: {
         organizationId,
         voidedAt: null,
         statementEligible: true,
         memberId: { not: null },
-        contributionDate: { gte: periodStart, lt: periodEnd },
+        ...inDays("contributionDate", ...yearDays(input.year), timeZone),
       },
       select: { memberId: true },
       distinct: ["memberId"],
@@ -123,13 +131,24 @@ export async function POST(request: Request) {
       }
       const member = await prisma.orgMember.findFirst({ where: { id: row.memberId!, organizationId } });
       if (!member) continue;
-      await generateStatement({
-        organizationId,
-        subject: { memberId: member.id, contributorUserId: member.userId },
-        subjectName: `${member.firstName} ${member.lastName}`.trim(),
-        year: input.year,
-        ...actor,
-      });
+      try {
+        await generateStatement({
+          organizationId,
+          subject: { memberId: member.id, contributorUserId: member.userId },
+          subjectName: `${member.firstName} ${member.lastName}`.trim(),
+          year: input.year,
+          ...actor,
+        });
+      } catch (error) {
+        // Everything this member gave was returned: there is nothing to state.
+        if (error instanceof FinanceError && error.status === 404) continue;
+        // Somebody issued this one meanwhile.
+        if (error instanceof FinanceError && error.status === 409) {
+          skipped += 1;
+          continue;
+        }
+        throw error;
+      }
       generated += 1;
     }
     return Response.json({ ok: true, data: { generated, skipped } }, { status: 201 });

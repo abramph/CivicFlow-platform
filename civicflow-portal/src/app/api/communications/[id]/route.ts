@@ -2,7 +2,9 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, z } from "@/lib/validation";
+import { momentFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const optionalId = z.union([z.string().min(1), z.literal(""), z.null()]).optional();
 const optionalText = (max: number) =>
@@ -19,8 +21,8 @@ const updateCommunicationSchema = z.object({
   body: optionalText(8000),
   outcome: optionalText(1000),
   followUpRequired: z.boolean().optional(),
-  followUpDate: z.union([z.string().datetime(), z.literal(""), z.null()]).optional(),
-  communicationDate: z.string().datetime().optional(),
+  followUpDate: z.union([momentText, z.literal(""), z.null()]).optional(),
+  communicationDate: momentText.optional(),
 });
 
 function text(value: string | null | undefined) {
@@ -48,6 +50,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const { session, organizationId } = await requirePermission("communications:write", "throw");
     const { id } = await params;
     const input = await parseJsonBody(request, updateCommunicationSchema);
+    const timeZone = await getOrganizationTimeZone(organizationId);
 
     const existing = await prisma.communicationLog.findFirst({ where: { id, organizationId } });
     if (!existing) return Response.json({ ok: false, error: "Communication not found" }, { status: 404 });
@@ -77,8 +80,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         ...(input.message !== undefined || input.body !== undefined ? { message: text(input.message ?? input.body) } : {}),
         ...(input.outcome !== undefined ? { outcome: text(input.outcome) } : {}),
         ...(input.followUpRequired !== undefined ? { followUpRequired: input.followUpRequired } : {}),
-        ...(input.followUpDate !== undefined ? { followUpDate: input.followUpDate ? new Date(input.followUpDate) : null } : {}),
-        ...(input.communicationDate !== undefined ? { communicationDate: new Date(input.communicationDate) } : {}),
+        ...(input.followUpDate !== undefined ? { followUpDate: input.followUpDate ? momentFromInput(input.followUpDate, timeZone) : null } : {}),
+        ...(input.communicationDate !== undefined ? { communicationDate: momentFromInput(input.communicationDate, timeZone) } : {}),
       },
     });
 

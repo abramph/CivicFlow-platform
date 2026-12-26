@@ -4,6 +4,7 @@ const findFirstContributionReceipt = vi.fn();
 const findFirstPaymentMethodConfig = vi.fn();
 const updateContributionReceipt = vi.fn();
 const createAttachment = vi.fn();
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     contributionReceipt: {

@@ -2,8 +2,9 @@ import { notFound } from "next/navigation";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { MemberConversationReplyForm } from "@/components/forms/MemberConversationReplyForm";
 import { formatDateTime } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MemberConversationThreadPage({
   params,
@@ -14,7 +15,7 @@ export default async function MemberConversationThreadPage({
 }) {
   const { id } = await params;
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -23,6 +24,7 @@ export default async function MemberConversationThreadPage({
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const conversation = await prisma.conversation.findFirst({
     where: { id, organizationId: memberSession.organizationId, participants: { some: { userId: memberSession.userId } } },
@@ -75,7 +77,7 @@ export default async function MemberConversationThreadPage({
                   ) : null}
                   <p className="whitespace-pre-wrap">{message.body}</p>
                   <p className={`mt-1 text-xs ${isMine ? "text-emerald-100" : "text-slate-400"}`}>
-                    {formatDateTime(message.createdAt)}
+                    {formatDateTime(message.createdAt, timeZone)}
                   </p>
                 </div>
               </div>

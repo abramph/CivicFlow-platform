@@ -1,7 +1,10 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { formatCurrency } from "@/lib/formatting";
+import { type GiftMoney, disputeShown, netGift, refundShown } from "@/lib/giving/net-gift";
 import { paymentMethodLabels } from "@/lib/payment-methods";
 import { buildSafeObjectKey, uploadBufferToSpaces } from "@/lib/storage";
 
@@ -11,6 +14,8 @@ type ReceiptPayload = {
   organizationContactLine: string | null;
   memberName?: string;
   amount: string;
+  /** What became of the money, when it was refunded or lost in a dispute before this file was made. */
+  returned: [string, string][];
   date: string;
   receiptNumber: string;
   paymentMethod?: string;
@@ -78,6 +83,7 @@ async function renderReceiptPdf(payload: ReceiptPayload): Promise<Buffer> {
     ["Receipt Number", payload.receiptNumber],
     ["Date", payload.date],
     ["Amount", payload.amount],
+    ...payload.returned,
     ["Received From", payload.memberName ?? "N/A"],
     ["Payment Method", payload.paymentMethod ?? "N/A"],
   ];
@@ -108,6 +114,17 @@ async function renderReceiptPdf(payload: ReceiptPayload): Promise<Buffer> {
   return Buffer.from(await pdf.save());
 }
 
+function returnedRows(gift: GiftMoney): [string, string][] {
+  const refunded = refundShown(gift);
+  const lost = disputeShown(gift.providerDisputeStatus) === "lost";
+  return [
+    ...(refunded !== null ? [["Refunded", formatCurrency(refunded)] as [string, string]] : []),
+    ...(lost ? [["Dispute", "Lost: the bank took the payment back"] as [string, string]] : []),
+    ...(refunded !== null || lost ? [["Amount Remaining", formatCurrency(netGift(gift))] as [string, string]] : []),
+  ];
+}
+
+/** Makes and stores the file. Whether it was e-mailed is recorded by sendReceiptToOwner, not here. */
 export async function generateAndStoreReceiptPdf(params: {
   organizationId: string;
   actorUserId?: string;
@@ -147,7 +164,8 @@ export async function generateAndStoreReceiptPdf(params: {
       ? `${receipt.member.firstName} ${receipt.member.lastName}`
       : undefined,
     amount: formatCurrency(receipt.contribution.amount),
-    date: receipt.contribution.contributionDate.toISOString().slice(0, 10),
+    returned: returnedRows(receipt.contribution),
+    date: calendarDay(receipt.contribution.contributionDate, await getOrganizationTimeZone(params.organizationId)),
     receiptNumber: receipt.receiptNumber,
     paymentMethod: receipt.contribution.paymentMethod
       ? methodConfig?.label ??
@@ -183,8 +201,6 @@ export async function generateAndStoreReceiptPdf(params: {
   const updated = await prisma.contributionReceipt.update({
     where: { id: receipt.id },
     data: {
-      deliveryStatus: "SENT",
-      deliveredAt: new Date(),
       metadata,
     },
   });

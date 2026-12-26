@@ -47,19 +47,19 @@ describe("resolvePeriodLinkedHourEntryIds (fix/pta-volunteer-reports-period-scop
 describe("parseVolunteerReportFilters mode parsing", () => {
   it("defaults to PERIOD when no mode query param is given", async () => {
     const { parseVolunteerReportFilters } = await import("../shared");
-    const filters = parseVolunteerReportFilters(new URL("https://example.com/reports"), "period-1");
+    const filters = parseVolunteerReportFilters(new URL("https://example.com/reports"), "period-1", "America/New_York");
     expect(filters.mode).toBe("PERIOD");
   });
 
   it("defaults to PERIOD for any unrecognized mode value — never fails open to ALL_TIME", async () => {
     const { parseVolunteerReportFilters } = await import("../shared");
-    const filters = parseVolunteerReportFilters(new URL("https://example.com/reports?mode=garbage"), "period-1");
+    const filters = parseVolunteerReportFilters(new URL("https://example.com/reports?mode=garbage"), "period-1", "America/New_York");
     expect(filters.mode).toBe("PERIOD");
   });
 
   it("honors an explicit ?mode=ALL_TIME", async () => {
     const { parseVolunteerReportFilters } = await import("../shared");
-    const filters = parseVolunteerReportFilters(new URL("https://example.com/reports?mode=ALL_TIME"), "period-1");
+    const filters = parseVolunteerReportFilters(new URL("https://example.com/reports?mode=ALL_TIME"), "period-1", "America/New_York");
     expect(filters.mode).toBe("ALL_TIME");
   });
 });

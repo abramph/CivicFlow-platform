@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { getVerticalCapabilities } from "@/lib/vertical-capabilities";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { StatusBadge } from "@/components/app/StatusBadge";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const KIND_LABEL: Record<string, string> = {
   COMMUNITY_MEMBERS: "Members",
@@ -25,6 +27,7 @@ const STATUS_TONE: Record<string, "positive" | "caution" | "critical" | "neutral
 
 export default async function ImportsPage() {
   const { organizationId, can } = await requirePermission("imports:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   const [batches, organization] = await Promise.all([
     prisma.importBatch.findMany({ where: { organizationId }, orderBy: { uploadedAt: "desc" }, take: 100 }),
@@ -81,7 +84,7 @@ export default async function ImportsPage() {
                     </td>
                     <td className="px-2 py-3 text-slate-700">{batch.totalRows}</td>
                     <td className="px-2 py-3 text-slate-700">{batch.importedCount}</td>
-                    <td className="px-2 py-3 text-slate-600">{batch.uploadedAt.toLocaleString()}</td>
+                    <td className="px-2 py-3 text-slate-600">{formatDateTime(batch.uploadedAt, timeZone)}</td>
                   </tr>
                 ))}
               </tbody>

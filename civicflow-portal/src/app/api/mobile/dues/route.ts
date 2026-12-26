@@ -1,5 +1,7 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireMobileMembership } from "@/lib/mobile-auth";
+import { duesCreditCents } from "@/lib/dues-ledger";
+import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { prisma } from "@/lib/prisma";
 import { ValidationError } from "@/lib/validation";
 
@@ -17,32 +19,28 @@ export async function GET(request: Request) {
 
     const { organizationId: verifiedOrgId, memberId } = await requireMobileMembership(request, organizationId);
 
-    const [charges, totals, member] = await Promise.all([
+    const [charges, outstandingCents, creditCents, member] = await Promise.all([
       prisma.duesCharge.findMany({
         where: { organizationId: verifiedOrgId, memberId },
         orderBy: [{ dueDate: "desc" }],
         include: { duesAccount: { select: { name: true } } },
         take: 50,
       }),
-      prisma.duesCharge.aggregate({
-        where: { organizationId: verifiedOrgId, memberId, status: { in: ["PENDING", "PARTIAL"] } },
-        _sum: { amountDue: true, amountPaid: true },
-      }),
+      outstandingDuesCents({ organizationId: verifiedOrgId, memberId }),
+      duesCreditCents({ organizationId: verifiedOrgId, memberId }),
       prisma.orgMember.findFirst({
         where: { id: memberId, organizationId: verifiedOrgId },
         select: { isDelinquent: true, delinquentSince: true },
       }),
     ]);
 
-    const outstandingBalance = Math.max(
-      0,
-      Number(totals._sum.amountDue ?? 0) - Number(totals._sum.amountPaid ?? 0)
-    );
+    const outstandingBalance = outstandingCents / 100;
 
     return Response.json({
       ok: true,
       data: {
         outstandingBalance,
+        credit: creditCents / 100,
         isDelinquent: member?.isDelinquent ?? false,
         delinquentSince: member?.delinquentSince,
         charges,

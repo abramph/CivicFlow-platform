@@ -4,8 +4,10 @@ import { getViolationDetail } from "@/lib/hoa/violations";
 import { PERMISSIONS } from "@/lib/rbac";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
 import { Breadcrumbs, StatusPill } from "@/components/admin/OperationsUI";
-import { formatDateTime } from "@/lib/formatting";
+import { formatDate, formatDateTime } from "@/lib/formatting";
 import { ViolationActions, ViolationCommentForm } from "@/components/hoa/ViolationActions";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { calendarDay } from "@/lib/calendar-dates";
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: "Draft",
@@ -24,6 +26,7 @@ function propertyLabel(p: { addressLine1: string; unitLabel: string | null; disp
 
 export default async function HoaViolationDetailPage({ params }: { params: Promise<{ violationId: string }> }) {
   const { organizationId, access, can } = await getHoaViolationsPageGate(PERMISSIONS.HOA_VIOLATIONS_READ);
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -41,16 +44,16 @@ export default async function HoaViolationDetailPage({ params }: { params: Promi
       <Breadcrumbs items={[{ href: "/hoa/violations", label: "Violations" }, { label: propertyLabel(violation.property) }]} />
       <PageHeader
         title={violation.violationType}
-        description={`${propertyLabel(violation.property)} · Recorded ${formatDateTime(violation.createdAt)}`}
+        description={`${propertyLabel(violation.property)} · Recorded ${formatDateTime(violation.createdAt, timeZone)}`}
         actions={[{ href: `/hoa/properties/${violation.property.id}`, label: "View property" }]}
       />
 
       <SectionCard title="Status">
         <div className="flex flex-wrap items-center gap-4">
           <StatusPill status={violation.status.toLowerCase()} label={STATUS_LABELS[violation.status] ?? violation.status} />
-          {violation.cureByDate ? <span className="text-sm text-slate-700">Cure by {formatDateTime(violation.cureByDate)}</span> : null}
-          {violation.issuedAt ? <span className="text-sm text-slate-700">Issued {formatDateTime(violation.issuedAt)}</span> : null}
-          {violation.resolvedAt ? <span className="text-sm text-slate-700">Closed {formatDateTime(violation.resolvedAt)}</span> : null}
+          {violation.cureByDate ? <span className="text-sm text-slate-700">Cure by {formatDate(violation.cureByDate, timeZone)}</span> : null}
+          {violation.issuedAt ? <span className="text-sm text-slate-700">Issued {formatDateTime(violation.issuedAt, timeZone)}</span> : null}
+          {violation.resolvedAt ? <span className="text-sm text-slate-700">Closed {formatDateTime(violation.resolvedAt, timeZone)}</span> : null}
         </div>
         <p className="mt-3 text-sm leading-6 text-slate-700">{violation.description}</p>
         {violation.resolutionNotes ? (
@@ -66,7 +69,7 @@ export default async function HoaViolationDetailPage({ params }: { params: Promi
           <ViolationActions
             violationId={violation.id}
             status={violation.status}
-            cureByDate={violation.cureByDate ? violation.cureByDate.toISOString().slice(0, 10) : ""}
+            cureByDate={calendarDay(violation.cureByDate, await getOrganizationTimeZone(organizationId))}
             canWrite={can(PERMISSIONS.HOA_VIOLATIONS_WRITE)}
             canReview={can(PERMISSIONS.HOA_VIOLATIONS_REVIEW)}
             canResolve={can(PERMISSIONS.HOA_VIOLATIONS_RESOLVE)}
@@ -82,7 +85,7 @@ export default async function HoaViolationDetailPage({ params }: { params: Promi
             {violation.notices.map((n) => (
               <li key={n.id} className="rounded-lg border border-slate-200 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  {n.noticeType.replace(/_/g, " ")} · {n.channel} · {formatDateTime(n.sentAt)}
+                  {n.noticeType.replace(/_/g, " ")} · {n.channel} · {formatDateTime(n.sentAt, timeZone)}
                 </p>
                 <p className="mt-1 text-sm text-slate-800">{n.body}</p>
               </li>
@@ -99,7 +102,7 @@ export default async function HoaViolationDetailPage({ params }: { params: Promi
             {violation.comments.map((c) => (
               <li key={c.id} className="rounded-lg border border-slate-200 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  {c.isPrivate ? "Private (board-only)" : "Visible to resident"} · {formatDateTime(c.createdAt)}
+                  {c.isPrivate ? "Private (board-only)" : "Visible to resident"} · {formatDateTime(c.createdAt, timeZone)}
                 </p>
                 <p className="mt-1 text-sm text-slate-800">{c.body}</p>
               </li>
@@ -118,7 +121,7 @@ export default async function HoaViolationDetailPage({ params }: { params: Promi
                 <strong>{STATUS_LABELS[h.toStatus] ?? h.toStatus}</strong>
                 {h.notes ? <span className="text-slate-500"> — {h.notes}</span> : null}
               </span>
-              <span className="text-slate-500">{formatDateTime(h.createdAt)}</span>
+              <span className="text-slate-500">{formatDateTime(h.createdAt, timeZone)}</span>
             </li>
           ))}
         </ul>

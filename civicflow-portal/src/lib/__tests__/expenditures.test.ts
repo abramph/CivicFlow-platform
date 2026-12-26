@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { inDays } from "@/lib/calendar-dates";
 
 const findManyExpenditure = vi.fn().mockResolvedValue([]);
 const findManyCommittee = vi.fn().mockResolvedValue([]);
@@ -9,6 +10,7 @@ const txFindFirstExpenditure = vi.fn();
 const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     expenditure: { findMany: (...a: unknown[]) => findManyExpenditure(...a) },
     ptaCommittee: {
       findMany: (...a: unknown[]) => findManyCommittee(...a),
@@ -44,12 +46,12 @@ describe("listExpenditures", () => {
 
   it("applies a date range filter", async () => {
     await listExpenditures("org-1", { dateFrom: "2026-01-01", dateTo: "2026-06-30" });
-    expect(findManyExpenditure.mock.calls[0][0].where.date).toEqual({ gte: new Date("2026-01-01"), lte: new Date("2026-06-30") });
+    expect(findManyExpenditure.mock.calls[0][0].where).toMatchObject(inDays("date", "2026-01-01", "2026-06-30", "America/New_York"));
   });
 
   it("ignores an unparseable date rather than throwing", async () => {
     await listExpenditures("org-1", { dateFrom: "not-a-date" });
-    expect(findManyExpenditure.mock.calls[0][0].where.date).toBeUndefined();
+    expect(findManyExpenditure.mock.calls[0][0].where).toEqual({ organizationId: "org-1" });
   });
 
   it("applies category, payment method, and committee filters", async () => {

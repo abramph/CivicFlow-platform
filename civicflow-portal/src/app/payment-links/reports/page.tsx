@@ -3,7 +3,8 @@ import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { PaymentLinkOfflineReportActions } from "@/components/forms/PaymentLinkOfflineReportActions";
-import { formatCurrency, formatDate, formatEnumLabel } from "@/lib/formatting";
+import { formatCurrency, formatEnumLabel, formatMomentDate } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const TABS = ["pending", "approved", "rejected"] as const;
 
@@ -13,6 +14,7 @@ export default async function PaymentLinkReportsPage({
   searchParams: Promise<{ status?: string }>;
 }) {
   const { organizationId, can } = await requirePermission("payment_link_reports:review");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const resolved = await searchParams;
   const status = (TABS as readonly string[]).includes(resolved.status ?? "") ? resolved.status : "pending";
 
@@ -99,7 +101,7 @@ export default async function PaymentLinkReportsPage({
                     <td className="px-4 py-3">{formatCurrency(report.amount)}</td>
                     <td className="px-4 py-3">{report.referenceNumber || "-"}</td>
                     <td className="px-4 py-3 max-w-xs truncate">{report.message || "-"}</td>
-                    <td className="px-4 py-3">{formatDate(report.createdAt)}</td>
+                    <td className="px-4 py-3">{formatMomentDate(report.createdAt, timeZone)}</td>
                     {status !== "pending" ? (
                       <td className="px-4 py-3">
                         {report.reviewedBy?.displayName || report.reviewedBy?.email || "-"}

@@ -13,6 +13,9 @@ access-control specifics.
 | `PTA` | `primaryVertical === "PTA"` + active org + valid officer/household relationship | **No** (as of PR #40 — previously required a separate `ptaVertical` Labs enrollment) |
 | `UNION` | `primaryVertical === "UNION"` | No |
 | `HOA` | `primaryVertical === "HOA"` | No |
+| `CHURCH` | `primaryVertical === "CHURCH"` | No |
+
+(`CHURCH` was added after PR #40; the navigation table below predates it.)
 
 No vertical's core access depends on Labs enrollment. Labs remains a
 separate, optional axis for genuinely experimental features on top of any
@@ -32,6 +35,22 @@ vertical (e.g. Meeting Intelligence, Labs Framework Preview) — see
 | Onboarding | Generic "finish setup" banner | Dedicated PTA setup checklist (`/labs/pta/onboarding`) | Generic banner | Generic banner |
 | Mobile capability | `supportedModules` generic set | Generic set + Volunteer tab | Generic set | Generic set |
 | Real dedicated business logic | Yes (existing product) | Yes | **None yet** — relabel of Community | **None yet** — relabel of Community |
+
+## Money features by type
+
+Decided 2026-12-18 — full table in `docs/financial-feature-matrix.md`:
+
+| Vertical | Giving | Membership dues | Assessments | Fundraising & event payments | Volunteer buyouts | Financial reporting |
+|---|---|---|---|---|---|---|
+| `CHURCH` | On (tithes, offerings, recurring contributions, receipts, annual giving statements) | Off by default | Off | On | Off | On |
+| `UNION` | Off | On | On | On | Off | On |
+| `PTA` | Off | On | Off | On | Not yet approved | On |
+| `COMMUNITY` | Off | On | Off | On | Off | On |
+| `HOA` | Off | On (labelled Assessments) | On | On | Off | On |
+
+Giving (voluntary church contributions) and Fundraising (defined campaigns,
+payment links, event payments) are separate modules. Fundraising is never
+described as tax-deductible.
 
 ## Signup
 

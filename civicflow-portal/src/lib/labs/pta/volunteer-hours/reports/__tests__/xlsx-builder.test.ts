@@ -185,7 +185,7 @@ describe("filename helpers", () => {
   });
 
   it("builds a filename from org, report title, and period, ending in .xlsx", () => {
-    const filename = buildReportFilename("Lincoln Elementary PTA", "Family Volunteer Summary", "2026-2027 School Year");
+    const filename = buildReportFilename("Lincoln Elementary PTA", "Family Volunteer Summary", "2026-2027 School Year", "America/New_York");
     expect(filename).toMatch(/^Lincoln_Elementary_PTA_Family_Volunteer_Summary_2026-2027_School_Year_\d{4}-\d{2}-\d{2}\.xlsx$/);
   });
 });

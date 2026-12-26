@@ -1,9 +1,12 @@
+import { NO_PLAN } from "@/lib/plans";
 import { requireAuth } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { defaultPaymentMethods } from "@/lib/payment-methods";
 import { prisma } from "@/lib/prisma";
+import { duesCreatedAtOnboarding } from "@/lib/organization-modules";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
+import { isTimeZone } from "@/lib/calendar-dates";
 
 const optionalTextField = (maxLength: number) =>
   z.union([z.string().trim().max(maxLength), z.literal(""), z.null()]).optional();
@@ -30,7 +33,10 @@ const createOrganizationSchema = z.object({
   state: optionalTextField(120),
   zipCode: optionalTextField(30),
   country: optionalTextField(120),
-  timezone: optionalTextField(80),
+  timezone: optionalTextField(80).refine(
+    (value) => !value?.trim() || isTimeZone(value.trim()),
+    "Unknown time zone. Use a name such as America/New_York."
+  ),
   fiscalYearStart: z.number().int().min(1).max(12).optional(),
   defaultMembershipCategoryName: optionalTextField(160),
   defaultMembershipCategoryDescription: optionalTextField(4000),
@@ -74,7 +80,8 @@ export async function POST(request: Request) {
         state: normalizeOptionalText(input.state) ?? null,
         zipCode: normalizeOptionalText(input.zipCode) ?? null,
         country: normalizeOptionalText(input.country) ?? null,
-        plan: "free",
+        // No paid plan yet: the organization starts its one 30-day trial.
+        plan: NO_PLAN,
         trialEndsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         status: "active",
       },
@@ -100,8 +107,13 @@ export async function POST(request: Request) {
     });
 
     let defaultDuesCategoryId: string | null = null;
+    // A church receives voluntary contributions, not dues: onboarding sets up
+    // no dues category for it, whatever the form sends, so no member is ever
+    // given a balance by default (src/lib/organization-modules.ts). A church
+    // can still add a dues category deliberately later.
+    const createDues = duesCreatedAtOnboarding(input.primaryVertical);
 
-    if (normalizeOptionalText(input.defaultDuesCategoryName)) {
+    if (createDues && normalizeOptionalText(input.defaultDuesCategoryName)) {
       const duesCategory = await prisma.category.create({
         data: {
           organizationId: organization.id,
@@ -132,17 +144,19 @@ export async function POST(request: Request) {
     }
 
     if (input.seniorAgeThreshold !== null && input.seniorAgeThreshold !== undefined) {
-      const seniorDues = await prisma.category.create({
-        data: {
-          organizationId: organization.id,
-          name: "Senior Free Dues",
-          type: "DUES",
-          isActive: true,
-          amountDefault: 0,
-          frequency: normalizeOptionalText(input.defaultDuesFrequency) ?? "monthly",
-          notes: "Created during organization onboarding.",
-        },
-      });
+      const seniorDues = createDues
+        ? await prisma.category.create({
+            data: {
+              organizationId: organization.id,
+              name: "Senior Free Dues",
+              type: "DUES",
+              isActive: true,
+              amountDefault: 0,
+              frequency: normalizeOptionalText(input.defaultDuesFrequency) ?? "monthly",
+              notes: "Created during organization onboarding.",
+            },
+          })
+        : null;
 
       await prisma.category.create({
         data: {
@@ -153,7 +167,7 @@ export async function POST(request: Request) {
           minAge: input.seniorAgeThreshold,
           autoAssignByAge: true,
           priority: 100,
-          standardDuesCategoryId: seniorDues.id,
+          standardDuesCategoryId: seniorDues?.id ?? null,
           notes: "Created during organization onboarding.",
         },
       });

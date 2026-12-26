@@ -1,6 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
+import { GiftAmount } from "@/components/giving/GiftAmount";
+import { formatDate, formatMomentDate, todayIn } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 function money(value: number): string {
   return value.toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -40,7 +44,7 @@ interface HouseholdGivingView {
   year: number;
   memberSubtotals: { name: string; total: number; isSelf: boolean }[];
   householdTotal: number;
-  contributions: { date: string; memberName: string; designation: string; amount: number }[] | null;
+  contributions: { date: string; memberName: string; designation: string; amount: number; refundedAmount: number | null; providerDisputeStatus: string | null }[] | null;
 }
 
 interface PledgeView {
@@ -64,6 +68,8 @@ interface ScheduleView {
   nextContributionDate: string | null;
   paymentMethodDescriptor: string | null;
   coverProcessingCosts?: boolean;
+  /** Set while a cancellation is waiting for Stripe to confirm it. */
+  cancellationRequestedAt?: string | null;
 }
 
 const FREQUENCY_LABELS: Record<string, string> = {
@@ -102,7 +108,7 @@ export function MemberGiveNow({
   terminology: string;
   funds: FundView[];
   yearTotal: number;
-  history: { id: string; contributionNumber: string | null; amount: number; date: string; designation: string }[];
+  history: { id: string; contributionNumber: string | null; amount: number; refundedAmount: number | null; providerDisputeStatus: string | null; date: string; designation: string }[];
   schedules?: ScheduleView[];
   pledges?: PledgeView[];
   statements?: StatementView[];
@@ -112,6 +118,8 @@ export function MemberGiveNow({
    * and the rate to preview it at (server recomputes authoritatively). */
   coverage?: { offered: boolean; percentBps: number; fixedCents: number };
 }) {
+  const timeZone = useTimeZone();
+  const [thisYear, thisMonth] = todayIn(timeZone).split("-").map(Number);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fundId, setFundId] = useState(funds[0]?.id ?? "");
@@ -329,14 +337,14 @@ export function MemberGiveNow({
         <h2 className="text-base font-semibold text-slate-900">My {terminology}</h2>
         <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{new Date().getFullYear()} total</p>
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{thisYear} total</p>
             <p className="text-xl font-bold text-slate-900">{money(yearTotal)}</p>
           </div>
           <div>
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Active recurring</p>
             <p className="text-xl font-bold text-slate-900">{activeSchedules.length}</p>
             {nextRecurringDate ? (
-              <p className="text-xs text-slate-500">Next: {new Date(nextRecurringDate).toLocaleDateString()}</p>
+              <p className="text-xs text-slate-500">Next: {formatMomentDate(nextRecurringDate, timeZone)}</p>
             ) : null}
           </div>
           <div>
@@ -526,15 +534,24 @@ export function MemberGiveNow({
                             : "bg-slate-100 text-slate-600"
                       }`}
                     >
-                      {SCHEDULE_STATUS_LABELS[schedule.status] ?? schedule.status}
+                      {schedule.status === "CANCELLED" && schedule.cancellationRequestedAt ? "Cancelling" : (SCHEDULE_STATUS_LABELS[schedule.status] ?? schedule.status)}
                     </span>
                   </p>
                   <p className="text-xs text-slate-500">
                     {schedule.nextContributionDate
-                      ? `Next contribution ${new Date(schedule.nextContributionDate).toLocaleDateString()}`
-                      : "Schedule starting"}
+                      ? `Next contribution ${formatMomentDate(schedule.nextContributionDate, timeZone)}`
+                      : schedule.status === "ACTIVE"
+                        ? "Schedule starting"
+                        : "No next contribution"}
                     {schedule.paymentMethodDescriptor ? ` · ${schedule.paymentMethodDescriptor}` : ""}
                   </p>
+                  {schedule.cancellationRequestedAt ? (
+                    <p className="text-xs font-medium text-amber-700">
+                      Cancellation requested on {formatMomentDate(schedule.cancellationRequestedAt, timeZone)}, not confirmed yet.
+                      Payments may continue until it is.{" "}
+                      <Link href="/m/recurring-gifts" className="underline">Try again</Link>
+                    </p>
+                  ) : null}
                   {schedule.status === "PAYMENT_FAILED" || schedule.status === "PAYMENT_ACTION_REQUIRED" ? (
                     <p className="text-xs font-medium text-amber-700">
                       Your contribution could not be processed. This is not a balance owed — update your payment method or
@@ -698,7 +715,8 @@ export function MemberGiveNow({
                           <p className="text-xs text-red-900">
                             You are cancelling {money(schedule.amount)}{" "}
                             {FREQUENCY_LABELS[schedule.frequency]?.toLowerCase() ?? schedule.frequency} to {schedule.fundName}. No
-                            future contribution will be scheduled. Your giving history stays available.
+                            future contribution will be scheduled. Your giving history stays available, and your membership and
+                            dues do not change.
                           </p>
                           <select
                             value={cancelReason}
@@ -853,7 +871,7 @@ export function MemberGiveNow({
         <div className="flex items-baseline justify-between">
           <h2 className="text-lg font-semibold text-slate-900">My {terminology}</h2>
           <p className="text-sm text-slate-600">
-            {new Date().getFullYear()}: <span className="font-semibold text-slate-900">{money(yearTotal)}</span>
+            {thisYear}: <span className="font-semibold text-slate-900">{money(yearTotal)}</span>
           </p>
         </div>
         {history.length === 0 ? (
@@ -863,10 +881,10 @@ export function MemberGiveNow({
             {history.map((row) => (
               <li key={row.id} className="flex items-center justify-between py-2 text-sm">
                 <span className="text-slate-800">
-                  {new Date(row.date).toLocaleDateString()} — {row.designation}
+                  {formatDate(row.date, timeZone)} — {row.designation}
                   {row.contributionNumber ? <span className="ml-2 font-mono text-xs text-slate-400">{row.contributionNumber}</span> : null}
                 </span>
-                <span className="font-semibold text-slate-900">{money(row.amount)}</span>
+                <span className="font-semibold text-slate-900"><GiftAmount gift={row} /></span>
               </li>
             ))}
           </ul>
@@ -897,7 +915,7 @@ export function MemberGiveNow({
           <button
             type="button"
             disabled={pending}
-            onClick={() => generateMyStatement(new Date().getFullYear() - (new Date().getMonth() === 0 ? 1 : 0))}
+            onClick={() => generateMyStatement(thisYear - (thisMonth === 1 ? 1 : 0))}
             className="mt-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-50 disabled:opacity-50"
           >
             Prepare my current statement
@@ -936,9 +954,9 @@ export function MemberGiveNow({
               {householdGiving.contributions.map((row, index) => (
                 <li key={index} className="flex items-center justify-between py-1.5 text-sm">
                   <span className="text-slate-600">
-                    {new Date(row.date).toLocaleDateString()} · {row.memberName} · {row.designation}
+                    {formatDate(row.date, timeZone)} · {row.memberName} · {row.designation}
                   </span>
-                  <span className="text-slate-900">{money(row.amount)}</span>
+                  <span className="text-slate-900"><GiftAmount gift={row} /></span>
                 </li>
               ))}
             </ul>

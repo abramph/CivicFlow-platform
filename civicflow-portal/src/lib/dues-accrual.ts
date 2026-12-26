@@ -1,4 +1,6 @@
 import { Prisma } from "@prisma/client";
+import { addDays, calendarDay, momentDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
 
 type DuesPlan = {
@@ -7,39 +9,33 @@ type DuesPlan = {
   frequency: string;
 };
 
-function startOfDay(date: Date) {
-  const next = new Date(date);
-  next.setHours(0, 0, 0, 0);
-  return next;
+/**
+ * Dues periods are days on the organization's calendar ("2026-12-01"), never
+ * moments, so the same periods come out whatever clock the server runs on.
+ */
+type Period = { duesAccountId: string; periodStart: Date; periodEnd: Date; amountDue: number; dueDate: Date };
+
+const parts = (day: string) => day.split("-").map(Number) as [number, number, number];
+const toDay = (year: number, month: number, date: number) => new Date(Date.UTC(year, month - 1, date)).toISOString().slice(0, 10);
+const firstOfMonth = (day: string) => `${day.slice(0, 7)}-01`;
+
+/** 31 January plus a month is 3 March, as it always was: periods already charged keep their days. */
+function addMonths(day: string, months: number): string {
+  const [year, month, date] = parts(day);
+  return toDay(year, month + months, date);
 }
 
-function firstOfMonth(date: Date) {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
-}
-
-function addMonths(date: Date, months: number) {
-  return new Date(date.getFullYear(), date.getMonth() + months, date.getDate());
-}
-
-function addFrequency(date: Date, frequency: string) {
+function addFrequency(day: string, frequency: string): string {
   const normalized = frequency.toLowerCase();
-  if (normalized.includes("year") || normalized.includes("annual")) return addMonths(date, 12);
-  if (normalized.includes("quarter")) return addMonths(date, 3);
-  if (normalized.includes("week")) {
-    const next = new Date(date);
-    next.setDate(next.getDate() + 7);
-    return next;
-  }
-  return addMonths(date, 1);
+  if (normalized.includes("year") || normalized.includes("annual")) return addMonths(day, 12);
+  if (normalized.includes("quarter")) return addMonths(day, 3);
+  if (normalized.includes("week")) return addDays(day, 7);
+  return addMonths(day, 1);
 }
 
-function periodEndFromStart(periodStart: Date, frequency: string) {
-  const nextStart = addFrequency(periodStart, frequency);
-  const end = new Date(nextStart);
-  end.setDate(end.getDate() - 1);
-  end.setHours(23, 59, 59, 999);
-  return end;
-}
+// The stamps that generated periods have always had. See calendar-dates.ts, rule 1.
+const startStamp = (day: string) => new Date(`${day}T00:00:00.000Z`);
+const endStamp = (day: string) => new Date(`${day}T23:59:59.999Z`);
 
 async function getSettings(organizationId: string) {
   return prisma.orgSettings.upsert({
@@ -115,116 +111,75 @@ async function resolveDuesPlan(memberId: string): Promise<DuesPlan | null> {
   };
 }
 
-async function getAccrualStart(memberId: string, requestedStart?: Date) {
-  const member = await prisma.orgMember.findFirst({ where: { id: memberId } });
-  if (!member) throw new Error("Member not found");
+async function getAccrualStart(member: { organizationId: string; joinDate: Date | null; createdAt: Date }, timeZone: string, requestedStart: string | null): Promise<string> {
   const settings = await getSettings(member.organizationId);
-  const joinDate = member.joinDate ? startOfDay(member.joinDate) : startOfDay(member.createdAt);
-  let policyStart = joinDate;
-  if (settings.duesStartRule === "FIRST_OF_NEXT_MONTH") {
-    policyStart = firstOfMonth(addMonths(joinDate, 1));
-  }
-  if (settings.duesStartRule === "MANUAL" && requestedStart) {
-    policyStart = startOfDay(requestedStart);
-  }
-  const start = requestedStart && requestedStart > policyStart ? startOfDay(requestedStart) : policyStart;
+  const joinDay = member.joinDate ? calendarDay(member.joinDate, timeZone) : momentDay(member.createdAt, timeZone);
+  let policyStart = joinDay;
+  if (settings.duesStartRule === "FIRST_OF_NEXT_MONTH") policyStart = addMonths(firstOfMonth(joinDay), 1);
+  if (settings.duesStartRule === "MANUAL" && requestedStart) policyStart = requestedStart;
+  const start = requestedStart && requestedStart > policyStart ? requestedStart : policyStart;
 
   // Hard floor, independent of duesStartRule and whether a start date was
   // supplied — prevents retroactively billing members for periods before
   // this org's dues history is actually known (e.g. a desktop→cloud
   // migration that didn't import a per-member charge ledger).
-  if (settings.duesAccrualNotBeforeDate && start < settings.duesAccrualNotBeforeDate) {
-    return startOfDay(settings.duesAccrualNotBeforeDate);
-  }
-  return start;
+  const floor = settings.duesAccrualNotBeforeDate ? calendarDay(settings.duesAccrualNotBeforeDate, timeZone) : null;
+  return floor && start < floor ? floor : start;
 }
 
-async function buildExpectedPeriods(memberId: string, startDate: Date, endDate: Date) {
+async function buildExpectedPeriods(memberId: string, startDate: Date | undefined, endDate: Date): Promise<{ periods: Period[]; timeZone: string }> {
+  const member = await prisma.orgMember.findFirst({ where: { id: memberId } });
+  if (!member) throw new Error("Member not found");
+  const timeZone = await getOrganizationTimeZone(member.organizationId);
   const plan = await resolveDuesPlan(memberId);
-  if (!plan) return [];
+  if (!plan) return { periods: [], timeZone };
 
-  const periods: Array<{ duesAccountId: string; periodStart: Date; periodEnd: Date; amountDue: number; dueDate: Date }> = [];
-  let cursor = await getAccrualStart(memberId, startDate);
-  const stop = startOfDay(endDate);
-
-  while (cursor <= stop) {
-    const periodStart = startOfDay(cursor);
-    const periodEnd = periodEndFromStart(periodStart, plan.frequency);
-    if (periodEnd >= startDate && periodStart <= stop) {
-      periods.push({
-        duesAccountId: plan.accountId,
-        periodStart,
-        periodEnd,
-        amountDue: plan.amount,
-        dueDate: periodEnd,
-      });
-    }
-    cursor = addFrequency(periodStart, plan.frequency);
+  const periods: Period[] = [];
+  const last = calendarDay(endDate, timeZone);
+  let day = await getAccrualStart(member, timeZone, startDate ? calendarDay(startDate, timeZone) : null);
+  while (day <= last) {
+    const next = addFrequency(day, plan.frequency);
+    const end = endStamp(addDays(next, -1));
+    periods.push({ duesAccountId: plan.accountId, periodStart: startStamp(day), periodEnd: end, amountDue: plan.amount, dueDate: end });
+    day = next;
   }
-
-  return periods;
+  return { periods, timeZone };
 }
 
 export async function calculateExpectedDuesForMember(memberId: string, startDate: Date, endDate: Date) {
-  const periods = await buildExpectedPeriods(memberId, startDate, endDate);
+  const { periods } = await buildExpectedPeriods(memberId, startDate, endDate);
   return {
     periods,
     expectedAmount: periods.reduce((sum, period) => sum + period.amountDue, 0),
   };
 }
 
-export async function calculateDuesFromJoinDate(memberId: string, asOfDate = new Date()) {
-  const startDate = await getAccrualStart(memberId);
-  return calculateExpectedDuesForMember(memberId, startDate, asOfDate);
-}
-
-export async function calculateOutstandingDues(memberId: string) {
-  const [charges, adjustments] = await Promise.all([
-    prisma.duesCharge.findMany({
-      where: { memberId, status: { notIn: ["PAID", "VOID"] } },
-      select: { id: true, amountDue: true, amountPaid: true },
-    }),
-    prisma.duesAdjustment.groupBy({
-      by: ["duesChargeId"],
-      where: { memberId },
-      _sum: { amount: true },
-    }),
-  ]);
-  const adjustmentByCharge = new Map(adjustments.map((row) => [row.duesChargeId, Number(row._sum.amount ?? 0)]));
-  const outstanding = charges.reduce((sum, charge) => {
-    const adjusted = adjustmentByCharge.get(charge.id) ?? 0;
-    return sum + Math.max(0, Number(charge.amountDue) - Number(charge.amountPaid) - adjusted);
-  }, 0);
-  return { outstanding, openChargeCount: charges.length };
-}
-
 export async function generateMissingDuesChargesForMember(memberId: string, asOfDate = new Date(), startDate?: Date) {
   const member = await prisma.orgMember.findFirst({ where: { id: memberId } });
   if (!member) throw new Error("Member not found");
 
-  const effectiveStart = startDate ?? (await getAccrualStart(memberId));
-  const periods = await buildExpectedPeriods(memberId, effectiveStart, asOfDate);
+  const { periods, timeZone } = await buildExpectedPeriods(memberId, startDate, asOfDate);
   const generated = [];
   const skipped = [];
+  // Compared by day: a period charged earlier from a server on another clock
+  // has other stamps and is still the same period.
+  const periodKey = (row: { duesAccountId: string; periodStart: Date | null; periodEnd: Date | null }) =>
+    `${row.duesAccountId}:${calendarDay(row.periodStart, timeZone)}:${calendarDay(row.periodEnd, timeZone)}`;
+  const charged = new Map(
+    (await prisma.duesCharge.findMany({
+      where: { organizationId: member.organizationId, memberId },
+      select: { id: true, duesAccountId: true, periodStart: true, periodEnd: true },
+    })).map((row) => [periodKey(row), row.id])
+  );
 
   for (const period of periods) {
     if (period.amountDue <= 0) {
       skipped.push({ ...period, reason: "zero_amount" });
       continue;
     }
-
-    const existing = await prisma.duesCharge.findFirst({
-      where: {
-        organizationId: member.organizationId,
-        memberId,
-        duesAccountId: period.duesAccountId,
-        periodStart: period.periodStart,
-        periodEnd: period.periodEnd,
-      },
-    });
-
-    if (existing) {
-      skipped.push({ ...period, reason: "existing", existingId: existing.id });
+    const existingId = charged.get(periodKey(period));
+    if (existingId) {
+      skipped.push({ ...period, reason: "existing", existingId });
       continue;
     }
 

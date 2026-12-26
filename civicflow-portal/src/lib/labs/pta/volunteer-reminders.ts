@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/mail";
 import { createAuditEvent } from "@/lib/audit";
 import { resolveOrganizationAccess } from "@/lib/subscription-gate";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * PTA Vertical 2.0, PR PTA-G — volunteer shift reminders (brief §16). Emails
@@ -25,9 +27,9 @@ export interface ReminderRunResult {
 
 const DEFAULT_WINDOW_HOURS = 48;
 
-function formatWhen(startAt: Date | null): string {
+function formatWhen(startAt: Date | null, timeZone: string): string {
   if (!startAt) return "soon";
-  return startAt.toLocaleString("en-US", { dateStyle: "full", timeStyle: "short" });
+  return formatDateTime(startAt, timeZone, undefined, { dateStyle: "full", timeStyle: "short" });
 }
 
 export async function sendVolunteerRemindersForOrganization(
@@ -36,6 +38,7 @@ export async function sendVolunteerRemindersForOrganization(
 ): Promise<ReminderRunResult> {
   const windowHours = options.windowHours ?? DEFAULT_WINDOW_HOURS;
   const now = new Date();
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const windowEnd = new Date(now.getTime() + windowHours * 60 * 60 * 1000);
 
   // E2E-1 finding: this is the shared function both the cron sweep
@@ -99,7 +102,7 @@ export async function sendVolunteerRemindersForOrganization(
     }
     const slot = signup.slot;
     const opportunity = slot.opportunity;
-    const when = formatWhen(slot.startAt);
+    const when = formatWhen(slot.startAt, timeZone);
     try {
       await sendEmail({
         to: email,

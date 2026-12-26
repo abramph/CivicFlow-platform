@@ -7,6 +7,8 @@ import { OpeningBalanceForm } from "@/components/forms/OpeningBalanceForm";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
 import { OrganizationCategoryCard } from "@/components/forms/OrganizationCategoryCard";
 import { CATEGORY_INFO, categoriesForVertical, getEffectiveCategory } from "@/lib/organization-category";
+import { calendarDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function OrgSettingsPage() {
   const { organizationId, role, can } = await requirePermission("org_settings:read");
@@ -130,7 +132,7 @@ export default async function OrgSettingsPage() {
       <SectionCard title="Opening Balance" description="Set a one-time balance brought forward from a previous system. This appears in your financial summary so totals start from the correct number.">
         <OpeningBalanceForm
           initialAmountCents={openingBalance?.openingBalanceCents ?? 0}
-          initialDate={openingBalance?.openingBalanceDate?.toISOString().slice(0, 10) ?? null}
+          initialDate={calendarDay(openingBalance?.openingBalanceDate, await getOrganizationTimeZone(organizationId)) || null}
           canWrite={can("org_settings:write")}
         />
       </SectionCard>

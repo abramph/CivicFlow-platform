@@ -1,7 +1,7 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePermission } from "@/lib/auth-guards";
 import { campaignPledgeTotals, createPledge, listPledges } from "@/lib/giving/pledges";
-import { ensureContributionsEnabled } from "@/lib/giving/module";
+import { ensureGivingRecordsAccessible } from "@/lib/giving/module";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, z } from "@/lib/validation";
 
@@ -10,7 +10,7 @@ import { parseJsonBody, z } from "@/lib/validation";
 export async function GET(request: Request) {
   return withApiErrorHandling(async () => {
     const { organizationId } = await requirePermission("contributions:pledges:view", "throw");
-    await ensureContributionsEnabled(organizationId);
+    await ensureGivingRecordsAccessible(organizationId);
     const { searchParams } = new URL(request.url);
     const campaignId = searchParams.get("campaignId");
     const [pledges, totals] = await Promise.all([

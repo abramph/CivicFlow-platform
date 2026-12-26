@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type SessionStatus = "DRAFT" | "OPEN" | "CLOSED" | "CANCELLED";
 type SessionMode = "ROTATING_QR" | "STATIC_QR";
@@ -59,6 +61,7 @@ export function AttendanceSessionManager({
   canWrite: boolean;
   canReopen: boolean;
 }) {
+  const timeZone = useTimeZone();
   const entityPath = entity.type === "meeting" ? "meetings" : "events";
   const [session, setSession] = useState<AttendanceSession | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -289,7 +292,7 @@ export function AttendanceSessionManager({
                     <tr key={row.id}>
                       <td className="px-3 py-2">{row.member.firstName} {row.member.lastName}</td>
                       <td className="px-3 py-2">{row.attendanceStatus}</td>
-                      <td className="px-3 py-2">{row.checkInTime ? new Date(row.checkInTime).toLocaleTimeString() : "—"}</td>
+                      <td className="px-3 py-2">{row.checkInTime ? formatDateTime(row.checkInTime, timeZone, undefined, { hour: "numeric", minute: "2-digit" }) : "—"}</td>
                       <td className="px-3 py-2">{row.method}</td>
                       {canWrite ? (
                         <td className="px-3 py-2">

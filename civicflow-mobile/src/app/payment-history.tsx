@@ -35,12 +35,20 @@ type Row =
       rejectionReason: string | null;
     };
 
+/** A payment that was reversed or refunded stays in the list and says so. */
+function paymentStateLabel(p: DuesPaymentRow): string {
+  const returned = Number(p.returnedAmount ?? 0);
+  if (p.voidedAt) return 'Voided';
+  if (returned <= 0) return 'Confirmed';
+  return returned >= Number(p.amount) ? 'Reversed or refunded' : `$${returned.toFixed(2)} refunded or reversed`;
+}
+
 function toRows(payments: DuesPaymentRow[], reports: PaymentReportRow[]): Row[] {
   const paymentRows: Row[] = payments.map((p) => ({
     kind: 'payment',
     id: p.id,
     date: p.paymentDate,
-    label: `Confirmed · ${p.method.replace('_', ' ')}`,
+    label: `${paymentStateLabel(p)} · ${p.method.replace('_', ' ')}`,
     category: CATEGORY_LABELS.MEMBERSHIP_DUES,
     amount: p.amount,
   }));

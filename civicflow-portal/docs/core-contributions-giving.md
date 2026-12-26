@@ -4,6 +4,26 @@ Program doc (brief §110). Started 2026-08-14, after PTA Vertical 2.0 completed.
 Staged PRs CORE-GIVE-A … CORE-GIVE-L; each merged + deployed + production-verified
 before the next.
 
+> **Product decision, 2026-12-18 (supersedes anything below that says
+> otherwise).** The Giving module is **exclusively for organizations whose
+> type is Church**. Giving = ongoing voluntary church contributions: tithes,
+> offerings, general, building fund, missions, benevolence, special
+> collections and custom contribution categories (funds / contribution
+> programs in code), one-time and recurring gifts, offline gifts, each
+> person's giving history, contribution receipts, annual giving statements
+> (always "subject to professional tax review"; never "tax-compliant") and
+> church financial reports. Unions, PTAs, Community organizations (including
+> every finer category that runs under Community — cultural, alumni,
+> professional, civic, fraternal, club, nonprofit, other) and HOAs do **not**
+> get Giving. They use **Fundraising** — defined campaigns, payment links and
+> event payments — which is separate from Giving and available to every type.
+> Fundraising payments are never called tax-deductible. Church contributions
+> are never called dues, balances, delinquent or mandatory, and traditional
+> membership dues are off by default for a church. The per-type table is in
+> `docs/financial-feature-matrix.md`. This document is the design history; read
+> its references to "any organization", "associations" or "a cultural
+> organization" running giving as superseded by this decision.
+
 ## 0. Audit of the existing payment architecture (§120.1–12)
 
 ### The two financial domains as they exist today
@@ -484,7 +504,9 @@ arrears, dues, or delinquency.
   component. v1 year boundary is calendar-UTC; org-timezone boundaries are
   a documented limitation (§78) revisited in K.
 - **§31 tax safety**: the title is always "Contribution Statement" — never
-  auto-"tax-deductible receipt". Footer wording derives from the rows'
+  auto-"tax-deductible receipt". Product and help wording describes annual
+  giving statements as **subject to professional tax review** and never as
+  "tax-compliant" (2026-12-18). Footer wording derives from the rows'
   classifications: all-unconfigured → neutral "record of contributions;
   consult the organization regarding tax treatment"; org-marked rows get
   the organization's configured language only where present. Unestra
@@ -586,11 +608,18 @@ Instead:
   "Contributions" for associations, "Support" where apt), a member label
   ("Congregant", "Alumni Member", …), and a groups label ("Ministries",
   "Committees", "Chapters", "Groups").
+  *(Later: CHURCH became its own `OrganizationVertical` and
+  CHURCH_RELIGIOUS now runs on it. Since 2026-12-18 only the Church type gets
+  Giving; the "Contributions"/"Support" presets for other categories describe
+  fundraising wording at most, never the Giving module.)*
 - Presets are OFFERED at category selection and applied only on explicit
   confirmation — they write the existing `contributionTerminology` plus new
   `OrgSettings.memberTerminology`; §3's rule holds: backend concepts never
-  rename, presentation only. A cultural organization can run voluntary
-  giving without being "classified as a church".
+  rename, presentation only. ~~A cultural organization can run voluntary
+  giving without being "classified as a church".~~ **Superseded
+  2026-12-18:** Giving is for the Church type only; other categories use
+  Fundraising (campaigns, payment links, event payments). See
+  `docs/financial-feature-matrix.md`.
 - Category changes gated `org_settings:write`, audited.
 
 ### Ministries / Groups — core group architecture (§40/§41)
@@ -743,8 +772,15 @@ controlled adjustments and §35 dispute visibility.
   partial with a cumulative cap at the original amount, reason required.
   Calls `stripe.refunds.create` — the row is marked ONLY from provider
   truth: immediately when Stripe returns `succeeded`, otherwise by the
-  `charge.refunded` webhook (idempotent on `providerRefundId`). §34's
-  "never mark refunded until provider confirms" holds on both paths.
+  `charge.refunded` or `refund.updated` webhook (idempotent on
+  `providerRefundId`). §34's "never mark refunded until provider confirms"
+  holds on both paths.
+- Each refund first sets its amount aside (an open `ContributionRefundEvent`
+  row, not counted as refunded), so it can't be sent twice. Callers send one
+  `requestKey` per intended refund; without one, the same amount again within
+  an hour is refused. `refund.updated` must be switched on for both Stripe
+  webhook endpoints: it alone reports a refund the bank rejects later, which
+  is then taken off again, audited and listed on Giving Operations.
 - Pledge credit (§34.9): pledge progress sums now use
   `amount − refundedAmount`, so refunds automatically reduce
   remaining-toward-pledge without touching allocation rows.

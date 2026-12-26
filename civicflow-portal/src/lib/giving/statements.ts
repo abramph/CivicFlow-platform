@@ -2,9 +2,13 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { FinanceError } from "@/lib/finance-errors";
+import { entryLock } from "@/lib/payments/duplicate-entry";
 import { toWinAnsiSafe } from "@/lib/pdf-text";
 import { ensureContributionsEnabled } from "./module";
+import { type GiftMoney, disputeShown, giftMoneySelect, goneCents, netGift, netGiftCents, refundShown, sumNetGifts, toCents } from "./net-gift";
 import { logGivingEvent } from "./telemetry";
+import { calendarDay, inDays, yearDays } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * CORE-GIVE-G — contribution statements (docs/core-contributions-giving.md
@@ -30,19 +34,20 @@ function subjectWhere(subject: StatementSubject) {
 export async function collectStatementData(organizationId: string, subject: StatementSubject, year: number) {
   const periodStart = new Date(Date.UTC(year, 0, 1));
   const periodEnd = new Date(Date.UTC(year + 1, 0, 1));
-  const rows = await prisma.contribution.findMany({
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const found = await prisma.contribution.findMany({
     where: {
       organizationId,
       ...subjectWhere(subject),
       voidedAt: null,
       statementEligible: true,
-      contributionDate: { gte: periodStart, lt: periodEnd },
+      ...inDays("contributionDate", ...yearDays(year), timeZone),
     },
     orderBy: { contributionDate: "asc" },
     select: {
       contributionNumber: true,
       contributionDate: true,
-      amount: true,
+      ...giftMoneySelect,
       goodsServicesValue: true,
       processingCostCoverageAmount: true,
       taxDeductibilityClassification: true,
@@ -52,8 +57,18 @@ export async function collectStatementData(organizationId: string, subject: Stat
       contributionProgram: { select: { name: true, receiptLanguage: true } },
     },
   });
-  const total = rows.reduce((sum, row) => sum + Number(row.amount), 0);
-  return { periodStart, periodEnd, rows, total };
+  // A gift that was returned in full is no contribution any more.
+  const rows = found.filter((row) => netGiftCents(row) > 0);
+  return { periodStart, periodEnd, timeZone, found, rows, total: sumNetGifts(rows) };
+}
+
+/** Shown under a gift, whose own line is what is left of it after refunds. */
+function giftNotes(row: GiftMoney): string[] {
+  const refunded = refundShown(row);
+  return [
+    ...(refunded !== null ? [`              Gift of $${Number(row.amount).toFixed(2)}, of which $${refunded.toFixed(2)} was refunded`] : []),
+    ...(disputeShown(row.providerDisputeStatus) === "open" ? ["              This payment is being disputed with the bank"] : []),
+  ];
 }
 
 /** §31 footer: neutral unless the organization configured classifications. */
@@ -76,6 +91,7 @@ async function buildStatementPdf(input: {
   rows: Awaited<ReturnType<typeof collectStatementData>>["rows"];
   total: number;
   version: number;
+  timeZone: string;
 }): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -109,12 +125,13 @@ async function buildStatementPdf(input: {
   line("Date          Fund / Designation                          Amount", { useBold: true });
   for (const row of input.rows) {
     const designation = row.fund?.name ?? row.campaign?.name ?? "General";
-    const date = row.contributionDate.toISOString().slice(0, 10);
-    line(`${date}    ${designation.padEnd(40).slice(0, 40)}  $${Number(row.amount).toFixed(2)}`);
+    const date = calendarDay(row.contributionDate, input.timeZone);
+    line(`${date}    ${designation.padEnd(40).slice(0, 40)}  $${netGift(row).toFixed(2)}`);
+    for (const note of giftNotes(row)) line(note, { gray: true, size: 8 });
     if (row.goodsServicesValue !== null && Number(row.goodsServicesValue) > 0) {
       const goods = Number(row.goodsServicesValue);
       line(
-        `              Amount received $${Number(row.amount).toFixed(2)} · Goods/services $${goods.toFixed(2)} · Potential contribution component $${(Number(row.amount) - goods).toFixed(2)}`,
+        `              Amount received $${netGift(row).toFixed(2)} · Goods/services $${goods.toFixed(2)} · Potential contribution component $${Math.max(0, netGift(row) - goods).toFixed(2)}`,
         { gray: true, size: 8 }
       );
     }
@@ -128,12 +145,87 @@ async function buildStatementPdf(input: {
       );
     }
   }
+  if (input.rows.length === 0) line("Everything given in this period was returned.");
   y -= 6;
   line(`Total contributions reflected on statement: $${input.total.toFixed(2)}`, { useBold: true });
   y -= 10;
-  line(statementFooter(input.rows), { gray: true, size: 8 });
+  if (input.rows.length > 0) line(statementFooter(input.rows), { gray: true, size: 8 });
 
   return pdf.save();
+}
+
+const MOVED_ON = "A statement for this person and year was issued a moment ago. Reload the page to see it.";
+
+/** Everything issued for one person or household and year: the current ones, newest first, and the next free version. */
+async function issuedSoFar(db: Prisma.TransactionClient, whose: Prisma.ContributionStatementWhereInput) {
+  const issued = await db.contributionStatement.findMany({
+    where: whose,
+    orderBy: [{ version: "desc" }, { generatedAt: "desc" }, { id: "desc" }],
+    select: { id: true, version: true, status: true },
+  });
+  return { current: issued.filter((row) => row.status === "GENERATED"), next: Math.max(0, ...issued.map((row) => row.version)) + 1 };
+}
+
+/** A replacement says why, and which statement it replaces: a second press of the same button names one that is already replaced. */
+function checkReplacement(current: { id: string }[], input: { reason?: string | null; replacesId?: string | null }) {
+  if (current.length > 0 && !input.reason?.trim()) {
+    throw new FinanceError("A reason is required to reissue an already-generated statement.", 409);
+  }
+  if (input.replacesId === undefined) return;
+  if (input.replacesId === null ? current.length > 0 : !current.some((row) => row.id === input.replacesId)) throw new FinanceError(MOVED_ON, 409);
+}
+
+/**
+ * Files the finished PDF as the one current statement. Building and storing it
+ * takes a moment, and somebody else may have issued one meanwhile. This one was
+ * then made as the successor of a statement that isn't current any more: it is
+ * dropped, and the officer is told. One after the other, never two current ones.
+ * The audit entry is written with it: both or neither.
+ */
+async function fileStatement(
+  whose: Prisma.ContributionStatementWhereInput & { organizationId: string; year: number },
+  before: Awaited<ReturnType<typeof issuedSoFar>>,
+  data: Prisma.ContributionStatementUncheckedCreateInput,
+  audit: { action: string; actorEmail?: string | null; metadata: Prisma.InputJsonObject }
+) {
+  const { createAuditEvent } = await import("@/lib/audit");
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await entryLock(tx, `statement:${whose.organizationId}:${whose.year}`);
+      const { current, next } = await issuedSoFar(tx, whose);
+      if (current[0]?.id !== before.current[0]?.id || next !== before.next) throw new FinanceError(MOVED_ON, 409);
+      const statement = await tx.contributionStatement.create({ data });
+      // All of them: an earlier version of this code could leave several.
+      if (current.length > 0) {
+        await tx.contributionStatement.updateMany({ where: { id: { in: current.map((row) => row.id) } }, data: { status: "SUPERSEDED", supersededById: statement.id } });
+      }
+      await createAuditEvent({
+        organizationId: whose.organizationId,
+        actorUserId: data.generatedByUserId,
+        actorEmail: audit.actorEmail ?? null,
+        action: audit.action,
+        entityType: "contribution_statement",
+        entityId: statement.id,
+        metadata: {
+          ...audit.metadata,
+          year: whose.year,
+          version: statement.version,
+          reissue: current.length > 0,
+          ...(current.length > 0 ? { reason: data.reason ?? null, replaced: current.map((row) => ({ id: row.id, version: row.version })) } : {}),
+        },
+        tx,
+      });
+      return statement;
+    });
+  } catch (error) {
+    // The file goes, unless a statement points to it after all (the answer to a completed step got lost).
+    // If it can't be removed, it only takes up space.
+    await (async () => {
+      if (!(error instanceof FinanceError) && (await prisma.contributionStatement.count({ where: { objectKey: data.objectKey } })) > 0) return;
+      await (await import("@/lib/storage")).deleteObjectFromSpaces(data.objectKey);
+    })().catch(() => undefined);
+    throw error;
+  }
 }
 
 export interface GenerateStatementInput {
@@ -142,6 +234,8 @@ export interface GenerateStatementInput {
   subjectName: string;
   year: number;
   reason?: string | null;
+  /** The statement on the officer's screen; null when there was none. Left out: not checked. */
+  replacesId?: string | null;
   generatedByUserId: string;
   generatedByEmail?: string | null;
 }
@@ -150,24 +244,21 @@ export interface GenerateStatementInput {
  * version (§94), audits. */
 export async function generateStatement(input: GenerateStatementInput) {
   await ensureContributionsEnabled(input.organizationId);
-  const { periodStart, periodEnd, rows, total } = await collectStatementData(input.organizationId, input.subject, input.year);
-  if (rows.length === 0) throw new FinanceError(`No statement-eligible contributions in ${input.year}.`, 404);
+  const { periodStart, periodEnd, timeZone, found, rows, total } = await collectStatementData(input.organizationId, input.subject, input.year);
 
-  const prior = await prisma.contributionStatement.findFirst({
-    where: {
-      organizationId: input.organizationId,
-      year: input.year,
-      status: "GENERATED",
-      ...(input.subject.memberId ? { memberId: input.subject.memberId } : {}),
-      ...(input.subject.contributorUserId && !input.subject.memberId
-        ? { contributorUserId: input.subject.contributorUserId }
-        : {}),
-    },
-    orderBy: { version: "desc" },
-  });
-  if (prior && !input.reason?.trim()) {
-    throw new FinanceError("A reason is required to reissue an already-generated statement.", 409);
+  const { memberId, contributorUserId } = input.subject;
+  const whose = {
+    organizationId: input.organizationId,
+    year: input.year,
+    // Also one issued to the same login without, or before, the member record.
+    ...(memberId ? { OR: [{ memberId }, ...(contributorUserId ? [{ memberId: null, contributorUserId }] : [])] } : { contributorUserId }),
+  };
+  const before = await issuedSoFar(prisma, whose);
+  // Nothing left: no statement. But one already issued can still be replaced, by a statement of $0.00.
+  if (rows.length === 0 && !(before.current.length > 0 && found.length > 0)) {
+    throw new FinanceError(`No statement-eligible contributions in ${input.year}.`, 404);
   }
+  checkReplacement(before.current, input);
 
   const organization = await prisma.organization.findUnique({ where: { id: input.organizationId }, select: { name: true } });
   const bytes = await buildStatementPdf({
@@ -176,58 +267,99 @@ export async function generateStatement(input: GenerateStatementInput) {
     year: input.year,
     rows,
     total,
-    version: (prior?.version ?? 0) + 1,
+    version: before.next,
+    timeZone,
   });
 
   const { buildSafeObjectKey, uploadBufferToSpaces } = await import("@/lib/storage");
-  const objectKey = buildSafeObjectKey(`statements/${input.organizationId}`, `statement-${input.year}-v${(prior?.version ?? 0) + 1}.pdf`);
+  const objectKey = buildSafeObjectKey(`statements/${input.organizationId}`, `statement-${input.year}-v${before.next}.pdf`);
   await uploadBufferToSpaces({ key: objectKey, buffer: Buffer.from(bytes), contentType: "application/pdf" });
 
-  const statement = await prisma.contributionStatement.create({
-    data: {
-      organizationId: input.organizationId,
-      memberId: input.subject.memberId ?? null,
-      contributorUserId: input.subject.contributorUserId ?? null,
-      year: input.year,
-      periodStart,
-      periodEnd,
-      version: (prior?.version ?? 0) + 1,
-      reason: input.reason?.trim() || null,
-      totalAmount: new Prisma.Decimal(total.toFixed(2)),
-      contributionCount: rows.length,
-      objectKey,
-      generatedByUserId: input.generatedByUserId,
-    },
-  });
-
-  if (prior) {
-    await prisma.contributionStatement.update({
-      where: { id: prior.id },
-      data: { status: "SUPERSEDED", supersededById: statement.id },
-    });
-  }
-
-  const { createAuditEvent } = await import("@/lib/audit");
-  await createAuditEvent({
+  const statement = await fileStatement(whose, before, {
     organizationId: input.organizationId,
-    actorUserId: input.generatedByUserId,
-    actorEmail: input.generatedByEmail ?? null,
-    action: "giving.statement_generated",
-    entityType: "contribution_statement",
-    entityId: statement.id,
-    metadata: { year: input.year, version: statement.version, total, reissue: Boolean(prior) },
-  });
+    memberId: input.subject.memberId ?? null,
+    contributorUserId: input.subject.contributorUserId ?? null,
+    year: input.year,
+    periodStart,
+    periodEnd,
+    version: before.next,
+    reason: input.reason?.trim() || null,
+    totalAmount: new Prisma.Decimal(total.toFixed(2)),
+    contributionCount: rows.length,
+    objectKey,
+    generatedByUserId: input.generatedByUserId,
+  }, { action: "giving.statement_generated", actorEmail: input.generatedByEmail, metadata: { total } });
   logGivingEvent("GIVING_STATEMENT_GENERATED", { organizationId: input.organizationId, statementId: statement.id });
   return statement;
 }
 
+/**
+ * Current statements whose total differs from their gifts as they now stand:
+ * a refund or lost dispute came later, wasn't subtracted by an earlier version
+ * of this code, or was subtracted and then rejected by the bank. Gifts recorded
+ * after the statement are left out: they make it incomplete, not wrong.
+ */
+async function statementsMadeWrong(organizationId: string, year: number, eligible: Prisma.ContributionWhereInput): Promise<string[]> {
+  const returned = await prisma.contribution.findMany({
+    where: {
+      AND: [
+        eligible,
+        {
+          OR: [
+            { refundedAmount: { gt: 0 } },
+            { providerDisputeStatus: "lost" },
+            { refundEvents: { some: { status: { in: ["failed", "canceled"] } } } },
+          ],
+        },
+      ],
+    },
+    select: { memberId: true, contributorUserId: true, member: { select: { householdId: true } } },
+  });
+  if (returned.length === 0) return [];
+  const ids = (values: (string | null | undefined)[]) => [...new Set(values.filter((id): id is string => Boolean(id)))];
+  const statements = await prisma.contributionStatement.findMany({
+    where: {
+      organizationId,
+      year,
+      status: "GENERATED",
+      OR: [
+        { memberId: { in: ids(returned.map((gift) => gift.memberId)) } },
+        { contributorUserId: { in: ids(returned.map((gift) => gift.contributorUserId)) } },
+        { householdId: { in: ids(returned.map((gift) => gift.member?.householdId)) } },
+      ],
+    },
+    orderBy: { generatedAt: "desc" },
+    include: {
+      member: { select: { firstName: true, lastName: true } },
+      contributorUser: { select: { displayName: true, email: true } },
+      household: { select: { name: true } },
+    },
+  });
+  const wrong: string[] = [];
+  for (const statement of statements) {
+    const subject = statement.householdId ? { member: { householdId: statement.householdId } } : subjectWhere(statement);
+    const gifts = await prisma.contribution.findMany({
+      where: { AND: [eligible, subject, { createdAt: { lte: statement.generatedAt } }] },
+      select: giftMoneySelect,
+    });
+    const now = sumNetGifts(gifts);
+    if (toCents(now) === toCents(statement.totalAmount)) continue;
+    const name = statement.household
+      ? `${statement.household.name} (household)`
+      : statement.member
+        ? `${statement.member.firstName} ${statement.member.lastName}`.trim()
+        : (statement.contributorUser?.displayName ?? statement.contributorUser?.email ?? "—");
+    wrong.push(`${name} v${statement.version}, $${Number(statement.totalAmount).toFixed(2)} instead of $${now.toFixed(2)}`);
+  }
+  return wrong;
+}
+
 /** §96 pre-generation exception report — resolve these before bulk runs. */
 export async function statementExceptions(organizationId: string, year: number) {
-  const periodStart = new Date(Date.UTC(year, 0, 1));
-  const periodEnd = new Date(Date.UTC(year + 1, 0, 1));
-  const inYear = { organizationId, voidedAt: null as null, contributionDate: { gte: periodStart, lt: periodEnd } };
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const inYear = { organizationId, voidedAt: null as null, ...inDays("contributionDate", ...yearDays(year), timeZone) };
 
-  const [unattributed, unassignedFund, duplicates] = await Promise.all([
+  const [unattributed, unassignedFund, duplicates, outdated] = await Promise.all([
     prisma.contribution.count({
       where: { ...inYear, statementEligible: true, memberId: null, contributorUserId: null, contributorName: null, anonymityMode: "NONE" },
     }),
@@ -238,6 +370,7 @@ export async function statementExceptions(organizationId: string, year: number) 
       _count: true,
       having: { providerPaymentIntentId: { _count: { gt: 1 } } },
     }),
+    statementsMadeWrong(organizationId, year, { ...inYear, statementEligible: true }),
   ]);
 
   const exceptions: { kind: string; description: string; count: number }[] = [];
@@ -258,6 +391,13 @@ export async function statementExceptions(organizationId: string, year: number) 
   if (duplicates.length > 0) {
     exceptions.push({ kind: "duplicate_provider_reference", description: "Duplicate provider payment references.", count: duplicates.length });
   }
+  if (outdated.length > 0) {
+    exceptions.push({
+      kind: "refund_after_statement",
+      description: `Issued statement(s) with a wrong total because of a refund or dispute. They stay as issued until a new version replaces them: ${outdated.slice(0, 20).join("; ")}${outdated.length > 20 ? "; and others" : ""}`,
+      count: outdated.length,
+    });
+  }
   return exceptions;
 }
 
@@ -270,6 +410,8 @@ export async function generateHouseholdStatement(input: {
   householdId: string;
   year: number;
   reason?: string | null;
+  /** The statement on the officer's screen; null when there was none. Left out: not checked. */
+  replacesId?: string | null;
   generatedByUserId: string;
   generatedByEmail?: string | null;
 }) {
@@ -289,42 +431,39 @@ export async function generateHouseholdStatement(input: {
 
   const periodStart = new Date(Date.UTC(input.year, 0, 1));
   const periodEnd = new Date(Date.UTC(input.year + 1, 0, 1));
-  const rows = await prisma.contribution.findMany({
+  const timeZone = await getOrganizationTimeZone(input.organizationId);
+  const found = await prisma.contribution.findMany({
     where: {
       organizationId: input.organizationId,
       memberId: { in: memberIds },
       voidedAt: null,
       statementEligible: true,
-      contributionDate: { gte: periodStart, lt: periodEnd },
+      ...inDays("contributionDate", ...yearDays(input.year), timeZone),
     },
     orderBy: { contributionDate: "asc" },
     select: {
       memberId: true,
       contributionDate: true,
-      amount: true,
+      ...giftMoneySelect,
       goodsServicesValue: true,
       taxDeductibilityClassification: true,
       fund: { select: { name: true } },
       campaign: { select: { name: true } },
     },
   });
-  if (rows.length === 0) throw new FinanceError(`No statement-eligible contributions in ${input.year}.`, 404);
-  const total = rows.reduce((sum, row) => sum + Number(row.amount), 0);
+  const rows = found.filter((row) => netGiftCents(row) > 0);
+  const total = sumNetGifts(rows);
 
-  const prior = await prisma.contributionStatement.findFirst({
-    where: { organizationId: input.organizationId, year: input.year, status: "GENERATED", householdId: household.id },
-    orderBy: { version: "desc" },
-  });
-  if (prior && !input.reason?.trim()) {
-    throw new FinanceError("A reason is required to reissue an already-generated statement.", 409);
+  const whose = { organizationId: input.organizationId, year: input.year, householdId: household.id };
+  const before = await issuedSoFar(prisma, whose);
+  // Nothing left: no statement. But one already issued can still be replaced, by a statement of $0.00.
+  if (rows.length === 0 && !(before.current.length > 0 && found.length > 0)) {
+    throw new FinanceError(`No statement-eligible contributions in ${input.year}.`, 404);
   }
+  checkReplacement(before.current, input);
 
   // Build the PDF with per-member subtotals; SHARED mode adds transactions.
   const nameFor = new Map(household.members.map((member) => [member.id, `${member.firstName} ${member.lastName}`.trim()]));
-  const subtotals = new Map<string, number>();
-  for (const row of rows) {
-    if (row.memberId) subtotals.set(row.memberId, (subtotals.get(row.memberId) ?? 0) + Number(row.amount));
-  }
 
   const organization = await prisma.organization.findUnique({ where: { id: input.organizationId }, select: { name: true } });
   const pdf = await PDFDocument.create();
@@ -351,64 +490,50 @@ export async function generateHouseholdStatement(input: {
   y -= 4;
   line(`${input.year} Household Contribution Statement`, { size: 16, useBold: true });
   line(household.name, { size: 12 });
-  line(`Statement period: January 1, ${input.year} - December 31, ${input.year} · Version ${(prior?.version ?? 0) + 1}`, { gray: true });
+  line(`Statement period: January 1, ${input.year} - December 31, ${input.year} · Version ${before.next}`, { gray: true });
   y -= 10;
   for (const member of household.members) {
-    line(`${nameFor.get(member.id)}: $${(subtotals.get(member.id) ?? 0).toFixed(2)}`);
+    const gifts = rows.filter((row) => row.memberId === member.id);
+    const refunded = gifts.reduce((sum, row) => sum + goneCents(row), 0) / 100;
+    line(`${nameFor.get(member.id)}: $${sumNetGifts(gifts).toFixed(2)}${refunded > 0 ? ` (after refunds of $${refunded.toFixed(2)})` : ""}`);
   }
   line(`Household statement total: $${total.toFixed(2)}`, { useBold: true });
-  if (mode === "HOUSEHOLD_SHARED") {
+  if (rows.length === 0) line("Everything given in this period was returned.");
+  if (mode === "HOUSEHOLD_SHARED" && rows.length > 0) {
     y -= 10;
     line("Date          Member                    Fund / Designation             Amount", { useBold: true });
     for (const row of rows) {
       const designation = row.fund?.name ?? row.campaign?.name ?? "General";
       const memberName = row.memberId ? (nameFor.get(row.memberId) ?? "Member") : "Member";
       line(
-        `${row.contributionDate.toISOString().slice(0, 10)}    ${memberName.padEnd(24).slice(0, 24)}  ${designation.padEnd(28).slice(0, 28)}  $${Number(row.amount).toFixed(2)}`
+        `${calendarDay(row.contributionDate, timeZone)}    ${memberName.padEnd(24).slice(0, 24)}  ${designation.padEnd(28).slice(0, 28)}  $${netGift(row).toFixed(2)}`
       );
+      for (const note of giftNotes(row)) line(note, { gray: true, size: 8 });
     }
   }
   y -= 10;
-  line(statementFooter(rows), { gray: true, size: 8 });
+  if (rows.length > 0) line(statementFooter(rows), { gray: true, size: 8 });
   const bytes = await pdf.save();
 
   const { buildSafeObjectKey, uploadBufferToSpaces } = await import("@/lib/storage");
   const objectKey = buildSafeObjectKey(
     `statements/${input.organizationId}`,
-    `household-statement-${input.year}-v${(prior?.version ?? 0) + 1}.pdf`
+    `household-statement-${input.year}-v${before.next}.pdf`
   );
   await uploadBufferToSpaces({ key: objectKey, buffer: Buffer.from(bytes), contentType: "application/pdf" });
 
-  const statement = await prisma.contributionStatement.create({
-    data: {
-      organizationId: input.organizationId,
-      householdId: household.id,
-      year: input.year,
-      periodStart,
-      periodEnd,
-      version: (prior?.version ?? 0) + 1,
-      reason: input.reason?.trim() || null,
-      totalAmount: new Prisma.Decimal(total.toFixed(2)),
-      contributionCount: rows.length,
-      objectKey,
-      generatedByUserId: input.generatedByUserId,
-    },
-  });
-  if (prior) {
-    await prisma.contributionStatement.update({
-      where: { id: prior.id },
-      data: { status: "SUPERSEDED", supersededById: statement.id },
-    });
-  }
-  const { createAuditEvent } = await import("@/lib/audit");
-  await createAuditEvent({
+  const statement = await fileStatement(whose, before, {
     organizationId: input.organizationId,
-    actorUserId: input.generatedByUserId,
-    actorEmail: input.generatedByEmail ?? null,
-    action: "giving.household_statement_generated",
-    entityType: "contribution_statement",
-    entityId: statement.id,
-    metadata: { householdId: household.id, year: input.year, version: statement.version, mode },
-  });
+    householdId: household.id,
+    year: input.year,
+    periodStart,
+    periodEnd,
+    version: before.next,
+    reason: input.reason?.trim() || null,
+    totalAmount: new Prisma.Decimal(total.toFixed(2)),
+    contributionCount: rows.length,
+    objectKey,
+    generatedByUserId: input.generatedByUserId,
+  }, { action: "giving.household_statement_generated", actorEmail: input.generatedByEmail, metadata: { householdId: household.id, mode, total } });
   return statement;
 }

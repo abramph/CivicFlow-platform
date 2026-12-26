@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { type PaymentHousehold, PtaVolunteerHouseholdPicker } from "./PtaVolunteerHouseholdPicker";
 
 type ElectionType = "FULL_BUYOUT" | "PARTIAL_BUYOUT";
 type PaymentMethod = "CASH" | "CHECK" | "ZELLE" | "CASH_APP" | "OTHER";
@@ -12,7 +13,8 @@ type PaymentMethod = "CASH" | "CHECK" | "ZELLE" | "CASH_APP" | "OTHER";
  * verification step (spec §7). */
 export function PtaVolunteerOfflinePaymentForm({ periodId }: { periodId: string }) {
   const router = useRouter();
-  const [householdId, setHouseholdId] = useState("");
+  const [household, setHousehold] = useState<PaymentHousehold | null>(null);
+  const [pickerKey, setPickerKey] = useState(0);
   const [electionType, setElectionType] = useState<ElectionType>("PARTIAL_BUYOUT");
   const [hours, setHours] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CHECK");
@@ -31,7 +33,7 @@ export function PtaVolunteerOfflinePaymentForm({ periodId }: { periodId: string 
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          householdId,
+          householdId: household?.id,
           electionType,
           ...(electionType === "PARTIAL_BUYOUT" ? { hoursElectedMinutes: Math.round(Number(hours || 0) * 60) } : {}),
           paymentMethod,
@@ -45,7 +47,8 @@ export function PtaVolunteerOfflinePaymentForm({ periodId }: { periodId: string 
         return;
       }
       setSuccess(true);
-      setHouseholdId("");
+      setHousehold(null);
+      setPickerKey((k) => k + 1);
       setHours("");
       setReference("");
       setNotes("");
@@ -60,10 +63,9 @@ export function PtaVolunteerOfflinePaymentForm({ periodId }: { periodId: string 
   return (
     <div className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-sm font-medium text-slate-900">
-          <span>Household id</span>
-          <input value={householdId} onChange={(e) => setHouseholdId(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-        </label>
+        <div className="sm:col-span-2">
+          <PtaVolunteerHouseholdPicker key={pickerKey} periodId={periodId} onSelect={setHousehold} />
+        </div>
         <label className="space-y-1 text-sm font-medium text-slate-900">
           <span>Buyout type</span>
           <select value={electionType} onChange={(e) => setElectionType(e.target.value as ElectionType)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
@@ -98,7 +100,7 @@ export function PtaVolunteerOfflinePaymentForm({ periodId }: { periodId: string 
       </label>
       <button
         type="button"
-        disabled={pending || !householdId.trim() || (electionType === "PARTIAL_BUYOUT" && !hours)}
+        disabled={pending || !household?.actions.recordOffline || (electionType === "PARTIAL_BUYOUT" && !hours)}
         onClick={submit}
         className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
       >

@@ -3,13 +3,10 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { classNames, fieldClassName, fieldErrorClassName } from "@/components/forms/formStyles";
+import { wallClockInputValue } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 type Option = { id: string; label: string };
-
-function toIsoDateTime(value: string) {
-  if (!value) return null;
-  return new Date(value).toISOString();
-}
 
 export function CommunicationLogForm({
   members,
@@ -22,6 +19,7 @@ export function CommunicationLogForm({
   events: Option[];
   defaults?: { memberId?: string; campaignId?: string; eventId?: string };
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [form, setForm] = useState({
     memberId: defaults.memberId ?? "",
@@ -34,7 +32,7 @@ export function CommunicationLogForm({
     outcome: "",
     followUpRequired: false,
     followUpDate: "",
-    communicationDate: new Date().toISOString().slice(0, 16),
+    communicationDate: wallClockInputValue(new Date(), timeZone),
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,8 +66,8 @@ export function CommunicationLogForm({
           message: form.message.trim() || null,
           outcome: form.outcome.trim() || null,
           followUpRequired: form.followUpRequired,
-          followUpDate: toIsoDateTime(form.followUpDate),
-          communicationDate: toIsoDateTime(form.communicationDate),
+          followUpDate: form.followUpDate || null,
+          communicationDate: form.communicationDate || null,
         }),
       });
       const payload = (await response.json().catch(() => null)) as

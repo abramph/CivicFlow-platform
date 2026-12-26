@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatEnumLabel } from "@/lib/formatting";
@@ -11,6 +12,7 @@ import { formatDateTime, formatEnumLabel } from "@/lib/formatting";
  */
 export default async function DuesRemindersPage() {
   const { organizationId } = await requirePermission("dues:read");
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const campaigns = await prisma.communicationCampaign.findMany({
     where: { organizationId, communicationType: "DUES_REMINDER" },
     orderBy: { createdAt: "desc" },
@@ -60,8 +62,8 @@ export default async function DuesRemindersPage() {
                   <td className="px-4 py-3">{formatEnumLabel(campaign.status)}</td>
                   <td className="px-4 py-3">{campaign.pushEnabled ? "Yes" : "No"}</td>
                   <td className="px-4 py-3">{campaign._count.recipients}</td>
-                  <td className="px-4 py-3">{campaign.scheduledFor ? formatDateTime(campaign.scheduledFor) : "—"}</td>
-                  <td className="px-4 py-3">{campaign.sentAt ? formatDateTime(campaign.sentAt) : "—"}</td>
+                  <td className="px-4 py-3">{campaign.scheduledFor ? formatDateTime(campaign.scheduledFor, timeZone) : "—"}</td>
+                  <td className="px-4 py-3">{campaign.sentAt ? formatDateTime(campaign.sentAt, timeZone) : "—"}</td>
                 </tr>
               ))}
             </tbody>

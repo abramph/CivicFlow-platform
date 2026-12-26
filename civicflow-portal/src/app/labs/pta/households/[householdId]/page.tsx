@@ -15,7 +15,13 @@ import { CreateDuesChargeForm } from "@/components/labs/pta/CreateDuesChargeForm
 import { RecordDuesPaymentForm } from "@/components/labs/pta/RecordDuesPaymentForm";
 import { WaiveDuesChargeButton } from "@/components/labs/pta/WaiveDuesChargeButton";
 import { ConfirmActionButton } from "@/components/labs/pta/ConfirmActionButton";
-import { formatDateTime } from "@/lib/formatting";
+import { ApplyDuesCreditButton } from "@/components/forms/ApplyDuesCreditButton";
+import { DuesPaymentHistory } from "@/components/app/DuesPaymentHistory";
+import { duesAccountOverview } from "@/lib/dues-ledger";
+import { ensureDefaultPaymentMethods } from "@/lib/payment-methods";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { prisma } from "@/lib/prisma";
+import { formatDate } from "@/lib/formatting";
 
 function centsToDollars(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
@@ -46,6 +52,14 @@ export default async function PtaHouseholdDetailPage({ params }: { params: Promi
     can("pta:dues:manage") ? getPtaHouseholdDuesStatus(organizationId, householdId) : Promise.resolve(null),
     getPtaProfile(organizationId),
   ]);
+
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const account = duesStatus && household.orgMemberId ? await duesAccountOverview({ organizationId, memberId: household.orgMemberId }) : null;
+  if (duesStatus) await ensureDefaultPaymentMethods(prisma, organizationId);
+  const methods = duesStatus
+    ? await prisma.paymentMethodConfig.findMany({ where: { organizationId }, orderBy: [{ sortOrder: "asc" }, { label: "asc" }], select: { method: true, label: true, isActive: true } })
+    : [];
+  const accepted = methods.filter((row) => row.isActive).map(({ method, label }) => ({ method: method as string, label }));
 
   const schoolYear = profile?.currentSchoolYear ?? household.schoolYear;
   const classrooms = can("pta:students:manage") ? await listPtaClassrooms(organizationId, schoolYear) : [];
@@ -191,6 +205,17 @@ export default async function PtaHouseholdDetailPage({ params }: { params: Promi
       {can("pta:dues:manage") ? (
         <SectionCard title="Dues" description="Charges, payments, and adjustments for this household.">
           <div id="dues" className="space-y-4">
+            {account ? (
+              <div className="grid gap-4 md:grid-cols-3">
+                <StatCard label="Still owed" value={centsToDollars(account.owedCents)} />
+                <StatCard label="Paid, less refunds" value={centsToDollars(account.paidCents)} />
+                <StatCard
+                  label="Credit"
+                  value={centsToDollars(account.creditCents)}
+                  helper={account.creditCents > 0 && account.owedCents > 0 && household.orgMemberId ? <ApplyDuesCreditButton memberId={household.orgMemberId} creditCents={account.creditCents} /> : "Money that covers no charge yet"}
+                />
+              </div>
+            ) : null}
             {duesStatus && duesStatus.charges.length === 0 ? (
               <EmptyState title="No dues charges yet" description="Create this year's charge below." />
             ) : (
@@ -198,20 +223,26 @@ export default async function PtaHouseholdDetailPage({ params }: { params: Promi
                 <div key={charge.id} className="rounded-lg border border-slate-200 p-4">
                   <div className="mb-2 flex flex-wrap items-center gap-3">
                     <StatusPill status={CHARGE_STATUS_TONE[charge.status] ?? "unknown"} label={charge.status} />
-                    <span className="text-sm text-slate-600">Due {formatDateTime(charge.dueDate)}</span>
+                    <span className="text-sm text-slate-600">Due {formatDate(charge.dueDate, timeZone)}</span>
                     <span className="text-sm text-slate-600">
                       {centsToDollars(Math.round(Number(charge.amountPaid) * 100))} / {centsToDollars(Math.round(Number(charge.amountDue) * 100))} paid
                     </span>
                   </div>
                   {charge.status === "PENDING" || charge.status === "PARTIAL" ? (
                     <div className="flex flex-wrap gap-2">
-                      <RecordDuesPaymentForm householdId={household.id} chargeId={charge.id} />
+                      <RecordDuesPaymentForm householdId={household.id} chargeId={charge.id} methods={accepted} />
                       <WaiveDuesChargeButton householdId={household.id} chargeId={charge.id} />
                     </div>
                   ) : null}
                 </div>
               ))
             )}
+            {account ? (
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold text-slate-950">Payment history</h3>
+                <DuesPaymentHistory payments={account.payments} timeZone={timeZone} methodLabels={Object.fromEntries(methods.map((row) => [row.method, row.label]))} />
+              </div>
+            ) : null}
             <CreateDuesChargeForm householdId={household.id} defaultSchoolYear={schoolYear} defaultAmountCents={profile?.defaultDuesAmountCents ?? null} />
           </div>
         </SectionCard>

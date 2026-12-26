@@ -2,7 +2,9 @@ import type { Event } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { EVENT_STATUSES } from "@/lib/event-status";
-import { z, ValidationError } from "@/lib/validation";
+import { momentText, z, ValidationError } from "@/lib/validation";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { momentFromInput } from "@/lib/calendar-dates";
 
 /**
  * Shared Event create/update business logic — used by both the web portal
@@ -14,7 +16,7 @@ import { z, ValidationError } from "@/lib/validation";
 const optionalTextField = (maxLength: number) =>
   z.union([z.string().trim().max(maxLength), z.literal(""), z.null()]).optional();
 
-const optionalDateTimeField = z.union([z.string().datetime(), z.literal(""), z.null()]).optional();
+const optionalDateTimeField = z.union([momentText, z.literal(""), z.null()]).optional();
 
 function normalizeOptionalText(value: string | null | undefined) {
   if (value === undefined) return undefined;
@@ -23,10 +25,10 @@ function normalizeOptionalText(value: string | null | undefined) {
   return trimmed ? trimmed : null;
 }
 
-function normalizeOptionalDateTime(value: string | null | undefined) {
+function normalizeOptionalDateTime(value: string | null | undefined, timeZone: string) {
   if (value === undefined) return undefined;
   if (!value) return null;
-  return new Date(value);
+  return momentFromInput(value, timeZone);
 }
 
 export const createEventSchema = z.object({
@@ -61,8 +63,9 @@ export async function createEvent(
   actor: EventMutationActor,
   input: CreateEventInput
 ): Promise<Event> {
-  const startAt = normalizeOptionalDateTime(input.startAt);
-  const endAt = normalizeOptionalDateTime(input.endAt);
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const startAt = normalizeOptionalDateTime(input.startAt, timeZone);
+  const endAt = normalizeOptionalDateTime(input.endAt, timeZone);
 
   if (startAt && endAt && endAt < startAt) {
     throw new ValidationError("Event end time must be on or after the start time.");
@@ -107,8 +110,9 @@ export async function updateEvent(
     return { ok: false, status: 404, error: "Event not found" };
   }
 
-  const startAt = input.startAt !== undefined ? normalizeOptionalDateTime(input.startAt) : existing.startAt;
-  const endAt = input.endAt !== undefined ? normalizeOptionalDateTime(input.endAt) : existing.endAt;
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const startAt = input.startAt !== undefined ? normalizeOptionalDateTime(input.startAt, timeZone) : existing.startAt;
+  const endAt = input.endAt !== undefined ? normalizeOptionalDateTime(input.endAt, timeZone) : existing.endAt;
 
   if (startAt && endAt && endAt < startAt) {
     throw new ValidationError("Event end time must be on or after the start time.");
@@ -120,8 +124,8 @@ export async function updateEvent(
       ...(input.title !== undefined ? { title: input.title.trim() } : {}),
       ...(input.description !== undefined ? { description: normalizeOptionalText(input.description) } : {}),
       ...(input.location !== undefined ? { location: normalizeOptionalText(input.location) } : {}),
-      ...(input.startAt !== undefined ? { startAt: normalizeOptionalDateTime(input.startAt) } : {}),
-      ...(input.endAt !== undefined ? { endAt: normalizeOptionalDateTime(input.endAt) } : {}),
+      ...(input.startAt !== undefined ? { startAt: normalizeOptionalDateTime(input.startAt, timeZone) } : {}),
+      ...(input.endAt !== undefined ? { endAt: normalizeOptionalDateTime(input.endAt, timeZone) } : {}),
       ...(input.status !== undefined ? { status: input.status.trim() } : {}),
       ...(input.notes !== undefined ? { notes: normalizeOptionalText(input.notes) } : {}),
     },

@@ -2,6 +2,10 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
+import { formatDateTime } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/authOptions";
 
 type SearchParams = Promise<{ token?: string; meeting?: string; org?: string; status?: string; time?: string }>;
 
@@ -46,6 +50,7 @@ function ResultCard({ children }: { children: React.ReactNode }) {
 
 export default async function AttendanceCheckInPage({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams;
+  const timeZone = await getOrganizationTimeZone((await getServerSession(authOptions))?.organizationId);
 
   // Already processed and redirected here with display data, no raw token
   // left in the URL — render the confirmation directly, no re-submission.
@@ -57,7 +62,7 @@ export default async function AttendanceCheckInPage({ searchParams }: { searchPa
         <div className="mt-4 space-y-1 text-sm text-slate-700">
           <p className="font-semibold">{decodeURIComponent(params.meeting)}</p>
           {params.org ? <p className="text-slate-500">{decodeURIComponent(params.org)}</p> : null}
-          {params.time ? <p className="text-slate-500">{new Date(params.time).toLocaleString()}</p> : null}
+          {params.time ? <p className="text-slate-500">{formatDateTime(params.time, timeZone)}</p> : null}
           {params.status === "LATE" ? (
             <p className="mt-2 inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">Marked Late</p>
           ) : (

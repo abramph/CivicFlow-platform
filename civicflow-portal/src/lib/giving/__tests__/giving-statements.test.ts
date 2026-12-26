@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { inDays } from "@/lib/calendar-dates";
 
 const findUniqueOrgSettings = vi.fn();
 const findUniqueOrg = vi.fn();
@@ -6,6 +7,7 @@ const findManyContributions = vi.fn();
 const countContributions = vi.fn();
 const groupByContributions = vi.fn();
 const findFirstStatement = vi.fn();
+const findManyStatements = vi.fn();
 const createStatement = vi.fn();
 const updateStatement = vi.fn();
 const uploadBufferToSpaces = vi.fn();
@@ -13,17 +15,30 @@ const createAuditEvent = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // Filing: the statement that is current now, which here is always the one just looked up.
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({
+        $executeRaw: async () => 0,
+        contributionStatement: {
+          findMany: async () => [await findFirstStatement.mock.results.at(-1)?.value].filter(Boolean),
+          create: (...a: unknown[]) => createStatement(...a),
+          updateMany: (...a: unknown[]) => updateStatement(...a),
+        },
+      }),
     orgSettings: { findUnique: (...a: unknown[]) => findUniqueOrgSettings(...a) },
-    organization: { findUnique: (...a: unknown[]) => findUniqueOrg(...a) },
+    // Giving is a church module: the organizations in these tests are churches.
+    organization: {
+      findUnique: (...a: unknown[]) =>
+        Promise.resolve(findUniqueOrg(...a)).then((org) => (org ? { primaryVertical: "CHURCH", ...(org as object) } : org)),
+    },
     contribution: {
       findMany: (...a: unknown[]) => findManyContributions(...a),
       count: (...a: unknown[]) => countContributions(...a),
       groupBy: (...a: unknown[]) => groupByContributions(...a),
     },
     contributionStatement: {
-      findFirst: (...a: unknown[]) => findFirstStatement(...a),
-      create: (...a: unknown[]) => createStatement(...a),
-      update: (...a: unknown[]) => updateStatement(...a),
+      // What was issued so far to one person, or the exception report.
+      findMany: async (...a: [{ select?: { version?: boolean } }]) => (a[0].select?.version ? [await findFirstStatement(...a)].filter(Boolean) : findManyStatements(...a)),
     },
   },
 }));
@@ -57,6 +72,7 @@ beforeEach(() => {
   createStatement.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ id: "st-1", ...args.data }));
   countContributions.mockResolvedValue(0);
   groupByContributions.mockResolvedValue([]);
+  findManyStatements.mockResolvedValue([]);
 });
 
 describe("statement data collection (§30)", () => {
@@ -65,8 +81,7 @@ describe("statement data collection (§30)", () => {
     await collectStatementData("org-1", { memberId: "m1" }, 2026);
     const where = findManyContributions.mock.calls[0][0].where;
     expect(where).toMatchObject({ organizationId: "org-1", voidedAt: null, statementEligible: true });
-    expect(where.contributionDate.gte.toISOString()).toBe("2026-01-01T00:00:00.000Z");
-    expect(where.contributionDate.lt.toISOString()).toBe("2027-01-01T00:00:00.000Z");
+    expect(where).toMatchObject(inDays("contributionDate", "2026-01-01", "2026-12-31", "America/New_York"));
     expect(where.OR).toEqual([{ memberId: "m1" }]);
   });
 });
@@ -103,13 +118,13 @@ describe("versioning (§94)", () => {
     expect(uploadBufferToSpaces).toHaveBeenCalled();
 
     // Reissue without a reason → refused.
-    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1 });
+    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1, status: "GENERATED" });
     await expect(
       generateStatement({ organizationId: "org-1", subject: { memberId: "m1" }, subjectName: "Pat", year: 2026, generatedByUserId: "fin-1" })
     ).rejects.toMatchObject({ status: 409 });
 
     // Reissue with a reason → v2, prior superseded + linked.
-    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1 });
+    findFirstStatement.mockResolvedValueOnce({ id: "st-old", version: 1, status: "GENERATED" });
     const second = await generateStatement({
       organizationId: "org-1",
       subject: { memberId: "m1" },
@@ -120,7 +135,7 @@ describe("versioning (§94)", () => {
     });
     expect(second.version).toBe(2);
     expect(updateStatement.mock.calls[0][0]).toMatchObject({
-      where: { id: "st-old" },
+      where: { id: { in: ["st-old"] } },
       data: { status: "SUPERSEDED", supersededById: "st-1" },
     });
     expect(createAuditEvent).toHaveBeenCalledWith(
@@ -139,6 +154,8 @@ describe("versioning (§94)", () => {
 });
 
 describe("exception report (§96)", () => {
+  beforeEach(() => findManyContributions.mockReset().mockResolvedValue([]));
+
   it("names unattributed and unassigned contributions with counts", async () => {
     countContributions.mockResolvedValueOnce(2).mockResolvedValueOnce(1);
     groupByContributions.mockResolvedValueOnce([{ providerPaymentIntentId: "pi_dup", _count: 2 }]);

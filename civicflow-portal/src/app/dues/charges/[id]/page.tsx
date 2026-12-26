@@ -3,14 +3,27 @@ import { requirePermission } from "@/lib/auth-guards";
 import { paymentMethodLabels as defaultPaymentMethodLabels } from "@/lib/payment-methods";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
+import { ApplyDuesCreditButton } from "@/components/forms/ApplyDuesCreditButton";
 import { DuesAdjustmentForm } from "@/components/forms/DuesAdjustmentForm";
+import { duesCreditCents } from "@/lib/dues-ledger";
+import { owedCents } from "@/lib/dues-money";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import {
   formatCurrency,
   formatDate,
   formatEnumLabel,
+  formatMomentDate,
   formatPersonName,
   formatText,
 } from "@/lib/formatting";
+
+const ALLOCATION_LABEL = {
+  PAYMENT: "Payment",
+  CREDIT_APPLIED: "Credit used",
+  EXCESS_RELEASED: "Overpaid part moved to credit",
+  CORRECTION: "Reversed or refunded",
+  CORRECTION_WITHDRAWN: "Correction withdrawn",
+} as const;
 
 export default async function DuesChargeDetailPage({
   params,
@@ -30,9 +43,9 @@ export default async function DuesChargeDetailPage({
           category: true,
         },
       },
-      payments: {
-        orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }],
-      },
+      // Payments from before applications were recorded cover the charge they name.
+      payments: { where: { allocationsRecorded: false, voidedAt: null } },
+      allocations: { include: { duesPayment: true }, orderBy: { createdAt: "asc" } },
       adjustments: {
         orderBy: { createdAt: "desc" },
       },
@@ -62,8 +75,14 @@ export default async function DuesChargeDetailPage({
   for (const method of paymentMethods) {
     methodLabels[method.method] = method.label;
   }
+  const timeZone = await getOrganizationTimeZone(organizationId);
+  const credit = canWrite ? await duesCreditCents({ organizationId, memberId: charge.memberId }) : 0;
+  const applied = [
+    ...charge.payments.map((payment) => ({ id: payment.id, what: "Payment", payment, amount: Number(payment.amount) })),
+    ...charge.allocations.map((row) => ({ id: row.id, what: ALLOCATION_LABEL[row.kind], payment: row.duesPayment, amount: Number(row.amount) })),
+  ].sort((a, b) => b.payment.paymentDate.getTime() - a.payment.paymentDate.getTime());
   const adjustmentTotal = charge.adjustments.reduce((sum, adjustment) => sum + Number(adjustment.amount), 0);
-  const balance = Math.max(0, Number(charge.amountDue) - Number(charge.amountPaid) - adjustmentTotal);
+  const balance = owedCents(charge) / 100;
 
   return (
     <main className="space-y-6">
@@ -71,7 +90,7 @@ export default async function DuesChargeDetailPage({
         title="Dues Charge Detail"
         description="Charge detail showing member attribution, source account, and all payments applied to the charge."
         actions={[
-          ...(charge.status === "PAID"
+          ...(balance === 0
             ? []
             : [{ href: `/dues/payments/new?chargeId=${charge.id}`, label: "Pay This Charge", tone: "primary" as const }]),
           { href: `/members/${charge.member.id}`, label: "View Member" },
@@ -89,9 +108,11 @@ export default async function DuesChargeDetailPage({
         <StatCard label="Balance" value={formatCurrency(balance)} />
       </div>
 
+      {credit > 0 && balance > 0 ? <ApplyDuesCreditButton memberId={charge.member.id} chargeId={charge.id} creditCents={credit} /> : null}
+
       <SectionCard title="Charge Overview" description="The charge stays linked to both the member and the originating dues account.">
         <div className="grid gap-4 md:grid-cols-2">
-          <StatCard label="Due Date" value={formatDate(charge.dueDate)} />
+          <StatCard label="Due Date" value={formatDate(charge.dueDate, timeZone)} />
           <StatCard label="Dues Account" value={charge.duesAccount.name} />
           <StatCard
             label="Dues Category"
@@ -124,7 +145,7 @@ export default async function DuesChargeDetailPage({
                 <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-600">No adjustments recorded for this charge.</td></tr>
               ) : charge.adjustments.map((adjustment) => (
                 <tr key={adjustment.id} className="border-t border-slate-100">
-                  <td className="px-4 py-3 text-slate-900">{formatDate(adjustment.createdAt)}</td>
+                  <td className="px-4 py-3 text-slate-900">{formatMomentDate(adjustment.createdAt, timeZone)}</td>
                   <td className="px-4 py-3 text-slate-900">{formatEnumLabel(adjustment.adjustmentType)}</td>
                   <td className="px-4 py-3 text-slate-900">{adjustment.reason}</td>
                   <td className="px-4 py-3 text-slate-900">{formatCurrency(adjustment.amount)}</td>
@@ -135,35 +156,37 @@ export default async function DuesChargeDetailPage({
         </div>
       </SectionCard>
 
-      <SectionCard title="Applied Payments" description="Payments linked to this charge automatically update the charge balance and status.">
+      <SectionCard title="Applied Payments" description="Every payment, credit and correction applied to this charge. Their sum is the amount paid.">
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead className="bg-slate-50 text-left text-slate-700">
               <tr>
                 <th className="px-4 py-3">Payment date</th>
+                <th className="px-4 py-3">Applied as</th>
                 <th className="px-4 py-3">Method</th>
                 <th className="px-4 py-3">Reference</th>
                 <th className="px-4 py-3">Amount</th>
               </tr>
             </thead>
             <tbody>
-              {charge.payments.length === 0 ? (
+              {applied.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-4 py-6 text-center text-slate-600">
+                  <td colSpan={5} className="px-4 py-6 text-center text-slate-600">
                     No payments have been applied to this charge yet.
                   </td>
                 </tr>
               ) : (
-                charge.payments.map((payment) => (
-                  <tr key={payment.id} className="border-t border-slate-100">
+                applied.map(({ id, what, payment, amount }) => (
+                  <tr key={id} className="border-t border-slate-100">
                     <td className="px-4 py-3 text-slate-900">
                       <Link href={`/dues/payments/${payment.id}`} className="text-emerald-700 hover:underline">
-                        {formatDate(payment.paymentDate)}
+                        {formatDate(payment.paymentDate, timeZone)}
                       </Link>
                     </td>
+                    <td className="px-4 py-3 text-slate-900">{what}</td>
                     <td className="px-4 py-3 text-slate-900">{methodLabels[payment.method] ?? formatEnumLabel(payment.method)}</td>
                     <td className="px-4 py-3 text-slate-900">{payment.reference || "—"}</td>
-                    <td className="px-4 py-3 text-slate-900">{formatCurrency(payment.amount)}</td>
+                    <td className="px-4 py-3 text-slate-900">{formatCurrency(amount)}</td>
                   </tr>
                 ))
               )}

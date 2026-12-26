@@ -1,7 +1,11 @@
 import type { PaymentImportSourceType, Prisma } from "@prisma/client";
+import { calendarDay, isDay, momentDay, storedDay, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
+import { requireArrivedPayment } from "@/lib/payments/payment-day";
 import { prisma } from "@/lib/prisma";
+import { recordDuesPayment } from "@/lib/dues-payments";
 import { isValidEmail } from "@/lib/email";
 import { ValidationError } from "@/lib/validation";
 
@@ -125,6 +129,26 @@ export async function matchPaymentImportItem(organizationId: string, input: {
   return { memberId: null, confidence: 0 };
 }
 
+/** The day a payment file names. Files write it in many ways, always as the day alone or with a clock. */
+export function readImportedDay(text: string, timeZone: string, now = new Date()): string {
+  const value = text.trim();
+  if (!value) return todayIn(timeZone, now);
+  // An exact moment (with a zone) is the day it was for the organization.
+  if (/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/.test(value)) return calendarDay(value, timeZone);
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(value);
+  const american = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?!\d)/.exec(value);
+  const parts = iso ? [iso[1], iso[2], iso[3]] : american ? [american[3].padStart(4, "20"), american[1], american[2]] : null;
+  if (parts) {
+    const day = `${parts[0]}-${parts[1].padStart(2, "0")}-${parts[2].padStart(2, "0")}`;
+    if (isDay(day)) return day;
+  } else {
+    // "Mar 5, 2026": written and read back as UTC, so the server's own clock plays no part.
+    const date = new Date(`${value} UTC`);
+    if (!Number.isNaN(date.getTime())) return momentDay(date, "UTC");
+  }
+  throw new ValidationError(`The date "${value}" can't be read. Use month/day/year.`);
+}
+
 export async function buildPaymentImportItemData(organizationId: string, sourceType: PaymentImportSourceType, row: Record<string, string>) {
   const payerName = findValue(row, ["payer name", "name", "customer", "sender", "from"]);
   const payerEmail = findValue(row, ["payer email", "email", "sender email"]);
@@ -133,12 +157,13 @@ export async function buildPaymentImportItemData(organizationId: string, sourceT
   const externalTransactionId = findValue(row, ["transaction id", "transaction", "id", "reference", "confirmation"]);
   const amountText = findValue(row, ["amount", "gross", "net", "total"]).replace(/[$,]/g, "");
   const dateText = findValue(row, ["date", "transaction date", "created", "paid at"]);
+  const timeZone = await getOrganizationTimeZone(organizationId);
   const match = await matchPaymentImportItem(organizationId, { payerName, payerEmail, payerPhone, memo });
 
   return {
     sourceType,
     externalTransactionId: externalTransactionId || null,
-    transactionDate: dateText ? new Date(dateText) : new Date(),
+    transactionDate: storedDay(readImportedDay(dateText, timeZone)),
     payerName: payerName || null,
     payerEmail: payerEmail || null,
     payerPhone: payerPhone || null,
@@ -161,6 +186,7 @@ export async function postPaymentImportItem(input: {
   campaignId?: string | null;
   eventId?: string | null;
   receiptRequested?: boolean;
+  confirmOverpayment?: boolean;
 }) {
   const item = await prisma.paymentImportItem.findFirst({
     where: { id: input.itemId, organizationId: input.organizationId },
@@ -173,33 +199,41 @@ export async function postPaymentImportItem(input: {
 
   const member = await prisma.orgMember.findFirst({ where: { id: memberId, organizationId: input.organizationId } });
   if (!member) throw new Error("Member not found in organization");
+  await requireArrivedPayment(input.organizationId, item.transactionDate);
 
   if (input.postedAs === "DUES_PAYMENT") {
     const charge = input.duesChargeId
       ? await prisma.duesCharge.findFirst({ where: { id: input.duesChargeId, organizationId: input.organizationId, memberId } })
       : null;
+    // A requested charge that is not this member's charge in this organization
+    // must fail the post, not silently post the payment unallocated.
+    if (input.duesChargeId && !charge) throw new Error("Dues charge not found for this member in organization");
     const method = (methodBySource[item.sourceType] ?? "OTHER") as "ZELLE" | "CASH_APP" | "VENMO" | "PAYPAL" | "STRIPE" | "ACH" | "PAYROLL_CHECKOFF" | "OTHER";
     const payment = await prisma.$transaction(async (tx) => {
-      const row = await tx.duesPayment.create({
-        data: {
+      // Claim the verified import item before creating any financial record.
+      // A concurrent request must not post the same item twice.
+      const claim = await tx.paymentImportItem.updateMany({
+        where: { id: item.id, organizationId: input.organizationId, verificationStatus: "VERIFIED", postedAs: null },
+        data: { verificationStatus: "POSTED", postedAs: "DUES_PAYMENT" },
+      });
+      if (claim.count !== 1) throw new Error("Import item has already been posted or is no longer verified");
+      const row = await recordDuesPayment(
+        {
           organizationId: input.organizationId,
           memberId,
           duesChargeId: charge?.id ?? null,
           duesAccountId: charge?.duesAccountId ?? null,
-          amount: item.amount,
+          amount: Number(item.amount),
           paymentDate: item.transactionDate,
           method,
           reference: item.externalTransactionId,
           notes: item.memo,
+          createdByUserId: input.actorUserId,
+          charge,
+          overpaymentConfirmed: input.confirmOverpayment === true,
         },
-      });
-      if (charge) {
-        const nextAmountPaid = Number(charge.amountPaid) + Number(item.amount);
-        await tx.duesCharge.update({
-          where: { id: charge.id },
-          data: { amountPaid: nextAmountPaid, status: nextAmountPaid >= Number(charge.amountDue) ? "PAID" : "PARTIAL" },
-        });
-      }
+        tx
+      );
       await tx.paymentImportItem.update({
         where: { id: item.id },
         data: { verificationStatus: "POSTED", postedAs: "DUES_PAYMENT", postedDuesPaymentId: row.id, matchedMemberId: memberId, matchedDuesChargeId: charge?.id ?? item.matchedDuesChargeId, reviewedByUserId: input.actorUserId ?? null, reviewedAt: new Date() },
@@ -211,13 +245,30 @@ export async function postPaymentImportItem(input: {
     return { duesPayment: payment };
   }
 
+  const campaignId = input.campaignId || item.matchedCampaignId;
+  const eventId = input.eventId || item.matchedEventId;
+  // Foreign-key constraints alone do not enforce tenant ownership.
+  if (campaignId) {
+    const campaign = await prisma.campaign.findFirst({ where: { id: campaignId, organizationId: input.organizationId }, select: { id: true } });
+    if (!campaign) throw new Error("Campaign not found in organization");
+  }
+  if (eventId) {
+    const event = await prisma.event.findFirst({ where: { id: eventId, organizationId: input.organizationId }, select: { id: true } });
+    if (!event) throw new Error("Event not found in organization");
+  }
+
   const contribution = await prisma.$transaction(async (tx) => {
+    const claim = await tx.paymentImportItem.updateMany({
+      where: { id: item.id, organizationId: input.organizationId, verificationStatus: "VERIFIED", postedAs: null },
+      data: { verificationStatus: "POSTED", postedAs: "CONTRIBUTION" },
+    });
+    if (claim.count !== 1) throw new Error("Import item has already been posted or is no longer verified");
     const row = await tx.contribution.create({
       data: {
         organizationId: input.organizationId,
         memberId,
-        campaignId: input.campaignId || item.matchedCampaignId,
-        eventId: input.eventId || item.matchedEventId,
+        campaignId,
+        eventId,
         amount: item.amount,
         contributionDate: item.transactionDate,
         paymentMethod: (methodBySource[item.sourceType] ?? "OTHER") as "ZELLE" | "CASH_APP" | "VENMO" | "PAYPAL" | "STRIPE" | "ACH" | "PAYROLL_CHECKOFF" | "OTHER",
@@ -229,7 +280,7 @@ export async function postPaymentImportItem(input: {
     });
     await tx.paymentImportItem.update({
       where: { id: item.id },
-      data: { verificationStatus: "POSTED", postedAs: "CONTRIBUTION", postedContributionId: row.id, matchedMemberId: memberId, matchedCampaignId: input.campaignId || item.matchedCampaignId, matchedEventId: input.eventId || item.matchedEventId, reviewedByUserId: input.actorUserId ?? null, reviewedAt: new Date() },
+      data: { verificationStatus: "POSTED", postedAs: "CONTRIBUTION", postedContributionId: row.id, matchedMemberId: memberId, matchedCampaignId: campaignId, matchedEventId: eventId, reviewedByUserId: input.actorUserId ?? null, reviewedAt: new Date() },
     });
     return row;
   });

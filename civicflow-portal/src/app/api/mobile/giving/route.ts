@@ -1,11 +1,15 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireMobileMembership } from "@/lib/mobile-auth";
+import { giftMoneySelect, sumNetGifts } from "@/lib/giving/net-gift";
 import { getGivingSettings } from "@/lib/giving/module";
 import { getProcessingCostCoverageSettings } from "@/lib/giving/processing-cost-coverage";
 import { listMySchedules } from "@/lib/giving/recurring";
+import { pendingCancellations } from "@/lib/giving/recurring-cancellation";
 import { listMyPledges } from "@/lib/giving/pledges";
 import { prisma } from "@/lib/prisma";
 import { ValidationError } from "@/lib/validation";
+import { inDays, todayIn } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * GET /api/mobile/giving?organizationId=...
@@ -25,7 +29,8 @@ export async function GET(request: Request) {
       return Response.json({ ok: true, data: { enabled: false } });
     }
 
-    const yearStart = new Date(Date.UTC(new Date().getUTCFullYear(), 0, 1));
+    const timeZone = await getOrganizationTimeZone(verifiedOrgId);
+    const yearStart = `${todayIn(timeZone).slice(0, 4)}-01-01`;
     const [coverageSettings, funds, history, schedules, pledges, statements, yearRows] = await Promise.all([
       getProcessingCostCoverageSettings(verifiedOrgId),
       prisma.fund.findMany({
@@ -75,13 +80,14 @@ export async function GET(request: Request) {
         where: {
           organizationId: verifiedOrgId,
           voidedAt: null,
-          contributionDate: { gte: yearStart },
+          ...inDays("contributionDate", yearStart, null, timeZone),
           OR: [{ memberId }, { contributorUserId: session.userId }],
         },
-        select: { amount: true, refundedAmount: true },
+        select: giftMoneySelect,
       }),
     ]);
 
+    const waiting = await pendingCancellations(schedules);
     return Response.json({
       ok: true,
       data: {
@@ -95,7 +101,7 @@ export async function GET(request: Request) {
           percentBps: coverageSettings.percentBps,
           fixedCents: coverageSettings.fixedCents,
         },
-        yearTotal: yearRows.reduce((sum, row) => sum + Number(row.amount) - Number(row.refundedAmount ?? 0), 0),
+        yearTotal: sumNetGifts(yearRows),
         funds: funds.map((fund) => ({
           id: fund.id,
           name: fund.name,
@@ -123,6 +129,7 @@ export async function GET(request: Request) {
           nextContributionDate: schedule.nextContributionDate?.toISOString() ?? null,
           paymentMethodDescriptor: schedule.paymentMethodDescriptor,
           coverProcessingCosts: schedule.coverProcessingCosts,
+          cancellationRequestedAt: waiting.get(schedule.id)?.toISOString() ?? null,
         })),
         pledges: pledges.map((pledge) => ({
           id: pledge.id,

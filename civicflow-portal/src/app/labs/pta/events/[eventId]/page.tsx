@@ -5,12 +5,14 @@ import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { Breadcrumbs, StatusPill, EmptyState } from "@/components/admin/OperationsUI";
 import { PtaLabsBadge } from "@/components/labs/pta/PtaLabsBadge";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const RSVP_TONE: Record<string, string> = { GOING: "healthy", MAYBE: "warning", NOT_GOING: "unknown" };
 
 export default async function PtaEventDetailPage({ params }: { params: Promise<{ eventId: string }> }) {
   const { eventId } = await params;
   const { organizationId, access } = await getPtaPageGate("pta:events:manage");
+  const timeZone = await getOrganizationTimeZone(organizationId);
 
   if (!access.available) {
     return (
@@ -35,7 +37,7 @@ export default async function PtaEventDetailPage({ params }: { params: Promise<{
     <main className="space-y-6">
       <PtaLabsBadge />
       <Breadcrumbs items={[{ href: "/labs/pta/events", label: "Events" }, { label: event.title }]} />
-      <PageHeader title={event.title} description={event.startAt ? `${formatDateTime(event.startAt)}${event.location ? ` · ${event.location}` : ""}` : undefined} />
+      <PageHeader title={event.title} description={event.startAt ? `${formatDateTime(event.startAt, timeZone)}${event.location ? ` · ${event.location}` : ""}` : undefined} />
 
       <SectionCard title="RSVP summary">
         <div className="grid gap-4 md:grid-cols-3">

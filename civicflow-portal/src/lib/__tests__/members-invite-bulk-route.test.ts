@@ -26,6 +26,7 @@ const findUniqueOrganization = vi.fn().mockResolvedValue({ name: "ThrivePath Fou
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    orgSettings: { findUnique: async () => ({ timezone: "America/New_York" }) },
     orgMember: { findMany: (...args: unknown[]) => findManyOrgMember(...args) },
     memberInvite: { findMany: (...args: unknown[]) => findManyMemberInvite(...args) },
     organization: { findUnique: (...args: unknown[]) => findUniqueOrganization(...args) },

@@ -1,11 +1,12 @@
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { formatDateTime } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { prisma } from "@/lib/prisma";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MemberAnnouncementsPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -14,6 +15,7 @@ export default async function MemberAnnouncementsPage({ searchParams }: { search
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const recipients = await prisma.communicationRecipient.findMany({
     where: {
@@ -37,7 +39,7 @@ export default async function MemberAnnouncementsPage({ searchParams }: { search
           recipients.map((recipient) => (
             <div key={recipient.campaign.id} className="rounded-xl border border-slate-200 bg-white p-4">
               <p className="font-semibold text-slate-900">{recipient.campaign.subject || recipient.campaign.title}</p>
-              {recipient.campaign.sentAt ? <p className="text-xs text-slate-500">{formatDateTime(recipient.campaign.sentAt)}</p> : null}
+              {recipient.campaign.sentAt ? <p className="text-xs text-slate-500">{formatDateTime(recipient.campaign.sentAt, timeZone)}</p> : null}
               <p className="mt-2 whitespace-pre-wrap text-sm text-slate-800">{recipient.campaign.body}</p>
             </div>
           ))

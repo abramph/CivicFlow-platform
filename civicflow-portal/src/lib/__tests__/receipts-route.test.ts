@@ -28,8 +28,10 @@ const findFirstOrgMember = vi.fn();
 const findFirstContributionReceipt = vi.fn();
 const createContributionReceipt = vi.fn();
 const findManyContributionReceipt = vi.fn();
+vi.mock("@/lib/organization-time", () => ({ getOrganizationTimeZone: async () => "America/New_York" }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    duesReceipt: { findFirst: async () => null },
     contribution: { findFirst: (...args: unknown[]) => findFirstContribution(...args) },
     orgMember: { findFirst: (...args: unknown[]) => findFirstOrgMember(...args) },
     contributionReceipt: {
@@ -100,13 +102,14 @@ describe("POST /api/receipts", () => {
 
   it("is idempotent — returns the existing receipt instead of creating a duplicate for the same contribution", async () => {
     findFirstContribution.mockResolvedValueOnce({ id: "contribution-1", organizationId: "org-a", memberId: null, amount: 100, contributionDate: new Date() });
-    findFirstContributionReceipt.mockResolvedValueOnce({ id: "receipt-1", contributionId: "contribution-1" });
+    const onFile = { id: "receipt-1", organizationId: "org-a", contributionId: "contribution-1", metadata: { fileKey: "receipts/org-a/receipt-1.pdf" } };
+    findFirstContributionReceipt.mockResolvedValueOnce(onFile);
 
     const response = await POST(postRequest({ contributionId: "contribution-1" }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body).toEqual({ ok: true, data: { id: "receipt-1", contributionId: "contribution-1" }, existing: true });
+    expect(body).toEqual({ ok: true, data: onFile, existing: true });
     expect(createContributionReceipt).not.toHaveBeenCalled();
     expect(generateAndStoreReceiptPdf).not.toHaveBeenCalled();
   });

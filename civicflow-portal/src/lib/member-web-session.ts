@@ -94,3 +94,20 @@ export async function requireMemberWebSession(organizationId: string): Promise<M
   await assertOrganizationAccess(organizationId);
   return memberSession;
 }
+
+/**
+ * Page variant for the member web pages (/m/*): the member session, but a
+ * member of an organization whose trial has ended or whose subscription is
+ * suspended or ended is sent to /m/unavailable instead of seeing its pages.
+ * Members are not told why (billing is the organization's business).
+ */
+export async function getGatedMemberWebSession(requestedOrgId?: string): Promise<MemberWebSession | null> {
+  const memberSession = await getMemberWebSession(requestedOrgId);
+  if (!memberSession) return null;
+  const { resolveOrganizationAccess } = await import("@/lib/subscription-gate");
+  if (!(await resolveOrganizationAccess(memberSession.organizationId)).allowed) {
+    const { redirect } = await import("next/navigation");
+    redirect("/m/unavailable");
+  }
+  return memberSession;
+}

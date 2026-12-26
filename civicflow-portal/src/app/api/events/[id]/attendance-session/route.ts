@@ -2,12 +2,14 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { parseJsonBody, z } from "@/lib/validation";
+import { momentText, parseJsonBody, z } from "@/lib/validation";
+import { momentFromInput } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const createSchema = z.object({
   mode: z.enum(["ROTATING_QR", "STATIC_QR"]).default("ROTATING_QR"),
-  opensAt: z.union([z.string().datetime(), z.null()]).optional(),
-  closesAt: z.union([z.string().datetime(), z.null()]).optional(),
+  opensAt: z.union([momentText, z.null()]).optional(),
+  closesAt: z.union([momentText, z.null()]).optional(),
   lateThresholdMinutes: z.number().int().min(0).max(180).optional(),
   rotationSeconds: z.number().int().min(5).max(300).optional(),
 });
@@ -39,6 +41,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const { session: authSession, organizationId } = await requirePermission("attendance:write", "throw");
     const { id } = await params;
     const input = await parseJsonBody(request, createSchema);
+    const timeZone = await getOrganizationTimeZone(organizationId);
 
     const event = await prisma.event.findFirst({ where: { id, organizationId } });
     if (!event) return Response.json({ ok: false, error: "Event not found" }, { status: 404 });
@@ -60,8 +63,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         organizationId,
         eventId: id,
         mode: input.mode,
-        opensAt: input.opensAt ? new Date(input.opensAt) : null,
-        closesAt: input.closesAt ? new Date(input.closesAt) : null,
+        opensAt: input.opensAt ? momentFromInput(input.opensAt, timeZone) : null,
+        closesAt: input.closesAt ? momentFromInput(input.closesAt, timeZone) : null,
         lateThresholdMinutes: input.lateThresholdMinutes ?? 10,
         rotationSeconds: input.rotationSeconds ?? 30,
         createdByUserId: authSession.userId,

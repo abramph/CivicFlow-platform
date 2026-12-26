@@ -3,9 +3,10 @@ import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
 import { filterPayableMethods, PayableMethodsList } from "@/components/app/PayableMethodsList";
 import { formatCurrency, formatDate } from "@/lib/formatting";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { findActivePaymentLink } from "@/lib/payment-links";
 import { prisma } from "@/lib/prisma";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function MemberPayCampaignPage({
   params,
@@ -16,7 +17,7 @@ export default async function MemberPayCampaignPage({
 }) {
   const { id } = await params;
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -25,6 +26,7 @@ export default async function MemberPayCampaignPage({
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const campaign = await prisma.campaign.findFirst({
     where: { id, organizationId: memberSession.organizationId },
@@ -46,7 +48,7 @@ export default async function MemberPayCampaignPage({
       <h1 className="text-2xl font-bold text-slate-900">{campaign.name}</h1>
       {campaign.description ? <p className="text-sm text-slate-700">{campaign.description}</p> : null}
       {campaign.goal ? <p className="text-sm text-slate-600">Goal: {formatCurrency(campaign.goal)}</p> : null}
-      {campaign.endDate ? <p className="text-xs text-slate-500">Ends {formatDate(campaign.endDate)}</p> : null}
+      {campaign.endDate ? <p className="text-xs text-slate-500">Ends {formatDate(campaign.endDate, timeZone)}</p> : null}
 
       {paymentLink ? (
         <a

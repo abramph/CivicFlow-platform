@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import type { SchedulerStatus } from "@/lib/scheduler/admin";
+import { formatDateTime, PLATFORM_TIME_ZONE } from "@/lib/calendar-dates";
 
 type Job = SchedulerStatus["jobs"][number];
 
@@ -13,7 +14,7 @@ function formatInterval(seconds: number) {
 }
 
 function formatWhen(iso: string | null) {
-  return iso ? new Date(iso).toLocaleString() : "Never";
+  return iso ? formatDateTime(iso, PLATFORM_TIME_ZONE) : "Never";
 }
 
 function stateOf(job: Job): { label: string; className: string } {

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { isPtaVolunteerAssessmentPostingEnabled } from "@/lib/env";
 import { getPtaPageGate } from "@/lib/labs/pta/guard";
@@ -15,7 +16,6 @@ import { PtaVolunteerAssessmentManager } from "@/components/labs/pta/PtaVoluntee
 import { PtaVolunteerAssignmentsManager } from "@/components/labs/pta/PtaVolunteerAssignmentsManager";
 import { PtaVolunteerDisputesManager } from "@/components/labs/pta/PtaVolunteerDisputesManager";
 import { PtaVolunteerNotificationsManager } from "@/components/labs/pta/PtaVolunteerNotificationsManager";
-import { PtaVolunteerOfflinePaymentForm } from "@/components/labs/pta/PtaVolunteerOfflinePaymentForm";
 import { PtaVolunteerPricingWindowsManager } from "@/components/labs/pta/PtaVolunteerPricingWindowsManager";
 import { PtaVolunteerReviewFlagsManager } from "@/components/labs/pta/PtaVolunteerReviewFlagsManager";
 
@@ -36,7 +36,7 @@ export default async function PtaVolunteerPeriodAssignmentsPage({ params }: { pa
 
   const canViewPricing = can("pta:volunteer-buyout-pricing:manage");
   const buyoutAvailable = canViewPricing && (await checkVolunteerHoursAvailable(organizationId, "buyout"));
-  const canRecordOfflinePayments = can("pta:volunteer-payments:record-offline") && buyoutAvailable;
+  const canRecordOfflinePayments = can("pta:volunteer-payments:record-offline");
   const canManageAssessments = can("pta:volunteer-assessments:preview-post") && (await checkVolunteerHoursAvailable(organizationId, "assessments"));
   const reportsAvailable = can("pta:volunteer-reports:view") && (await checkVolunteerHoursAvailable(organizationId, "reports"));
   const canManageNotifications = can("pta:volunteer-requirements:manage");
@@ -119,12 +119,13 @@ export default async function PtaVolunteerPeriodAssignmentsPage({ params }: { pa
         </SectionCard>
       ) : null}
       {canRecordOfflinePayments ? (
-        <SectionCard
-          title="Record an offline buyout payment"
-          description="Cash, check, Zelle, Cash App, or other approved offline payment. Purchased hours are credited immediately — this is the verification step."
-        >
-          <PtaVolunteerOfflinePaymentForm periodId={periodId} />
-        </SectionCard>
+        <p className="text-sm text-slate-700">
+          Payments, refunds and offline payments are under{" "}
+          <Link href={`/labs/pta/finance/volunteer-payments?period=${periodId}`} className="font-semibold text-emerald-800 underline">
+            Treasurer, Volunteer payments
+          </Link>
+          .
+        </p>
       ) : null}
       {canManageAssessments ? (
         <SectionCard

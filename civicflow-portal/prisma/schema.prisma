@@ -697,9 +697,10 @@ model Organization {
   createdAt                    DateTime              @default(now())
   updatedAt                    DateTime              @updatedAt
 
-  memberships   OrganizationMembership[]
-  subscriptions Subscription[]
-  auditEvents   AuditEvent[]
+  memberships    OrganizationMembership[]
+  subscriptions  Subscription[]
+  billingNotices BillingNotice[]
+  auditEvents    AuditEvent[]
 
   // Scoped data models
   members                     OrgMember[]
@@ -716,6 +717,9 @@ model Organization {
   duesAccounts                DuesAccount[]
   duesCharges                 DuesCharge[]
   duesPayments                DuesPayment[]
+  duesCorrections             DuesPaymentCorrection[]
+  duesAllocations             DuesPaymentAllocation[]
+  duesReceipts                DuesReceipt[]
   duesAdjustments             DuesAdjustment[]
   paymentMethodConfigs        PaymentMethodConfig[]
   pendingPayments             PendingPayment[]
@@ -825,6 +829,7 @@ model Organization {
   ptaVolunteerAssessmentLines        PtaVolunteerAssessmentLine[]
   ptaVolunteerAssessmentCharges      PtaVolunteerAssessmentCharge[]
   ptaVolunteerReviewFlags            PtaVolunteerReviewFlag[]
+  ptaVolunteerPaymentResolutions     PtaVolunteerPaymentResolution[]
   ptaVolunteerNotificationLogs       PtaVolunteerNotificationLog[]
   ptaVolunteerAgreementVersions      PtaVolunteerAgreementVersion[]
   ptaVolunteerAgreementAcceptances   PtaVolunteerAgreementAcceptance[]
@@ -1066,23 +1071,123 @@ model Subscription {
   currentPeriodStart   DateTime?
   currentPeriodEnd     DateTime?
   cancelAtPeriodEnd    Boolean            @default(false)
+  /// When we last asked Stripe for this subscription's current state. An
+  /// answer older than this is ignored, so late events cannot undo newer ones.
+  stripeSyncedAt       DateTime?
+  /// Seven days of grace after a failed renewal (src/lib/billing/grace.ts).
+  /// Set at the first failure only; a successful payment clears both.
+  paymentFailedAt      DateTime?
+  graceEndsAt          DateTime?
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  billingNotices BillingNotice[]
 
   @@index([organizationId])
   @@index([stripeCustomerId])
 }
 
+/// The billing e-mails a failed renewal leads to (src/lib/billing/notices.ts).
+enum BillingNoticeKind {
+  PAYMENT_FAILED
+  REMINDER_DAY_3
+  FINAL_REMINDER_DAY_6
+  GRACE_EXPIRED
+  PAYMENT_RECOVERED
+}
+
+enum BillingNoticeStatus {
+  PENDING
+  SENT
+  CANCELLED
+  SKIPPED
+  FAILED
+}
+
+/// One planned billing e-mail. Written in the same transaction as the
+/// subscription change that calls for it, and sent later by the
+/// billing-notices job, which first checks the subscription again. The unique
+/// key (subscription, failure, kind) means each e-mail exists once per failed
+/// renewal however many Stripe events arrive. Rows are kept as the history.
+model BillingNotice {
+  id              String              @id @default(cuid())
+  organizationId  String
+  subscriptionId  String
+  /// When the failure that started this grace period was learned; identifies the episode.
+  paymentFailedAt DateTime
+  kind            BillingNoticeKind
+  status          BillingNoticeStatus @default(PENDING)
+  dueAt           DateTime
+  graceEndsAt     DateTime?
+  attempts        Int                 @default(0)
+  lockedUntil     DateTime?
+  /// User ids already e-mailed, so a retry after a partial failure does not repeat them.
+  deliveredTo     String[]            @default([])
+  recipientCount  Int                 @default(0)
+  sentAt          DateTime?
+  closedReason    String?
+  lastError       String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriptionId, paymentFailedAt, kind])
+  @@index([status, dueAt])
+  @@index([organizationId])
+}
+
 /// Idempotency guard for /api/webhooks/stripe. Stripe may redeliver the same
 /// event; a row is inserted before an event is processed, and a unique
+/// NEEDS_REVIEW: handled without an error, but something did not match our
+/// records, so nothing (or not everything) was recorded.
+enum StripeWebhookEventStatus {
+  PROCESSING
+  PROCESSED
+  FAILED
+  NEEDS_REVIEW
+}
+
 /// constraint violation on stripeEventId signals "already handled, skip."
 model StripeWebhookEvent {
-  id            String   @id @default(cuid())
-  stripeEventId String   @unique
-  type          String
-  processedAt   DateTime @default(now())
+  id               String                   @id @default(cuid())
+  stripeEventId    String                   @unique
+  type             String
+  processedAt      DateTime                 @default(now())
+  /// The default is PROCESSED so that rows written before this column existed
+  /// (and by the previous version during a rollback) keep their old meaning.
+  status           StripeWebhookEventStatus @default(PROCESSED)
+  /// "platform" or "connect": which endpoint received it.
+  source           String                   @default("platform")
+  stripeAccountId  String?
+  attempts         Int                      @default(1)
+  claimToken       String?
+  leaseExpiresAt   DateTime?
+  lastError        String?
+  eventCreatedAt   DateTime?
+  updatedAt        DateTime                 @default(now()) @updatedAt
+  /// The organization the event belongs to, when known: from the connected
+  /// account or the event's own metadata. For the list of events that need a
+  /// person; never used to decide what the event does.
+  organizationId   String?
+  /// A person looked at an event that needed review and recorded what was
+  /// done. The status stays as it was, so the history is kept.
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+  resolutionNote   String?
+
+  @@index([status, updatedAt])
+  @@index([organizationId, status])
+}
+
+/// Written in the same transaction as a payment recorded from Stripe, so that
+/// processing an event again can never record the money twice.
+model StripeProcessedEffect {
+  key           String   @id
+  stripeEventId String
+  createdAt     DateTime @default(now())
 }
 
 /// Platform-level audit trail.  One row per write operation.
@@ -1297,6 +1402,9 @@ model OrgMember {
   duesAccounts                   DuesAccount[]                   @relation("DuesAccountMember")
   duesCharges                    DuesCharge[]
   duesPayments                   DuesPayment[]
+  duesCorrections                DuesPaymentCorrection[]
+  duesAllocations                DuesPaymentAllocation[]
+  duesReceipts                   DuesReceipt[]
   duesAdjustments                DuesAdjustment[]
   contributions                  Contribution[]
   recurringSchedules             RecurringContributionSchedule[]
@@ -2487,11 +2595,12 @@ model DuesCharge {
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
-  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  member             OrgMember           @relation(fields: [memberId], references: [id], onDelete: Cascade)
-  duesAccount        DuesAccount         @relation(fields: [duesAccountId], references: [id], onDelete: Cascade)
+  organization       Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member             OrgMember               @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  duesAccount        DuesAccount             @relation(fields: [duesAccountId], references: [id], onDelete: Cascade)
   payments           DuesPayment[]
   adjustments        DuesAdjustment[]
+  allocations        DuesPaymentAllocation[]
   paymentImportItems PaymentImportItem[]
   paymentReports     PaymentReport[]
   /// Set when this charge IS a violation fine (schema-ready per the
@@ -2551,20 +2660,153 @@ model DuesPayment {
   /// COST-POLICY v2 (§7): the server-side pending record persisted before
   /// redirect that this payment settled. Null for offline/legacy rows.
   pendingPaymentId             String?
+  /// The sum of this payment's corrections in effect (DuesPaymentCorrection).
+  /// `amount` never changes; what the organization still has is amount less
+  /// this. A database check keeps it between 0 and `amount`.
+  returnedAmount               Decimal                 @default(0) @db.Decimal(12, 2)
+  /// Card payments: finds the payment when Stripe reports a refund or dispute.
+  providerPaymentIntentId      String?
+  /// Stripe's state of a dispute, shown beside the payment.
+  providerDisputeStatus        String?
+  /// True when DuesPaymentAllocation says which charges this payment covers.
+  /// False on payments recorded before that table: they cover `duesCharge`
+  /// with their whole amount.
+  allocationsRecorded          Boolean                 @default(false)
   createdAt                    DateTime                @default(now())
   updatedAt                    DateTime                @updatedAt
 
-  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  member             OrgMember           @relation(fields: [memberId], references: [id], onDelete: Cascade)
-  duesCharge         DuesCharge?         @relation(fields: [duesChargeId], references: [id], onDelete: SetNull)
-  duesAccount        DuesAccount?        @relation(fields: [duesAccountId], references: [id], onDelete: SetNull)
+  organization       Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member             OrgMember               @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  /// The charge chosen when the payment was recorded.
+  duesCharge         DuesCharge?             @relation(fields: [duesChargeId], references: [id], onDelete: SetNull)
+  duesAccount        DuesAccount?            @relation(fields: [duesAccountId], references: [id], onDelete: SetNull)
   paymentImportItems PaymentImportItem[]
+  allocations        DuesPaymentAllocation[]
+  corrections        DuesPaymentCorrection[] @relation("CorrectedPayment")
+  replacementFor     DuesPaymentCorrection?  @relation("ReplacementPayment")
+  receipt            DuesReceipt?
 
+  @@index([providerPaymentIntentId])
   @@index([organizationId])
   @@index([memberId])
   @@index([duesAccountId])
   @@index([paymentDate])
   @@index([createdAt])
+}
+
+/// Why dues money is no longer the organization's.
+enum DuesCorrectionKind {
+  /// Entered wrongly, or a check that bounced: the money never stayed.
+  REVERSAL
+  /// Money given back, in cash, by check or through Stripe.
+  REFUND
+  /// The payer's bank took a card payment back.
+  DISPUTE
+}
+
+/// A reversal, refund or lost dispute of a dues payment, in full or in part.
+/// The payment itself is never changed or removed. A correction isn't deleted
+/// either: a refund the bank refused later is marked withdrawn.
+model DuesPaymentCorrection {
+  id                   String             @id @default(cuid())
+  organizationId       String
+  memberId             String
+  duesPaymentId        String
+  kind                 DuesCorrectionKind
+  amount               Decimal            @db.Decimal(12, 2)
+  reason               String
+  /// The day the money went back, or the mistake was corrected.
+  effectiveDate        DateTime
+  /// How a refund was paid out.
+  method               DuesPaymentMethod?
+  reference            String?
+  createdByUserId      String?
+  createdByEmail       String?
+  /// Sent by the form, so that a double click records one correction.
+  requestKey           String?            @unique
+  /// Stripe's refund or dispute id: each is recorded once.
+  providerObjectId     String?            @unique
+  /// The payment entered in the same step to put a mistake right.
+  replacementPaymentId String?            @unique
+  withdrawnAt          DateTime?
+  withdrawnReason      String?
+  createdAt            DateTime           @default(now())
+
+  organization       Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member             OrgMember               @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  duesPayment        DuesPayment             @relation("CorrectedPayment", fields: [duesPaymentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  replacementPayment DuesPayment?            @relation("ReplacementPayment", fields: [replacementPaymentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  allocations        DuesPaymentAllocation[]
+
+  @@index([organizationId, createdAt])
+  @@index([memberId])
+  @@index([duesPaymentId])
+}
+
+enum DuesAllocationKind {
+  /// Applied when the payment was recorded.
+  PAYMENT
+  /// An officer applied the account's credit to a charge.
+  CREDIT_APPLIED
+  /// Taken off a charge that was overpaid, back to the account's credit.
+  EXCESS_RELEASED
+  /// Taken off because the payment was reversed or refunded.
+  CORRECTION
+  /// Put back because a refund or dispute didn't stand.
+  CORRECTION_WITHDRAWN
+}
+
+/// Which charges a dues payment covers. Rows are only ever added; the sum per
+/// payment and charge is what counts. What a payment has left after its
+/// corrections and these rows is the account's credit. All of it goes through
+/// src/lib/dues-ledger.ts.
+model DuesPaymentAllocation {
+  id              String             @id @default(cuid())
+  organizationId  String
+  memberId        String
+  duesPaymentId   String
+  duesChargeId    String
+  kind            DuesAllocationKind
+  /// Negative when money is taken off a charge.
+  amount          Decimal            @db.Decimal(12, 2)
+  correctionId    String?
+  createdByUserId String?
+  createdAt       DateTime           @default(now())
+
+  organization Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member       OrgMember              @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  duesPayment  DuesPayment            @relation(fields: [duesPaymentId], references: [id], onDelete: Cascade)
+  duesCharge   DuesCharge             @relation(fields: [duesChargeId], references: [id], onDelete: Cascade)
+  correction   DuesPaymentCorrection? @relation(fields: [correctionId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([memberId])
+  @@index([duesPaymentId])
+  @@index([duesChargeId])
+  @@index([correctionId])
+}
+
+/// A receipt for a dues payment, one per payment. What it shows about refunds
+/// is read from the payment each time, so it is never out of date.
+model DuesReceipt {
+  id              String                @id @default(cuid())
+  organizationId  String
+  memberId        String
+  duesPaymentId   String                @unique
+  receiptNumber   String
+  deliveryStatus  ReceiptDeliveryStatus @default(NOT_SENT)
+  deliveredAt     DateTime?
+  errorMessage    String?
+  createdByUserId String?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  member       OrgMember    @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  duesPayment  DuesPayment  @relation(fields: [duesPaymentId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, receiptNumber])
+  @@index([memberId])
 }
 
 model DuesAdjustment {
@@ -2650,6 +2892,8 @@ model Contribution {
   /// CORE-GIVE-K (§35): provider dispute state, mirrored — disputed rows
   /// are never hidden or removed.
   providerDisputeStatus          String?
+  /// The day a dispute was lost, i.e. the money left. A DAY (calendar-dates.ts).
+  disputeLostOn                  DateTime?
   /// CONNECT-A (§56): IMMUTABLE provider-account attribution. Refunds,
   /// disputes, and reconciliation resolve the Stripe account from the ROW,
   /// never from current organization settings.
@@ -3040,14 +3284,19 @@ model ContributionAdjustment {
 /// reconciliation-only charge.refunded handling) is deliberately NOT unique
 /// enough for this table — every row here must carry a real `re_...` id.
 model ContributionRefundEvent {
-  id               String   @id @default(cuid())
+  id               String    @id @default(cuid())
   organizationId   String
   contributionId   String
-  providerRefundId String   @unique
+  providerRefundId String    @unique
   amountCents      Int
   status           String
   source           String
-  createdAt        DateTime @default(now())
+  /// The DAY the money went back, on the organization's calendar. Null on rows
+  /// from before this column: createdAt is used.
+  refundedOn       DateTime?
+  /// The DAY a refund that had counted turned out to have failed.
+  failedOn         DateTime?
+  createdAt        DateTime  @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   contribution Contribution @relation(fields: [contributionId], references: [id], onDelete: Cascade)
@@ -4860,6 +5109,7 @@ model PtaHousehold {
   volunteerAssessmentLines        PtaVolunteerAssessmentLine[]
   volunteerAssessmentCharges      PtaVolunteerAssessmentCharge[]
   volunteerReviewFlags            PtaVolunteerReviewFlag[]
+  volunteerPaymentResolutions     PtaVolunteerPaymentResolution[]
   volunteerNotificationLogs       PtaVolunteerNotificationLog[]
   volunteerAgreementAcceptances   PtaVolunteerAgreementAcceptance[]
   familyChangeRequests            PtaFamilyChangeRequest[]
@@ -5747,6 +5997,7 @@ model PtaVolunteerRequirementPeriod {
   assessmentLines          PtaVolunteerAssessmentLine[]
   assessmentCharges        PtaVolunteerAssessmentCharge[]
   reviewFlags              PtaVolunteerReviewFlag[]
+  paymentResolutions       PtaVolunteerPaymentResolution[]
   notificationLogs         PtaVolunteerNotificationLog[]
   assignedAgreementVersion PtaVolunteerAgreementVersion?       @relation("PtaVolunteerPeriodAssignedAgreement", fields: [agreementVersionId], references: [id], onDelete: SetNull)
   agreementVersions        PtaVolunteerAgreementVersion[]      @relation("PtaVolunteerAgreementVersionPeriod")
@@ -6372,7 +6623,7 @@ model PtaVolunteerBuyoutPurchase {
   /// Links to the generic COST-POLICY v2 pending-payment record this
   /// purchase settles through (Stripe path only).
   pendingPaymentId         String?
-  providerPaymentIntentId  String?
+  providerPaymentIntentId  String?                           @unique
   providerSessionId        String?                           @unique
   offlineReference         String?
   offlineNotes             String?
@@ -6555,7 +6806,7 @@ model PtaVolunteerAssessmentCharge {
   paymentMethod            PtaVolunteerPurchasePaymentMethod?
   stripeConnectedAccountId String?
   pendingPaymentId         String?
-  providerPaymentIntentId  String?
+  providerPaymentIntentId  String?                            @unique
   providerSessionId        String?                            @unique
   offlineReference         String?
   offlineNotes             String?
@@ -6598,6 +6849,9 @@ enum PtaVolunteerReviewFlagType {
   /// Refunding purchased hours would leave the household below their
   /// requirement with insufficient time to make it up.
   REFUND_CREATES_DEFICIT
+  /// Stripe received money that may be a second payment, or that could not
+  /// be credited. An officer decides whether to refund it.
+  PAYMENT_NEEDS_REVIEW
 }
 
 enum PtaVolunteerReviewFlagStatus {
@@ -6627,6 +6881,51 @@ model PtaVolunteerReviewFlag {
 
   @@index([organizationId, requirementPeriodId, status])
   @@index([organizationId, householdId])
+}
+
+enum PtaVolunteerPaymentResolutionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  /// Stripe answered, or the payment was settled another way, before a decision.
+  SUPERSEDED
+}
+
+/// An officer's answer about a volunteer payment or refund that Stripe can't
+/// confirm (its account is no longer connected). Nothing is changed until a
+/// second authorized officer approves it. At most one PENDING per target and
+/// action (a partial unique index in the migration).
+model PtaVolunteerPaymentResolution {
+  id                  String                              @id @default(cuid())
+  organizationId      String
+  requirementPeriodId String
+  householdId         String
+  /// PAYMENT (settle a payment) or REFUND (settle a refund).
+  action              String
+  /// purchase or charge.
+  targetKind          String
+  targetId            String
+  /// PAID / NOT_PAID for payments; SENT / NOT_SENT / FAILED for refunds.
+  outcome             String
+  /// The rest of the officer's answer: payment or refund ID, amounts.
+  details             Json
+  evidence            String
+  explanation         String
+  status              PtaVolunteerPaymentResolutionStatus @default(PENDING)
+  initiatedByUserId   String
+  decidedByUserId     String?
+  decidedAt           DateTime?
+  decisionNotes       String?
+  createdAt           DateTime                            @default(now())
+  updatedAt           DateTime                            @updatedAt
+
+  organization Organization                  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  period       PtaVolunteerRequirementPeriod @relation(fields: [requirementPeriodId], references: [id], onDelete: Cascade)
+  household    PtaHousehold                  @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, requirementPeriodId, status])
+  @@index([organizationId, targetId])
 }
 
 /// Volunteer Hour Requirements & Buyout program, VH-L (docs/pta-volunteer-hours.md).
@@ -8119,4 +8418,34 @@ model ScheduledJobRun {
 
   @@index([jobKey, startedAt])
   @@index([status])
+}
+
+/// Account deletion that could not finish because a recurring gift's state at
+/// Stripe could not be established reliably. Nothing is deleted or
+/// anonymized while it is pending; platform administrators review it. One row
+/// per person: a later attempt updates it, a later successful deletion marks
+/// it COMPLETED. It never marks a gift cancelled.
+enum AccountDeletionReviewStatus {
+  PENDING_RESOLUTION
+  RESOLVED
+  COMPLETED
+}
+
+model AccountDeletionReview {
+  id               String                      @id @default(cuid())
+  userId           String                      @unique
+  status           AccountDeletionReviewStatus @default(PENDING_RESOLUTION)
+  /// [{ scheduleId, organizationId, organizationName, fundName, category, reason }]
+  /// — category and Stripe's error code only; no payment details.
+  issues           Json
+  attempts         Int                         @default(1)
+  firstRequestedAt DateTime                    @default(now())
+  lastAttemptAt    DateTime                    @default(now())
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+  resolutionNote   String?
+  createdAt        DateTime                    @default(now())
+  updatedAt        DateTime                    @updatedAt
+
+  @@index([status, lastAttemptAt])
 }

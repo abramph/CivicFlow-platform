@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { formatDateTime, formatMomentDate } from "@/lib/calendar-dates";
+import { useTimeZone } from "@/components/OrganizationTime";
 
 interface StripeView {
   statusLabel: string;
@@ -24,6 +26,7 @@ export function StripePaymentsCard({
   view: StripeView | null;
   viewer: { canConnect: boolean; canRefresh: boolean };
 }) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [pending, setPending] = useState(false);
@@ -131,7 +134,7 @@ export function StripePaymentsCard({
         <div>
           <dt className="text-xs uppercase tracking-wide text-slate-500">Connected since</dt>
           <dd className="font-medium text-slate-900">
-            {view.connectedAt ? new Date(view.connectedAt).toLocaleDateString() : "—"}
+            {view.connectedAt ? formatMomentDate(view.connectedAt, timeZone) : "—"}
           </dd>
         </div>
       </dl>
@@ -171,7 +174,7 @@ export function StripePaymentsCard({
         ) : null}
       </div>
       {view.lastSyncedAt ? (
-        <p className="text-xs text-slate-500">Status last checked {new Date(view.lastSyncedAt).toLocaleString()}.</p>
+        <p className="text-xs text-slate-500">Status last checked {formatDateTime(view.lastSyncedAt, timeZone)}.</p>
       ) : null}
     </div>
   );

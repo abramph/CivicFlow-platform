@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
+import { momentDay } from "@/lib/calendar-dates";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 /**
  * PTA Vertical 2.0, PR PTA-C — Meetings 2.0 core operations: agendas,
@@ -160,7 +162,7 @@ export async function recordMotion(input: {
  * year. Allocated inside the decide transaction with a retry on the unique
  * constraint so concurrent passes can't collide or skip. */
 async function allocateDecisionNumber(tx: { meetingMotion: { count: (args: object) => Promise<number> } }, organizationId: string, decidedAt: Date): Promise<string> {
-  const year = decidedAt.getFullYear();
+  const year = momentDay(decidedAt, await getOrganizationTimeZone(organizationId)).slice(0, 4);
   const countThisYear = await tx.meetingMotion.count({
     where: { organizationId, decisionNumber: { startsWith: `${year}-` } },
   });

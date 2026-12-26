@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { OpenInAppBanner } from "@/components/app/OpenInAppBanner";
-import { getMemberWebSession } from "@/lib/member-web-session";
+import { getGatedMemberWebSession } from "@/lib/member-web-session";
 import { listMyArchitecturalRequests } from "@/lib/hoa/architectural-requests-guard";
 import { toResidentSafeArchitecturalRequest } from "@/lib/hoa/architectural-requests";
 import { EmptyState } from "@/components/admin/OperationsUI";
 import { formatDateTime } from "@/lib/formatting";
+import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: "Draft",
@@ -30,7 +31,7 @@ const STATUS_LABELS: Record<string, string> = {
  */
 export default async function MemberArchitecturalRequestsPage({ searchParams }: { searchParams: Promise<{ org?: string }> }) {
   const { org } = await searchParams;
-  const memberSession = await getMemberWebSession(org);
+  const memberSession = await getGatedMemberWebSession(org);
 
   if (!memberSession) {
     return (
@@ -39,6 +40,7 @@ export default async function MemberArchitecturalRequestsPage({ searchParams }: 
       </div>
     );
   }
+  const timeZone = await getOrganizationTimeZone(memberSession.organizationId);
 
   const requests = await listMyArchitecturalRequests(memberSession.organizationId);
   const safeRequests = requests.map(toResidentSafeArchitecturalRequest);
@@ -72,7 +74,7 @@ export default async function MemberArchitecturalRequestsPage({ searchParams }: 
                   </span>
                 </div>
                 <p className="mt-2 text-sm text-slate-700">{r.category}</p>
-                <p className="mt-1 text-xs text-slate-500">Last updated {formatDateTime(r.updatedAt)}</p>
+                <p className="mt-1 text-xs text-slate-500">Last updated {formatDateTime(r.updatedAt, timeZone)}</p>
               </Link>
             </li>
           ))}

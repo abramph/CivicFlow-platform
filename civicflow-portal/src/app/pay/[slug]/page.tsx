@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { cardDuesRefusal } from "@/lib/card-dues";
 import { prisma } from "@/lib/prisma";
 import { PublicPaymentForm } from "@/components/public/PublicPaymentForm";
 import { derivePaymentNature, resolveCoverageDisplayPolicy } from "@/lib/payments/cost-policy";
@@ -48,7 +49,8 @@ export default async function PublicPayPage({
       : null,
   };
 
-  const methods = link.methods.map((m) => ({
+  const cardRefusal = link.linkType === "DUES" ? await cardDuesRefusal(link.organizationId) : null;
+  const methods = link.methods.filter((m) => !(cardRefusal && m.paymentMethodConfig.method === "STRIPE")).map((m) => ({
     id: m.paymentMethodConfig.id,
     method: m.paymentMethodConfig.method,
     label: m.paymentMethodConfig.label,
@@ -79,17 +81,22 @@ export default async function PublicPayPage({
             {expired ? "This payment link has expired." : "This payment link is not currently active."}
           </div>
         ) : (
-          <PublicPaymentForm
-            slug={slug}
-            fixedAmount={link.amount ? Number(link.amount) : null}
-            minAmount={link.minAmount ? Number(link.minAmount) : 1}
-            methods={methods}
-            coverage={coverage}
-          />
+          <>
+            {cardRefusal ? <div className="mb-4 rounded-xl border border-yellow-200 bg-yellow-50 px-4 py-4 text-center text-sm text-yellow-800">{cardRefusal}</div> : null}
+            {cardRefusal && methods.length === 0 ? null : (
+              <PublicPaymentForm
+                slug={slug}
+                fixedAmount={link.amount ? Number(link.amount) : null}
+                minAmount={link.minAmount ? Number(link.minAmount) : 1}
+                methods={methods}
+                coverage={coverage}
+              />
+            )}
+          </>
         )}
 
         <p className="mt-6 text-center text-xs text-slate-400">
-          {methods.length > 0 ? "Choose how you'd like to pay above." : "This link has no active payment methods configured."}
+          {methods.length > 0 ? "Choose how you'd like to pay above." : cardRefusal ? "" : "This link has no active payment methods configured."}
         </p>
       </div>
     </div>

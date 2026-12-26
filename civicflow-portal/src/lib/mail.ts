@@ -127,6 +127,8 @@ const escapeHtml = (value: string) =>
 const oneLine = (value: string) => value.replace(/[\x00-\x1F\x7F]+/g, " ").trim().slice(0, 120);
 
 export type ReceiptEmailParams = {
+  /** A receipt for dues, not for a gift. */
+  forDues?: boolean;
   to: string;
   organizationName: string;
   /** The organization's own e-mail address or phone number, if it has one. */
@@ -149,14 +151,16 @@ export function buildReceiptEmail(params: ReceiptEmailParams): { subject: string
   const organization = oneLine(params.organizationName) || "your organization";
   const member = oneLine(params.memberName) || "member";
   const contact = oneLine(params.organizationContact ?? "");
-  const intro = params.reminder
-    ? `Here again is your most recent contribution receipt from ${organization}.`
-    : `${organization} has issued a receipt for your contribution. Thank you for your support.`;
+  const intro = params.forDues
+    ? `${organization} has issued a receipt for your dues payment. Thank you.`
+    : params.reminder
+      ? `Here again is your most recent contribution receipt from ${organization}.`
+      : `${organization} has issued a receipt for your contribution. Thank you for your support.`;
   const access = params.downloadUrl
     ? "Your receipt is kept in your Unestra account. Sign in to Unestra first, then use the link in this message to open it. It opens only for you."
     : "Your organization can give you a PDF copy.";
   const details: [string, string][] = [
-    ["Contribution date", params.date],
+    [params.forDues ? "Payment date" : "Contribution date", params.date],
     ["Receipt number", params.receiptNumber],
     ...(params.amount ? [["Amount", params.amount] as [string, string]] : []),
   ];
@@ -267,6 +271,8 @@ export async function sendAccountDeletionEmail(params: { to: string; confirmUrl:
     "",
     "This does not delete any organization you belong to, or its records — only your own personal login and profile data.",
     "",
+    "If you have set up recurring gifts through Unestra, they will be cancelled when you confirm. Payments already made are not refunded. The confirmation page lists any recurring gifts before anything is deleted.",
+    "",
     "Click the link below to confirm. The link expires in 30 minutes.",
     "",
     params.confirmUrl,
@@ -276,6 +282,7 @@ export async function sendAccountDeletionEmail(params: { to: string; confirmUrl:
   const html = `
     <p>You (or someone with access to this email address) requested to permanently delete your <strong>Unestra</strong> account.</p>
     <p>This does not delete any organization you belong to, or its records — only your own personal login and profile data.</p>
+    <p>If you have set up recurring gifts through Unestra, they will be cancelled when you confirm. Payments already made are not refunded. The confirmation page lists any recurring gifts before anything is deleted.</p>
     <p>Click the button below to confirm. The link expires in 30 minutes.</p>
     <p style="margin:24px 0">
       <a href="${params.confirmUrl}" style="background:#dc2626;color:#fff;padding:10px 20px;border-radius:6px;text-decoration:none;font-weight:600">

@@ -1,3 +1,4 @@
+import { inGrace } from "@/lib/billing/grace";
 import { prisma } from "@/lib/prisma";
 import { getPlatformWhatsAppSettings } from "@/lib/whatsapp/credentials";
 
@@ -8,7 +9,8 @@ export interface WhatsAppEntitlement {
   limit: number;
 }
 
-const ACTIVE_STATUSES = new Set(["active", "trialing", "past_due"]);
+// A failed renewal counts only during its seven days of grace (src/lib/billing/grace.ts).
+const ACTIVE_STATUSES = new Set(["active", "trialing"]);
 
 /**
  * The single source of truth for "can this org send WhatsApp right now" —
@@ -25,7 +27,7 @@ export async function getWhatsAppEntitlement(organizationId: string): Promise<Wh
     prisma.subscription.findFirst({
       where: { organizationId },
       orderBy: { updatedAt: "desc" },
-      select: { status: true },
+      select: { status: true, graceEndsAt: true },
     }),
     getPlatformWhatsAppSettings(),
   ]);
@@ -57,7 +59,7 @@ export async function getWhatsAppEntitlement(organizationId: string): Promise<Wh
     };
   }
 
-  if (!subscription || !ACTIVE_STATUSES.has(subscription.status)) {
+  if (!subscription || !(ACTIVE_STATUSES.has(subscription.status) || inGrace(subscription, new Date()))) {
     return {
       allowed: false,
       reason: "Your organization's subscription is not active.",
@@ -72,7 +74,7 @@ export async function getWhatsAppEntitlement(organizationId: string): Promise<Wh
   const now = new Date();
   if (settings.whatsappBillingPeriodEnd && now > settings.whatsappBillingPeriodEnd) {
     const newEnd = new Date(now);
-    newEnd.setMonth(newEnd.getMonth() + 1);
+    newEnd.setUTCMonth(newEnd.getUTCMonth() + 1);
     await prisma.organizationWhatsAppSettings.update({
       where: { organizationId },
       data: { whatsappUsedThisPeriod: 0, whatsappBillingPeriodStart: now, whatsappBillingPeriodEnd: newEnd },

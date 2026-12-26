@@ -8,6 +8,8 @@ import {
   fieldErrorClassName,
   helperTextClassName,
 } from "@/components/forms/formStyles";
+import { useTimeZone } from "@/components/OrganizationTime";
+import { todayIn } from "@/lib/calendar-dates";
 
 type MemberOption = {
   id: string;
@@ -75,12 +77,13 @@ export function ContributionCreateForm({
   paymentMethods,
   defaults,
 }: ContributionCreateFormProps) {
+  const timeZone = useTimeZone();
   const router = useRouter();
   const [form, setForm] = useState({
     memberId: defaults?.memberId ?? "",
     campaignId: defaults?.campaignId ?? "",
     eventId: defaults?.eventId ?? "",
-    contributionDate: new Date().toISOString().slice(0, 10),
+    contributionDate: todayIn(timeZone),
     amount: "",
     paymentMethod: "",
     source: resolveDefaultSource(defaults),
@@ -218,7 +221,7 @@ export function ContributionCreateForm({
         <label className="space-y-2 text-sm font-medium text-slate-900">
           <span>Contribution date</span>
           <input
-            type="date"
+            type="date" max={todayIn(timeZone)}
             value={form.contributionDate}
             onChange={(event) => setFieldValue("contributionDate", event.target.value)}
             className={classNames(fieldClassName, fieldErrors.contributionDate && fieldErrorClassName)}

@@ -1,8 +1,13 @@
 import type { DuesPaymentMethod } from "@prisma/client";
+import { requireArrivedPayment } from "@/lib/payments/payment-day";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
+import { lockDuesAccount } from "@/lib/dues-ledger";
+import { owedCents } from "@/lib/dues-money";
 import { recordDuesPayment } from "@/lib/dues-payments";
+import { ensureDefaultPaymentMethods } from "@/lib/payment-methods";
 import { PtaError } from "./errors";
+import { duesEntryRefusal, entryLock, normalizeReference } from "@/lib/payments/duplicate-entry";
 
 /**
  * PTA dues run entirely through the existing, unmodified dues pipeline
@@ -104,6 +109,7 @@ export interface RecordManualPaymentInput {
   paymentDate: Date;
   reference?: string | null;
   notes?: string | null;
+  confirmOverpayment?: boolean;
   actorUserId: string;
   actorEmail?: string | null;
 }
@@ -114,17 +120,36 @@ export async function recordManualPtaDuesPayment(input: RecordManualPaymentInput
   const charge = await prisma.duesCharge.findFirst({ where: { id: input.duesChargeId, organizationId: input.organizationId, memberId } });
   if (!charge) throw new PtaError("PTA_VALIDATION_ERROR", "Dues charge not found for this household.");
 
-  const payment = await recordDuesPayment({
-    organizationId: input.organizationId,
-    memberId,
-    duesChargeId: charge.id,
-    duesAccountId: charge.duesAccountId,
-    amount: input.amountCents / 100,
-    paymentDate: input.paymentDate,
-    method: input.method,
-    reference: input.reference ?? null,
-    notes: input.notes ?? null,
-    charge: { id: charge.id, amountPaid: charge.amountPaid, amountDue: charge.amountDue },
+  await requireArrivedPayment(input.organizationId, input.paymentDate);
+  // Fault 12: the same entry sent twice must not be recorded twice.
+  const reference = normalizeReference(input.reference);
+  const amount = input.amountCents / 100;
+  await ensureDefaultPaymentMethods(prisma, input.organizationId);
+  const accepted = await prisma.paymentMethodConfig.findFirst({ where: { organizationId: input.organizationId, method: input.method, isActive: true }, select: { id: true } });
+  if (!accepted) throw new PtaError("PTA_VALIDATION_ERROR", "Your organization doesn't accept this payment method. Choose another one, or turn it on in the payment settings.");
+  const payment = await prisma.$transaction(async (tx) => {
+    await entryLock(tx, `dues-entry:${input.organizationId}:${memberId}`);
+    const refusal = await duesEntryRefusal(tx, {
+      organizationId: input.organizationId, memberId, duesChargeId: charge.id, amount, method: input.method, paymentDate: input.paymentDate, reference,
+    });
+    if (refusal) throw new PtaError("PTA_PAYMENT_ALREADY_RECORDED", refusal);
+    return recordDuesPayment(
+      {
+        organizationId: input.organizationId,
+        memberId,
+        duesChargeId: charge.id,
+        duesAccountId: charge.duesAccountId,
+        amount,
+        paymentDate: input.paymentDate,
+        method: input.method,
+        reference,
+        notes: input.notes ?? null,
+        createdByUserId: input.actorUserId,
+        charge: { id: charge.id },
+        overpaymentConfirmed: input.confirmOverpayment === true,
+      },
+      tx
+    );
   });
 
   await createAuditEvent({
@@ -134,7 +159,7 @@ export async function recordManualPtaDuesPayment(input: RecordManualPaymentInput
     action: "pta.dues_payment.recorded",
     entityType: "pta_household",
     entityId: input.householdId,
-    metadata: { amountCents: input.amountCents, method: input.method, duesChargeId: charge.id },
+    metadata: { duesPaymentId: payment.id, amountCents: input.amountCents, method: input.method, duesChargeId: charge.id },
   });
 
   return payment;
@@ -145,9 +170,16 @@ export async function waivePtaDuesCharge(organizationId: string, householdId: st
   const charge = await prisma.duesCharge.findFirst({ where: { id: duesChargeId, organizationId, memberId } });
   if (!charge) throw new PtaError("PTA_VALIDATION_ERROR", "Dues charge not found for this household.");
 
-  const updated = await prisma.duesCharge.update({ where: { id: charge.id }, data: { status: "WAIVED", notes: reason ?? charge.notes } });
-  await prisma.duesAdjustment.create({
-    data: { organizationId, memberId, duesChargeId: charge.id, adjustmentType: "WAIVER", amount: charge.amountDue, reason: reason ?? "PTA dues waived" },
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockDuesAccount(tx, { organizationId, memberId });
+    const current = await tx.duesCharge.findFirstOrThrow({ where: { id: charge.id }, include: { adjustments: { select: { amount: true } } } });
+    // What was already paid stays paid; the waiver forgives the rest.
+    const owed = owedCents(current);
+    if (owed === 0) throw new PtaError("PTA_VALIDATION_ERROR", "Nothing is owed on this charge, so there is nothing to waive.");
+    await tx.duesAdjustment.create({
+      data: { organizationId, memberId, duesChargeId: charge.id, adjustmentType: "WAIVER", amount: owed / 100, reason: reason ?? "PTA dues waived", createdByUserId: actorUserId },
+    });
+    return tx.duesCharge.update({ where: { id: charge.id }, data: { status: "WAIVED", notes: reason ?? charge.notes } });
   });
 
   await createAuditEvent({

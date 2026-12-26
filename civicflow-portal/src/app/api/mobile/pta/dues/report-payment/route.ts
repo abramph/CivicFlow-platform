@@ -2,6 +2,7 @@ import { withApiErrorHandling } from "@/lib/api-route";
 import { requireMobilePtaHouseholdAccess } from "@/lib/mobile-auth";
 import { reportPtaDuesPayment } from "@/lib/labs/pta/parent-dues";
 import { DUES_PAYMENT_METHODS } from "@/lib/payment-reports";
+import { phonePaymentDay, recordCorrection } from "@/lib/payments/legacy-phone-date";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { parseJsonBody, z } from "@/lib/validation";
 
@@ -33,6 +34,8 @@ export async function POST(request: Request) {
     const input = await parseJsonBody(request, bodySchema);
     const { organizationId: verifiedOrgId, session, adult } = await requireMobilePtaHouseholdAccess(request, input.organizationId);
 
+    // A check may carry a later day on purpose, so its day is never corrected.
+    const day = input.paymentMethod === "CHECK" ? { date: input.paymentDate, correction: null } : await phonePaymentDay(request, verifiedOrgId, input.paymentDate);
     const report = await reportPtaDuesPayment({
       organizationId: verifiedOrgId,
       householdId: adult.householdId,
@@ -40,10 +43,11 @@ export async function POST(request: Request) {
       duesChargeId: input.duesChargeId ?? null,
       amountCents: input.amountCents,
       paymentMethod: input.paymentMethod as (typeof DUES_PAYMENT_METHODS)[number],
-      paymentDate: input.paymentDate,
+      paymentDate: day.date,
       referenceNumber: input.referenceNumber ?? null,
       note: input.note ?? null,
     });
+    await recordCorrection(day, { organizationId: verifiedOrgId, actorUserId: session.userId, entityType: "payment_report", entityId: report.id });
     return Response.json({ ok: true, data: report });
   });
 }
