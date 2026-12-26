@@ -199,7 +199,7 @@ async function buildPdf(input: {
 
 /** The filters and the format come as form fields. See auditedExport for why this is not a GET. */
 export async function POST(request: Request) {
-  return withApiErrorHandling(() => auditedExport("reports:export", { entityType: "members_export" }, async (organizationId, note) => {
+  return withApiErrorHandling(() => auditedExport("reports:export", { entityType: "members_export" }, async ({ organizationId }, note) => {
     const form = await request.formData().catch(() => null);
     const fields = new URLSearchParams();
     for (const [name, value] of form ?? []) if (typeof value === "string") fields.append(name, value);

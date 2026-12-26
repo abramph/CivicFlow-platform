@@ -6,6 +6,7 @@ import { authOptions } from "@/lib/authOptions";
 import type { Permission } from "@/lib/rbac";
 
 type Metadata = Record<string, Prisma.InputJsonValue>;
+type Access = Awaited<ReturnType<typeof requirePermission>>;
 
 /**
  * Makes a file with personal data for somebody who asked for it, and records
@@ -22,7 +23,7 @@ type Metadata = Record<string, Prisma.InputJsonValue>;
 export async function auditedExport(
   permission: Permission,
   entry: { entityType: string; entityId?: string; metadata?: Metadata },
-  make: (organizationId: string, note: (metadata: Metadata) => void) => Promise<Response>
+  make: (access: Access, note: (metadata: Metadata) => void) => Promise<Response>
 ): Promise<Response> {
   let metadata: Metadata = { ...entry.metadata };
   const record = (who: { organizationId: string; userId: string; userEmail?: string | null }, outcome: "completed" | "refused" | "failed") =>
@@ -36,7 +37,7 @@ export async function auditedExport(
       metadata: { ...metadata, outcome },
     });
 
-  let access: Awaited<ReturnType<typeof requirePermission>>;
+  let access: Access;
   try {
     access = await requirePermission(permission, "throw");
   } catch (error) {
@@ -52,7 +53,7 @@ export async function auditedExport(
   const who = { organizationId: access.organizationId, userId: access.session.userId, userEmail: access.session.userEmail };
   let response: Response;
   try {
-    response = await make(access.organizationId, (more) => { metadata = { ...metadata, ...more }; });
+    response = await make(access, (more) => { metadata = { ...metadata, ...more }; });
   } catch (error) {
     const status = (error as { status?: unknown } | null)?.status;
     await record(who, typeof status === "number" && status < 500 ? "refused" : "failed");

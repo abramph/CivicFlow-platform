@@ -13,7 +13,7 @@ import { getOrganizationTimeZone } from "@/lib/organization-time";
  */
 export async function POST(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  return withApiErrorHandling(() => auditedExport("attendance:read", { entityType: "meeting_attendance", entityId: id, metadata: { source: "event" } }, async (organizationId, note) => {
+  return withApiErrorHandling(() => auditedExport("attendance:read", { entityType: "meeting_attendance", entityId: id, metadata: { source: "event" } }, async ({ organizationId }, note) => {
 
     const event = await prisma.event.findFirst({ where: { id, organizationId } });
     if (!event) return Response.json({ ok: false, error: "Event not found" }, { status: 404 });
