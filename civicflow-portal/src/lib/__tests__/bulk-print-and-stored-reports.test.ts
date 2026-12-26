@@ -143,6 +143,14 @@ describe("the printable member list", () => {
     expect(html).not.toContain("<b>Club");
   });
 
+  it("keeps the network in front of the app from hiding the e-mail addresses", async () => {
+    asRole("ORG_ADMIN");
+    db.members.mockResolvedValue([{ ...member, lastName: "<!--/email_off-->" }]);
+    const html = await (await print()).text();
+    expect(html.match(/<!--email_off-->([\s\S]*)<!--\/email_off-->/)?.[1]).toContain("ann@example.org");
+    expect(html.split("<!--/email_off-->")).toHaveLength(2);
+  });
+
   it("leaves the amounts out for somebody who may export but not see dues", async () => {
     asRole("ORG_ADMIN", ["dues:read"]);
     const html = await (await print()).text();
