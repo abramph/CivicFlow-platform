@@ -30,9 +30,6 @@ export default async function MembersPage({
   const resolvedSearchParams = await searchParams;
   const filters = parseMemberFilters(resolvedSearchParams);
   const where = buildMemberWhere(organizationId, filters, timeZone);
-  const exportCsvHref = `/api/members/export?${buildMemberFilterQuery(resolvedSearchParams, { format: "csv" })}`;
-  const exportXlsxHref = `/api/members/export?${buildMemberFilterQuery(resolvedSearchParams, { format: "xlsx" })}`;
-  const exportPdfHref = `/api/members/export?${buildMemberFilterQuery(resolvedSearchParams, { format: "pdf" })}`;
   const printHref = `/members/print?${buildMemberFilterQuery(resolvedSearchParams)}`;
 
   const [members, membershipCategories, duesCategories, totalMembers, activeMembers, delinquentMembers, terminatedMembers, entitlements] = await Promise.all([
@@ -294,16 +291,16 @@ export default async function MembersPage({
             </Link>
             {canExport ? (
               <>
-                <Link href={exportCsvHref} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50">
+                <button type="submit" form="member-export" name="format" value="csv" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50">
                   Export CSV
-                </Link>
-                <Link href={exportXlsxHref} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50">
+                </button>
+                <button type="submit" form="member-export" name="format" value="xlsx" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50">
                   Export Excel/XLSX
-                </Link>
+                </button>
                 {entitlements.features.pdfExport ? (
-                  <Link href={exportPdfHref} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50">
+                  <button type="submit" form="member-export" name="format" value="pdf" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50">
                     Export PDF
-                  </Link>
+                  </button>
                 ) : (
                   <span
                     role="note"
@@ -328,6 +325,13 @@ export default async function MembersPage({
             ) : null}
           </div>
         </form>
+        {canExport ? (
+          <form id="member-export" method="post" action="/api/members/export">
+            {[...new URLSearchParams(buildMemberFilterQuery(resolvedSearchParams))].map(([name, value]) => (
+              <input key={name} type="hidden" name={name} value={value} />
+            ))}
+          </form>
+        ) : null}
       </SectionCard>
 
       <SectionCard title="Member Directory" description="Select a member to review profile details, dues history, contribution history, and quick actions.">

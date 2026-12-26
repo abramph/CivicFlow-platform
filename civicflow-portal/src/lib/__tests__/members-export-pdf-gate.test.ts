@@ -36,13 +36,13 @@ vi.mock("@/lib/prisma", () => ({
 
 vi.mock("@/lib/audit", () => ({ createAuditEvent: vi.fn().mockResolvedValue(undefined) }));
 
-import { GET } from "@/app/api/members/export/route";
+import { POST } from "@/app/api/members/export/route";
 
 function membersExportRequest(format: string) {
-  return new Request(`https://portal.test/api/members/export?format=${format}`);
+  return new Request("https://portal.test/api/members/export", { method: "POST", body: new URLSearchParams({ format }) });
 }
 
-describe("GET /api/members/export — pdfExport plan gate", () => {
+describe("POST /api/members/export — pdfExport plan gate", () => {
   beforeEach(() => {
     requirePlanFeature.mockClear();
     requirePlanFeature.mockResolvedValue(undefined);
@@ -53,27 +53,27 @@ describe("GET /api/members/export — pdfExport plan gate", () => {
   });
 
   it("checks pdfExport for a pdf member export", async () => {
-    const response = await GET(membersExportRequest("pdf"));
+    const response = await POST(membersExportRequest("pdf"));
     expect(response.status).toBe(200);
     expect(requirePlanFeature).toHaveBeenCalledWith("org-a", "pdfExport");
   });
 
   it("never checks pdfExport for a csv export", async () => {
-    const response = await GET(membersExportRequest("csv"));
+    const response = await POST(membersExportRequest("csv"));
     expect(response.status).toBe(200);
     expect(requirePlanFeature).not.toHaveBeenCalled();
   });
 
   it("never checks pdfExport for an xlsx export", async () => {
-    const response = await GET(membersExportRequest("xlsx"));
+    const response = await POST(membersExportRequest("xlsx"));
     expect(response.status).toBe(200);
     expect(requirePlanFeature).not.toHaveBeenCalled();
   });
 
-  it("never checks pdfExport for the print (browser print-to-PDF) format", async () => {
-    const response = await GET(membersExportRequest("print"));
-    expect(response.status).toBe(302);
-    expect(requirePlanFeature).not.toHaveBeenCalled();
+  it("no longer answers the print format: Print View opens its page directly", async () => {
+    const response = await POST(membersExportRequest("print"));
+    expect(response.status).toBe(400);
+    expect(orgMemberFindMany).not.toHaveBeenCalled();
   });
 
   it("returns a standardized 403 PLAN_FEATURE_REQUIRED response when the organization lacks pdfExport", async () => {
@@ -82,7 +82,7 @@ describe("GET /api/members/export — pdfExport plan gate", () => {
       new PlanFeatureError("pdfExport", "This feature is not included in your Free plan. Upgrade to access it.")
     );
 
-    const response = await GET(membersExportRequest("pdf"));
+    const response = await POST(membersExportRequest("pdf"));
     const payload = await response.json();
 
     expect(response.status).toBe(403);

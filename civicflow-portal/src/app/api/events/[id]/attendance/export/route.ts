@@ -1,6 +1,5 @@
-import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
-import { createAuditEvent } from "@/lib/audit";
+import { auditedExport } from "@/lib/audited-export";
 import { prisma } from "@/lib/prisma";
 import { csvRow } from "@/lib/csv-safety";
 import { formatDateTime, todayIn } from "@/lib/calendar-dates";
@@ -9,12 +8,12 @@ import { getOrganizationTimeZone } from "@/lib/organization-time";
 /**
  * Same permission as the roster (attendance:read) — an export is just the
  * roster in a downloadable form, so it must not be reachable by anyone who
- * couldn't already view the roster on-screen.
+ * couldn't already view the roster on-screen. See auditedExport for why this
+ * is not a GET.
  */
-export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("attendance:read", "throw");
-    const { id } = await params;
+export async function POST(_: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  return withApiErrorHandling(() => auditedExport("attendance:read", { entityType: "meeting_attendance", entityId: id, metadata: { source: "event" } }, async (organizationId, note) => {
 
     const event = await prisma.event.findFirst({ where: { id, organizationId } });
     if (!event) return Response.json({ ok: false, error: "Event not found" }, { status: 404 });
@@ -51,16 +50,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       ])
     )];
 
-    await createAuditEvent({
-      organizationId,
-      actorUserId: session.userId,
-      actorEmail: session.userEmail,
-      action: "export",
-      entityType: "meeting_attendance",
-      entityId: id,
-      metadata: { count: rows.length },
-    });
-
+    note({ count: rows.length });
     const fileName = `unestra-attendance-${event.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${todayIn(timeZone)}.csv`;
     return new Response(lines.join("\r\n"), {
       headers: {
@@ -68,5 +58,5 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         "Content-Disposition": `attachment; filename="${fileName}"`,
       },
     });
-  });
+  }));
 }

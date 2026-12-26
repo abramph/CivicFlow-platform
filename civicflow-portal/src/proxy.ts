@@ -86,6 +86,12 @@ async function handle(req: NextRequest, policy: string): Promise<Response> {
     if (limited) return limited;
   }
 
+  // A browser guessing what might be opened next gets nothing from the API:
+  // some addresses hand out files and record that they did.
+  if (pathname.startsWith("/api/") && /prefetch|prerender/i.test(`${req.headers.get("sec-purpose")} ${req.headers.get("purpose")}`)) {
+    return withNoStore(new NextResponse(null, { status: 503 }));
+  }
+
   // API routes answer for themselves, with 401 or 403 rather than a redirect
   // a program can't follow. api-route-guards.test.ts holds each one to it.
   if (pathname.startsWith("/api/") || pathname.startsWith("/.well-known/")) return passOn(req, policy);

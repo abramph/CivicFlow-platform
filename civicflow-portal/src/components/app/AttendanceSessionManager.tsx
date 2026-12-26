@@ -239,12 +239,11 @@ export function AttendanceSessionManager({
                   Reopen Attendance
                 </button>
               ) : null}
-              <Link
-                href={`/api/${entityPath}/${entity.id}/attendance/export`}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50"
-              >
-                Export CSV
-              </Link>
+              <form method="post" action={`/api/${entityPath}/${entity.id}/attendance/export`}>
+                <button className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50">
+                  Export CSV
+                </button>
+              </form>
             </div>
           ) : null}
 

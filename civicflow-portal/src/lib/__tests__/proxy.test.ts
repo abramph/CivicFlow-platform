@@ -137,6 +137,15 @@ describe("every response", () => {
     expect(numbers.size).toBe(4);
   });
 
+  it("gives a browser that loads ahead nothing from the API, so no file is made and no export recorded", async () => {
+    for (const headers of [{ "sec-purpose": "prefetch" }, { "sec-purpose": "prefetch;prerender" }, { purpose: "prefetch" }] as Record<string, string>[]) {
+      const response = await visit("/api/reports/export", { token: { userId: "u1" }, headers });
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+    }
+    expect((await visit("/api/reports/export", { token: { userId: "u1" } })).status).toBe(200);
+  });
+
   it("ignores a script number the visitor tries to choose", async () => {
     const response = await visit("/members", { token: { userId: "u1" }, headers: { "content-security-policy": "script-src 'nonce-chosen'", "x-pathname": "/elsewhere" } });
     expect(response.headers.get("x-middleware-request-content-security-policy")).not.toContain("chosen");

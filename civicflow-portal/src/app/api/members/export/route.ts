@@ -1,9 +1,8 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import ExcelJS from "exceljs";
-import { requirePermission } from "@/lib/auth-guards";
+import { auditedExport } from "@/lib/audited-export";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePlanFeature } from "@/lib/plan-gate";
-import { createAuditEvent } from "@/lib/audit";
 import {
   buildMemberOrderBy,
   buildMemberWhere,
@@ -21,7 +20,7 @@ import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { calendarDay, todayIn } from "@/lib/calendar-dates";
 
 const EXPORT_LIMIT = 5000;
-const formats = new Set(["csv", "xlsx", "pdf", "print"]);
+const formats = new Set(["csv", "xlsx", "pdf"]);
 
 function exportDateStamp(timeZone: string) {
   return todayIn(timeZone).replace(/-/g, "");
@@ -198,22 +197,27 @@ async function buildPdf(input: {
   return pdf.save();
 }
 
-export async function GET(request: Request) {
-  return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("reports:export", "throw");
-    const url = new URL(request.url);
-    const format = (url.searchParams.get("format") || "csv").toLowerCase();
+/** The filters and the format come as form fields. See auditedExport for why this is not a GET. */
+export async function POST(request: Request) {
+  return withApiErrorHandling(() => auditedExport("reports:export", { entityType: "members_export" }, async (organizationId, note) => {
+    const form = await request.formData().catch(() => null);
+    const fields = new URLSearchParams();
+    for (const [name, value] of form ?? []) if (typeof value === "string") fields.append(name, value);
+    const format = (fields.get("format") || "csv").toLowerCase();
     if (!formats.has(format)) {
       return Response.json({ ok: false, error: "Unsupported export format." }, { status: 400 });
     }
+    note({ format });
     if (format === "pdf") {
       await requirePlanFeature(organizationId, "pdfExport");
     }
 
-    const filters = parseMemberFilters(url.searchParams);
+    const filters = parseMemberFilters(fields);
     const timeZone = await getOrganizationTimeZone(organizationId);
     const where = buildMemberWhere(organizationId, filters, timeZone);
+    const filtersSummary = describeMemberFilters(filters);
     const count = await prisma.orgMember.count({ where });
+    note({ count, filters: filtersSummary });
     if (count > EXPORT_LIMIT) {
       return Response.json(
         { ok: false, error: `Export contains ${count} members. Narrow the filters to ${EXPORT_LIMIT} rows or fewer.` },
@@ -231,20 +235,9 @@ export async function GET(request: Request) {
       }),
     ]);
 
-    const filtersSummary = describeMemberFilters(filters);
-    await createAuditEvent({
-      organizationId,
-      actorUserId: session.userId,
-      actorEmail: session.userEmail,
-      action: "export",
-      entityType: "members_export",
-      metadata: { format, count: members.length, filters: filtersSummary },
-    });
+    note({ count: members.length });
 
     const filenameBase = `unestra-members-filtered-${exportDateStamp(timeZone)}`;
-    if (format === "print") {
-      return Response.redirect(new URL(`/members/print?${url.searchParams.toString()}`, url.origin));
-    }
     if (format === "xlsx") {
       const buffer = await buildXlsx(buildRows(members, timeZone));
       return new Response(new Uint8Array(buffer), {
@@ -289,5 +282,5 @@ export async function GET(request: Request) {
         "Content-Disposition": `attachment; filename="${filenameBase}.csv"`,
       },
     });
-  });
+  }));
 }
