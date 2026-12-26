@@ -201,8 +201,10 @@ async function buildPdf(input: {
 export async function POST(request: Request) {
   return withApiErrorHandling(() => auditedExport("reports:export", { entityType: "members_export" }, async ({ organizationId }, note) => {
     const form = await request.formData().catch(() => null);
+    // Without the filters this would be everybody.
+    if (!form) return Response.json({ ok: false, error: "The export request could not be read." }, { status: 400 });
     const fields = new URLSearchParams();
-    for (const [name, value] of form ?? []) if (typeof value === "string") fields.append(name, value);
+    for (const [name, value] of form) if (typeof value === "string") fields.append(name, value);
     const format = (fields.get("format") || "csv").toLowerCase();
     if (!formats.has(format)) {
       return Response.json({ ok: false, error: "Unsupported export format." }, { status: 400 });

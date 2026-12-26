@@ -144,6 +144,8 @@ describe("every response", () => {
       expect(response.headers.get("cache-control")).toContain("no-store");
     }
     expect((await visit("/api/reports/export", { token: { userId: "u1" } })).status).toBe(200);
+    // A page the browser prepares in advance still gets its own data.
+    expect((await visit("/api/members", { token: { userId: "u1" }, headers: { "sec-purpose": "prefetch;prerender", "sec-fetch-mode": "cors" } })).status).toBe(200);
   });
 
   it("ignores a script number the visitor tries to choose", async () => {

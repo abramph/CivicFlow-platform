@@ -28,7 +28,7 @@ import * as meetingAttendance from "@/app/api/meetings/[id]/attendance/export/ro
 
 const form = (fields: Record<string, string>) => new Request("https://portal.test/api/x", { method: "POST", body: new URLSearchParams(fields) });
 const params = { params: Promise.resolve({ id: "e1" }) };
-const exportMembers = (fields: Record<string, string> = { format: "csv" }) => (members as unknown as { POST: (r: Request) => Promise<Response> }).POST(form(fields));
+const exportMembers = (fields: Record<string, string> = { format: "csv" }) => members.POST(form(fields));
 const attendance = [
   ["event", eventAttendance, db.event, { organizationId: "org-a", eventId: "e1" }],
   ["meeting", meetingAttendance, db.meeting, { organizationId: "org-a", meetingId: "e1" }],
@@ -72,7 +72,7 @@ describe("exports happen only when somebody asks", () => {
   it("records a refusal, and reads no member", async () => {
     requirePermission.mockRejectedValue(new ForbiddenError("Permission denied"));
     expect((await exportMembers()).status).toBe(403);
-    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-a", actorUserId: "u2", entityType: "members_export", metadata: expect.objectContaining({ outcome: "refused" }) }));
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ organizationId: "org-a", actorUserId: "u2", action: "export.refused", entityType: "members_export", metadata: expect.objectContaining({ outcome: "refused" }) }));
     expect(db.members).not.toHaveBeenCalled();
   });
 
@@ -87,6 +87,25 @@ describe("exports happen only when somebody asks", () => {
     db.members.mockRejectedValue(new Error("connection lost"));
     await exportMembers().catch(() => null);
     expect(audit.mock.calls.map(([entry]) => entry.metadata.outcome)).toEqual(["failed"]);
+  });
+
+  it("records an organization whose subscription has ended as refused", async () => {
+    requirePermission.mockRejectedValue(Object.assign(new Error("Subscription required"), { status: 402 }));
+    await exportMembers().catch(() => null);
+    expect(audit.mock.calls.map(([entry]) => entry.action)).toEqual(["export.refused"]);
+    expect(db.members).not.toHaveBeenCalled();
+  });
+
+  it("does not take an unreadable request for one without filters", async () => {
+    const request = new Request("https://portal.test/api/x", { method: "POST", headers: { "content-type": "application/json" }, body: "{" });
+    expect((await members.POST(request)).status).toBe(400);
+    expect(db.members).not.toHaveBeenCalled();
+  });
+
+  it("still says what went wrong when the entry can't be written either", async () => {
+    requirePermission.mockRejectedValue(new ForbiddenError("Permission denied"));
+    audit.mockRejectedValue(new Error("audit unavailable"));
+    expect((await exportMembers()).status).toBe(403);
   });
 
   it("records an export that is too large as refused", async () => {
