@@ -1,5 +1,6 @@
 import { getPtaPageGate } from "@/lib/labs/pta/guard";
 import { getPtaHousehold } from "@/lib/labs/pta/households";
+import { seesPersonalDetails } from "@/lib/member-visibility";
 import { getPtaHouseholdDuesStatus } from "@/lib/labs/pta/dues";
 import { getPtaProfile } from "@/lib/labs/pta/profile";
 import { listPtaClassrooms, getPtaStudentEnrollment } from "@/lib/labs/pta/academic";
@@ -93,7 +94,7 @@ export default async function PtaHouseholdDetailPage({ params }: { params: Promi
               householdId={household.id}
               initialDisplayName={household.displayName}
               initialStatus={household.status}
-              initialNotes={household.notes}
+              initialNotes={seesPersonalDetails(can) ? household.notes : undefined}
             />
             {household.status !== "INACTIVE" ? (
               <ConfirmActionButton
@@ -104,7 +105,7 @@ export default async function PtaHouseholdDetailPage({ params }: { params: Promi
               />
             ) : null}
           </div>
-          {household.notes ? <p className="mt-3 text-sm text-slate-700">Notes: {household.notes}</p> : null}
+          {seesPersonalDetails(can) && household.notes ? <p className="mt-3 text-sm text-slate-700">Notes: {household.notes}</p> : null}
         </SectionCard>
       ) : null}
 

@@ -1,3 +1,4 @@
+import { formatEnumLabel } from "@/lib/formatting";
 import { prisma } from "@/lib/prisma";
 import { resolveHouseholdRequirement } from "../assignments";
 import { getHouseholdLedgerTotals, type HouseholdLedgerTotals } from "../ledger";
@@ -152,6 +153,9 @@ export async function buildReportInfo(
     calculationNotes,
   };
 }
+
+/** The kind of exception a family has. Never the reason: that can be about health or hardship, and a finished file is open to whoever may export. */
+export const exceptionLabel = (assignmentType: string): string | null => (assignmentType === "STANDARD" ? null : formatEnumLabel(assignmentType));
 
 export const STANDARD_CALCULATION_NOTES = [
   "Verified hours = APPROVED entries only. Pending and rejected hours are never counted as verified.",

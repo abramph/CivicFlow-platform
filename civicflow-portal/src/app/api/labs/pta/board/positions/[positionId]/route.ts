@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import { requirePtaAccess } from "@/lib/labs/pta/guard";
 import { getPositionHistory, updateBoardPosition } from "@/lib/labs/pta/board";
 import { parseJsonBody, z } from "@/lib/validation";
@@ -7,10 +8,10 @@ import { parseJsonBody, z } from "@/lib/validation";
  * leadership history, newest first. */
 export async function GET(_request: Request, { params }: { params: Promise<{ positionId: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePtaAccess("pta:board:view");
+    const { organizationId, can } = await requirePtaAccess("pta:board:view");
     const { positionId } = await params;
     const history = await getPositionHistory(organizationId, positionId);
-    return Response.json({ ok: true, data: history });
+    return Response.json({ ok: true, data: withoutPrivateNotes(history, can) });
   });
 }
 

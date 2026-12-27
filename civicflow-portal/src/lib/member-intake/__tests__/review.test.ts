@@ -96,7 +96,7 @@ describe("getSubmissionDetail", () => {
   it("throws MEMBER_INTAKE_SUBMISSION_NOT_FOUND when the submission doesn't exist in this org", async () => {
     findFirstSubmission.mockResolvedValue(null);
     const { getSubmissionDetail } = await import("../review");
-    await expect(getSubmissionDetail("org-a", "sub-1")).rejects.toMatchObject({ code: "MEMBER_INTAKE_SUBMISSION_NOT_FOUND" });
+    await expect(getSubmissionDetail("org-a", "sub-1", true)).rejects.toMatchObject({ code: "MEMBER_INTAKE_SUBMISSION_NOT_FOUND" });
   });
 
   it("computes a field-level diff against the matched member, marking only actually-changed fields", async () => {
@@ -131,7 +131,7 @@ describe("getSubmissionDetail", () => {
     ]);
 
     const { getSubmissionDetail } = await import("../review");
-    const detail = await getSubmissionDetail("org-a", "sub-1");
+    const detail = await getSubmissionDetail("org-a", "sub-1", true);
 
     const diff = detail.diffByMemberId["m-1"];
     const phoneDiff = diff.find((d) => d.fieldKey === "phone")!;

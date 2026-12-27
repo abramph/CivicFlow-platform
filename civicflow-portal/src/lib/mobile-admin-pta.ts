@@ -33,5 +33,5 @@ export async function requireMobilePtaHouseholdsPermission(request: Request, org
     throw new MobileForbiddenError(`Permission denied: ${permission}`);
   }
 
-  return { userId, email, role: admin.role };
+  return { userId, email, role: admin.role, can: (wanted: Permission) => effective.includes(wanted) };
 }

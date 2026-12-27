@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import { requireHoaPropertyRead, requireHoaPropertyWrite } from "@/lib/hoa/guard";
 import { getProperty, updateProperty } from "@/lib/hoa/properties";
 import { parseJsonBody, z } from "@/lib/validation";
@@ -7,10 +8,10 @@ const PROPERTY_TYPES = ["SINGLE_FAMILY", "CONDO_UNIT", "TOWNHOME", "VACANT_LOT",
 
 export async function GET(_request: Request, { params }: { params: Promise<{ propertyId: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requireHoaPropertyRead();
+    const { organizationId, can } = await requireHoaPropertyRead();
     const { propertyId } = await params;
     const property = await getProperty(organizationId, propertyId);
-    return Response.json({ ok: true, data: property });
+    return Response.json({ ok: true, data: withoutPrivateNotes(property, can) });
   });
 }
 

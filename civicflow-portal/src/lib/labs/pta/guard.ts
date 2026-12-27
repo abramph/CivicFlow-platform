@@ -51,9 +51,9 @@ export async function checkPtaVerticalAvailable(organizationId: string): Promise
  * remains a genuine Labs feature — this no longer touches Labs at all.
  */
 export async function requirePtaAccess(permission: Permission) {
-  const { organizationId, session, role } = await requirePermission(permission, "throw");
+  const { organizationId, session, role, can } = await requirePermission(permission, "throw");
   await requirePtaVertical(organizationId);
-  return { organizationId, session, role };
+  return { organizationId, session, role, can };
 }
 
 /**

@@ -39,14 +39,14 @@ const RESERVED_SELF_SERVICE_FORM_PURPOSE: MemberIntakeFormPurpose = "PROFILE_UPD
  */
 
 async function requireMemberIntakeAccess(permission: Permission) {
-  const { organizationId, session, role } = await requirePermission(permission, "throw");
+  const { organizationId, session, role, can } = await requirePermission(permission, "throw");
   // The Labs gate controls whether the ADMIN UI exists at all for this
   // organization; it is never the security boundary by itself (§38's
   // explicit "do not use a feature flag as a security boundary") -- the
   // permission check above already ran first and is what actually
   // authorizes this specific caller.
   await requireOrganizationLabFeature(organizationId, "memberIntake");
-  return { organizationId, session, role };
+  return { organizationId, session, role, can };
 }
 
 export const requireMemberIntakeView = () => requireMemberIntakeAccess(PERMISSIONS.MEMBER_INTAKE_VIEW);

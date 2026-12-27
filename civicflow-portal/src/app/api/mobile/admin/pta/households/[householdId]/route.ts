@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { seesPersonalDetails, withoutPrivateNotes } from "@/lib/member-visibility";
 import { requireMobilePtaHouseholdsPermission } from "@/lib/mobile-admin-pta";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { ValidationError, parseJsonBody, z } from "@/lib/validation";
@@ -23,10 +24,10 @@ export async function GET(request: Request, { params }: RouteParams) {
     const organizationId = searchParams.get("organizationId");
     if (!organizationId) throw new ValidationError("organizationId is required");
 
-    await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_DIRECTORY_READ);
+    const { can } = await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_DIRECTORY_READ);
 
     const household = await getPtaHousehold(organizationId, householdId);
-    return Response.json({ ok: true, data: household });
+    return Response.json({ ok: true, data: withoutPrivateNotes(household, can) });
   });
 }
 
@@ -43,10 +44,12 @@ export async function PATCH(request: Request, { params }: RouteParams) {
 
     const { householdId } = await params;
     const { organizationId, ...input } = await parseJsonBody(request, updateHouseholdSchema);
-    const { userId, email } = await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_HOUSEHOLDS_MANAGE);
+    const { userId, email, can } = await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_HOUSEHOLDS_MANAGE);
+    // Who can't read the notes can't empty them by saving the rest.
+    if (!seesPersonalDetails(can)) delete input.notes;
 
     const household = await updatePtaHousehold({ organizationId, householdId, ...input, actorUserId: userId, actorEmail: email });
-    return Response.json({ ok: true, data: household });
+    return Response.json({ ok: true, data: withoutPrivateNotes(household, can) });
   });
 }
 
@@ -66,9 +69,9 @@ export async function DELETE(request: Request, { params }: RouteParams) {
     const organizationId = searchParams.get("organizationId");
     if (!organizationId) throw new ValidationError("organizationId is required");
 
-    const { userId, email } = await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_HOUSEHOLDS_MANAGE);
+    const { userId, email, can } = await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_HOUSEHOLDS_MANAGE);
 
     const household = await deactivatePtaHousehold(organizationId, householdId, userId, email);
-    return Response.json({ ok: true, data: household });
+    return Response.json({ ok: true, data: withoutPrivateNotes(household, can) });
   });
 }

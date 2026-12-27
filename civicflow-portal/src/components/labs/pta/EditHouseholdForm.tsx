@@ -12,7 +12,8 @@ export function EditHouseholdForm({
   householdId: string;
   initialDisplayName: string;
   initialStatus: "ACTIVE" | "INACTIVE" | "PENDING";
-  initialNotes: string | null;
+  /** Left out for whoever may not read the notes: the form then neither shows nor sends them. */
+  initialNotes: string | null | undefined;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -29,7 +30,7 @@ export function EditHouseholdForm({
       const res = await fetch(`/api/labs/pta/households/${householdId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ displayName, status, notes: notes || null }),
+        body: JSON.stringify({ displayName, status, ...(initialNotes === undefined ? {} : { notes: notes || null }) }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
@@ -69,10 +70,12 @@ export function EditHouseholdForm({
           </select>
         </label>
       </div>
-      <label className="block space-y-1 text-sm font-medium text-slate-900">
-        <span>Notes</span>
-        <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-      </label>
+      {initialNotes === undefined ? null : (
+        <label className="block space-y-1 text-sm font-medium text-slate-900">
+          <span>Notes</span>
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+        </label>
+      )}
       {error ? <p className="text-sm text-red-700">{error}</p> : null}
       <div className="flex gap-2">
         <button type="button" disabled={pending || !displayName.trim()} onClick={submit} className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">

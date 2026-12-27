@@ -4,7 +4,7 @@ vi.mock("@/lib/auth-guards", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/auth-guards")>();
   return {
     ...actual,
-    requirePermission: vi.fn().mockResolvedValue({ session: { userId: "user-1", userEmail: "admin@example.com" }, organizationId: "org-a", role: "ORG_OWNER", can: (permission: string) => permission !== "members:write" }),
+    requirePermission: vi.fn().mockResolvedValue({ session: { userId: "user-1", userEmail: "admin@example.com" }, organizationId: "org-a", role: "ORG_OWNER", can: (permission: string) => !["members:write", "members:personal:read"].includes(permission) }),
   };
 });
 

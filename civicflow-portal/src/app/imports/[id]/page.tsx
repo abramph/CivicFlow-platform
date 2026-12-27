@@ -1,3 +1,4 @@
+import { seesPersonalDetails, withoutPersonalFields } from "@/lib/member-visibility";
 import { redirect } from "next/navigation";
 import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
@@ -68,7 +69,7 @@ export default async function ImportBatchPage({ params }: { params: Promise<{ id
             decision: row.decision,
             errorMessage: row.errorMessage,
             matchedRecordLabel: row.matchedRecordLabel,
-            fieldComparison: row.fieldComparison,
+            fieldComparison: seesPersonalDetails(can) ? row.fieldComparison : withoutPersonalFields(row.fieldComparison),
           }))}
           canResume={can("imports:resume")}
           canCancel={can("imports:cancel")}

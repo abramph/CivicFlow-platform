@@ -135,6 +135,7 @@ export function allowedReportFilters(filters: Record<string, unknown>, can: (per
  */
 export function choosesByPersonalDetails(filters: unknown, can: (permission: Permission) => boolean): boolean {
   if (seesPersonalDetails(can) || typeof filters !== "object" || filters === null) return false;
-  return Object.entries(filters).some(([name, value]) => byAgeOrGender(name, value) && Boolean(value));
+  // A stored selection keeps its filters one level down.
+  return Object.entries(filters).some(([name, value]) => (byAgeOrGender(name, value) && Boolean(value)) || choosesByPersonalDetails(value, can));
 }
 export const PERSONAL_CHOICE_DENIED = "Your role doesn't include choosing recipients by age or gender.";

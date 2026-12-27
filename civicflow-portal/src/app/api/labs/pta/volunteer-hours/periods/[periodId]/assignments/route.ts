@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import { requirePtaAccess } from "@/lib/labs/pta/guard";
 import { createAssignment, listPeriodAssignments } from "@/lib/labs/pta/volunteer-hours/assignments";
 import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guard";
@@ -6,10 +7,10 @@ import { parseJsonBody, z } from "@/lib/validation";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ periodId: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requireVolunteerHoursAccess("pta:volunteer-requirements:view", "requirements");
+    const { organizationId, can } = await requireVolunteerHoursAccess("pta:volunteer-requirements:view", "requirements");
     const { periodId } = await params;
     const assignments = await listPeriodAssignments(organizationId, periodId);
-    return Response.json({ ok: true, data: assignments });
+    return Response.json({ ok: true, data: withoutPrivateNotes(assignments, can) });
   });
 }
 

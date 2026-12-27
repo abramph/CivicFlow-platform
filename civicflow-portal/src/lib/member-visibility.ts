@@ -73,8 +73,31 @@ export function visibleTimeline<T extends { eventType: string; description: stri
     );
 }
 
+/** Compared fields of an import without the personal ones. */
+export function withoutPersonalFields<T extends { field: string }>(fields: T[] | null): T[] | null {
+  return fields && fields.filter(({ field }) => !(field in PERSONAL_MEMBER_FIELDS));
+}
+
+const PRIVATE_NOTE = new Set(["notes", "adminNotes", "resolutionNotes", "decisionNotes", "reason", "rejectionReason", "backgroundCheckStatus"]);
+
+/**
+ * An answer without what officers wrote about people: notes, reasons for an
+ * exemption or refusal, background checks. For households, volunteers, boards
+ * and properties, which finance looks up for dues and payments.
+ */
+export function withoutPrivateNotes<T>(value: T, can: Can, more: readonly string[] = []): T {
+  if (seesPersonalDetails(can)) return value;
+  const strip = (part: unknown): unknown => {
+    if (Array.isArray(part)) return part.map(strip);
+    // Dates and amounts know how to write themselves; everything else is looked through.
+    if (part === null || typeof part !== "object" || typeof (part as { toJSON?: unknown }).toJSON === "function") return part;
+    return Object.fromEntries(Object.entries(part).flatMap(([key, entry]) => (PRIVATE_NOTE.has(key) || more.includes(key) ? [] : [[key, strip(entry)]])));
+  };
+  return strip(value) as T;
+}
+
 const FINANCIAL_RESOURCE = /^(dues|contribution|expenditure|payment|receipt|budget|fund|pledge|refund|reimbursement|recurring|report|campaign$)/i;
-const PERSONAL_KEY = /email|phone|address|birth|gender|emergency|student|adult|note|member$/i;
+const PERSONAL_KEY = /email|phone|address|birth|gender|emergency|student|adult|note|reason|member$/i;
 
 function withoutPersonalKeys(value: Prisma.JsonValue): Prisma.JsonValue {
   if (Array.isArray(value)) return value.map(withoutPersonalKeys);
@@ -88,8 +111,8 @@ function withoutPersonalKeys(value: Prisma.JsonValue): Prisma.JsonValue {
  * contact and personal details in them. The whole entry, with addresses of
  * computers, takes members:write: members:personal:read is not enough.
  */
-export function visibleAuditEvent<T extends { resource: string; before: Prisma.JsonValue; after: Prisma.JsonValue; ipAddress: string | null; userAgent: string | null }>(row: T, can: Can): T {
+export function visibleAuditEvent<T extends { resource: string; action?: string; before: Prisma.JsonValue; after: Prisma.JsonValue; ipAddress: string | null; userAgent: string | null }>(row: T, can: Can): T {
   if (can("members:write")) return row;
-  const quoted = (value: Prisma.JsonValue) => (FINANCIAL_RESOURCE.test(row.resource) ? withoutPersonalKeys(value) : null);
+  const quoted = (value: Prisma.JsonValue) => (FINANCIAL_RESOURCE.test(row.resource) || row.action?.startsWith("dues.") ? withoutPersonalKeys(value) : null);
   return { ...row, before: quoted(row.before), after: quoted(row.after), ipAddress: null, userAgent: null };
 }

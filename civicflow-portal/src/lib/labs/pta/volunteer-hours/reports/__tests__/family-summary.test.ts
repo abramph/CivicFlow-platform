@@ -153,7 +153,7 @@ describe("buildFamilySummaryReportData — Report A", () => {
     const { buildFamilySummaryReportData } = await import("../family-summary");
     const data = await buildFamilySummaryReportData("org-1", filters, "Officer Jones");
     expect(data.rows[0].requirementStatus).toBe("EXEMPT");
-    expect(data.rows[0].noteOrExceptionIndicator).toBe("Medical exemption on file");
+    expect(data.rows[0].noteOrExceptionIndicator).toBe("Exempt Full");
     expect(data.summary.familiesExempt).toBe(1);
     expect(data.summary.familiesNotMeetingRequirement).toBe(0);
   });
