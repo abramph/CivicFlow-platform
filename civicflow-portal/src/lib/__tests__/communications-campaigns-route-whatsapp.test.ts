@@ -8,6 +8,7 @@ vi.mock("@/lib/auth-guards", async (importOriginal) => {
       session: { userId: "staff-1", userEmail: "staff@org-a.example.com" },
       organizationId: "org-a",
       role: "ORG_ADMIN",
+      can: () => true,
     }),
   };
 });

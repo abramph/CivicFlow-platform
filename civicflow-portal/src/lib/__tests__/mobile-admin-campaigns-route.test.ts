@@ -34,6 +34,9 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+const getEffectivePermissions = vi.fn().mockResolvedValue(["communications:write"]);
+vi.mock("@/lib/role-permissions", () => ({ getEffectivePermissions: (...a: unknown[]) => getEffectivePermissions(...a) }));
+
 const resolveCommunicationRecipients = vi.fn();
 const sendCommunicationCampaign = vi.fn();
 vi.mock("@/lib/communication-campaigns", () => ({
@@ -136,6 +139,14 @@ describe("POST /api/mobile/admin/campaigns", () => {
     );
 
     expect(resolveMobileAdminCapabilities).toHaveBeenCalledWith("org-victim", "user-1");
+    expect(createCampaignPrisma).not.toHaveBeenCalled();
+  });
+
+  it("refuses a campaign to people chosen by gender from somebody who may not see it", async () => {
+    getEffectivePermissions.mockResolvedValueOnce(["communications:write"]);
+    resolveMobileAdminCapabilities.mockResolvedValueOnce({ available: true, role: "STAFF", adminCapabilities: ["manageCommunications"] });
+    const response = await POST(createRequest({ organizationId: "org-a", title: "Newsletter", communicationType: "GENERAL", channel: "INTERNAL_LOG_ONLY", subject: "Hi", body: "Body text", recipientFilter: { selector: "member_filters", memberFilters: { gender: "Female" } } }));
+    expect(response.status).toBe(403);
     expect(createCampaignPrisma).not.toHaveBeenCalled();
   });
 

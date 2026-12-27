@@ -45,6 +45,8 @@ import * as dataHealth from "@/app/api/admin/data-health/export/route";
 import * as volunteerExports from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/route";
 import * as volunteerDownload from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/[exportId]/download/route";
 import * as memberExport from "@/app/api/members/export/route";
+import * as reportMail from "@/app/api/reports/send/route";
+import * as campaigns from "@/app/api/communications/campaigns/route";
 import * as reportFile from "@/app/api/reports/export/route";
 import * as duesCharges from "@/app/api/dues/charges/route";
 import * as duesPayments from "@/app/api/dues/payments/route";
@@ -329,6 +331,15 @@ describe("other bulk answers", () => {
     expect(text).not.toMatch(/1961|Nonbinary|555|private|203\.0/);
     asRole("ORG_ADMIN");
     expect(await (await read()).text()).toContain("1961-03-07");
+  });
+
+  it.each([{ ageMin: "60" }, { gender: "Female" }, { sort: "age" }])("neither a report by e-mail nor a campaign goes to people chosen by %j from somebody who may not see it", async (chosen) => {
+    requirePermission.mockImplementation(async () => ({ session: { ...session, role: "FINANCE" }, organizationId: "org-a", role: "FINANCE", can: (p: Permission) => canDo("FINANCE", p) || p === "communications:write" }));
+    const post = (body: unknown) => new Request("https://portal.test/x", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const mail = await reportMail.POST(post({ reportType: "DUES_PAYMENT_DETAIL", recipientMode: "filtered_members", filters: chosen, subject: "S", body: "B" }));
+    const campaign = await campaigns.POST(post({ title: "T", communicationType: "GENERAL", channel: "EMAIL", subject: "S", body: "B", recipientFilter: { selector: "member_filters", memberFilters: chosen } }));
+    expect([mail.status, campaign.status]).toEqual([403, 403]);
+    expect(db.members).not.toHaveBeenCalled();
   });
 
   it("the dues charges page loads only the name of a member, because the page hands it to the browser", () => {

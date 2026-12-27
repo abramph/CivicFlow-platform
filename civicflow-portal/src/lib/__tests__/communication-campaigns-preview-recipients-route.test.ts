@@ -4,7 +4,7 @@ vi.mock("@/lib/auth-guards", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/auth-guards")>();
   return {
     ...actual,
-    requirePermission: vi.fn().mockResolvedValue({ session: { userId: "user-1", userEmail: "admin@example.com" }, organizationId: "org-a", role: "ORG_OWNER" }),
+    requirePermission: vi.fn().mockResolvedValue({ session: { userId: "user-1", userEmail: "admin@example.com" }, organizationId: "org-a", role: "ORG_OWNER", can: (permission: string) => permission !== "members:write" }),
   };
 });
 
@@ -49,6 +49,12 @@ describe("POST /api/communications/campaigns/preview-recipients", () => {
 
     const response = await POST(postReq({ recipientFilter: { selector: "pta_target" }, channel: "EMAIL" }));
     expect(response.status).toBe(400);
+  });
+
+  it.each([{ ageMin: "60" }, { gender: "Female" }, { dobStart: "1950-01-01" }, { sort: "age" }])("refuses to count people chosen by %j for somebody who may not see it: the number alone tells it", async (memberFilters) => {
+    const response = await POST(postReq({ recipientFilter: { selector: "member_filters", memberFilters }, channel: "EMAIL" }));
+    expect(response.status).toBe(403);
+    expect(resolveCommunicationRecipients).not.toHaveBeenCalled();
   });
 
   it("returns 400 for a missing channel", async () => {
