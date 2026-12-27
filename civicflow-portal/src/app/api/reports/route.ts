@@ -6,7 +6,7 @@ import { inDays, inMoments } from "@/lib/calendar-dates";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { reportFileRefusal } from "@/lib/reports/report-access";
 import { listedReportTypes } from "@/lib/reports/stored-reports";
-import { PERSONAL_MEMBER_FIELDS, seesPersonalDetails } from "@/lib/member-visibility";
+import { PERSONAL_MEMBER_FIELDS, seesPersonalDetails, visibleAuditEvent } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { validateReportDateRange } from "@/lib/reports/report-builder";
 import type { Prisma } from "@prisma/client";
@@ -79,7 +79,7 @@ export async function GET(request: Request) {
       } else if (reportType === "dues-adjustments") {
         rows = await prisma.duesAdjustment.findMany({ where: { organizationId, ...moments("createdAt") }, orderBy: { createdAt: "desc" }, take });
       } else if (reportType === "financial-edits") {
-        rows = await prisma.auditEvent.findMany({ where: { organizationId, resource: { in: ["expenditure", "dues_charge", "dues_payment", "contribution", "contribution_receipt"] }, action: { in: ["update", "void", "correction"] }, ...moments("createdAt") }, orderBy: { createdAt: "desc" }, take });
+        rows = (await prisma.auditEvent.findMany({ where: { organizationId, resource: { in: ["expenditure", "dues_charge", "dues_payment", "contribution", "contribution_receipt"] }, action: { in: ["update", "void", "correction"] }, ...moments("createdAt") }, orderBy: { createdAt: "desc" }, take })).map((row) => visibleAuditEvent(row, can));
       } else if (reportType === "voided-corrected-transactions") {
         rows = await prisma.expenditure.findMany({ where: { organizationId, OR: [{ voidedAt: { not: null } }, { correctionOfId: { not: null } }, { correctedById: { not: null } }] }, orderBy: { updatedAt: "desc" }, take });
       } else if (reportType.includes("contribution")) {
@@ -100,6 +100,8 @@ export async function GET(request: Request) {
 
     const rows = await prisma.reportExport.findMany({
       where: { organizationId, reportType: { in: await listedReportTypes(organizationId, can) } },
+      // Not where a file is kept, nor the filters it was made with.
+      omit: { fileUrl: true, filters: true, claimId: true },
       orderBy: [{ createdAt: "desc" }],
       take: 200,
     });

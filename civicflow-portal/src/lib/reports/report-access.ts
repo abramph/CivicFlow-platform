@@ -103,6 +103,8 @@ const CONTACT_COLUMNS = ["Email", "Phone", "City", "State", "ZIP", "County", "Co
 const AGE_AND_GENDER = ["Age", "Gender"];
 const PERSONAL_COLUMNS = [...AGE_AND_GENDER, "Status Reason"];
 const PERSONAL_FILTERS = new Set(["gender", "ageMin", "ageMax", "dobStart", "dobEnd"]);
+/** Putting people in order of age tells it as well as choosing by it. */
+const byAgeOrGender = (name: string, value: unknown) => PERSONAL_FILTERS.has(name) || (name === "sort" && value === "age");
 
 function without(report: ReportData, hidden: ReadonlySet<string>): ReportData {
   if (!report.columns.some((column) => hidden.has(column))) return report;
@@ -131,7 +133,7 @@ export function limitReport(report: ReportData, can: (permission: Permission) =>
 /** Report filters without the ones that would sort people by age or gender. */
 export function allowedReportFilters(filters: Record<string, unknown>, can: (permission: Permission) => boolean): Record<string, unknown> {
   if (can("members:write")) return filters;
-  return Object.fromEntries(Object.entries(filters).filter(([name]) => !PERSONAL_FILTERS.has(name)));
+  return Object.fromEntries(Object.entries(filters).filter(([name, value]) => !byAgeOrGender(name, value)));
 }
 
 /**
@@ -141,6 +143,6 @@ export function allowedReportFilters(filters: Record<string, unknown>, can: (per
  */
 export function choosesByPersonalDetails(filters: unknown, can: (permission: Permission) => boolean): boolean {
   if (can("members:write") || typeof filters !== "object" || filters === null) return false;
-  return Object.entries(filters).some(([name, value]) => PERSONAL_FILTERS.has(name) && Boolean(value));
+  return Object.entries(filters).some(([name, value]) => byAgeOrGender(name, value) && Boolean(value));
 }
 export const PERSONAL_CHOICE_DENIED = "Your role doesn't include choosing recipients by age or gender.";

@@ -1,7 +1,8 @@
 import { readJson } from "@/lib/uploads/bounded-body";
 import { createAuditEvent } from "@/lib/audit";
 import { attachmentPermission, verifyAttachmentOwnership } from "@/lib/attachments";
-import { requireOrganization, requirePermission, withForbiddenHandler } from "@/lib/auth-guards";
+import { withApiErrorHandling } from "@/lib/api-route";
+import { requireOrganization, requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { storedReportAccess } from "@/lib/reports/stored-reports";
 import { deleteObjectFromSpaces } from "@/lib/storage";
@@ -16,23 +17,23 @@ const REIMBURSEMENT_EVIDENCE_STATUSES = new Set(["PAID", "VOIDED", "REVERSED"]);
  * entity type's WRITE permission; the member-facing routes only ever serve
  * rows where this flag is true. */
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  return withForbiddenHandler(async () => {
+  return withApiErrorHandling(async () => {
     const { id } = await params;
     const body = (await readJson(request).catch(() => null)) as { memberVisible?: unknown } | null;
     if (!body || typeof body.memberVisible !== "boolean") {
       return Response.json({ ok: false, error: "memberVisible (boolean) is required." }, { status: 400 });
     }
     // Before looking anything up: a stranger must not learn which files exist.
-    await requireOrganization("throw");
+    const viewer = await requireOrganization("throw");
     const existing = await prisma.attachment.findFirst({ where: { id, deletedAt: null } });
-    if (!existing) return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
-
-    const { session, organizationId, role, can } = await requirePermission(attachmentPermission(existing.entityType, "write"), "throw");
-    if (organizationId !== existing.organizationId) {
+    if (!existing || existing.organizationId !== viewer.organizationId) return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
+    // Changing or removing a report file asks for the same as opening it.
+    if (existing.entityType === "REPORT_EXPORT" && (await storedReportAccess(viewer.organizationId, existing.entityId, viewer, "change")).access !== "allowed") {
       return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
     }
-    // Changing or removing a report file asks for the same as opening it.
-    if (existing.entityType === "REPORT_EXPORT" && (await storedReportAccess(organizationId, existing.entityId, { role, can })).access !== "allowed") {
+
+    const { session, organizationId, can } = await requirePermission(attachmentPermission(existing.entityType, "write"), "throw");
+    if (organizationId !== existing.organizationId) {
       return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
     }
     // A case document is confidential: changing or removing one also needs
@@ -65,19 +66,19 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 }
 
 export async function DELETE(_: Request, { params }: { params: Promise<{ id: string }> }) {
-  return withForbiddenHandler(async () => {
+  return withApiErrorHandling(async () => {
     const { id } = await params;
     // Before looking anything up: a stranger must not learn which files exist.
-    await requireOrganization("throw");
+    const viewer = await requireOrganization("throw");
     const existing = await prisma.attachment.findFirst({ where: { id, deletedAt: null } });
-    if (!existing) return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
-
-    const { session, organizationId, role, can } = await requirePermission(attachmentPermission(existing.entityType, "write"), "throw");
-    if (organizationId !== existing.organizationId) {
+    if (!existing || existing.organizationId !== viewer.organizationId) return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
+    // Changing or removing a report file asks for the same as opening it.
+    if (existing.entityType === "REPORT_EXPORT" && (await storedReportAccess(viewer.organizationId, existing.entityId, viewer, "delete")).access !== "allowed") {
       return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
     }
-    // Changing or removing a report file asks for the same as opening it.
-    if (existing.entityType === "REPORT_EXPORT" && (await storedReportAccess(organizationId, existing.entityId, { role, can })).access !== "allowed") {
+
+    const { session, organizationId, can } = await requirePermission(attachmentPermission(existing.entityType, "write"), "throw");
+    if (organizationId !== existing.organizationId) {
       return Response.json({ ok: false, error: "Attachment not found." }, { status: 404 });
     }
     // A case document is confidential: changing or removing one also needs

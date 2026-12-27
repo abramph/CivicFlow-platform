@@ -8,11 +8,11 @@ const { requirePermission, volunteerAccess, superAdmin, getServerSession, audit,
   superAdmin: vi.fn(),
   getServerSession: vi.fn(),
   audit: vi.fn(),
-  db: { attendance: vi.fn(), members: vi.fn(), count: vi.fn(), attachment: vi.fn(), exportRow: vi.fn(), exportRows: vi.fn(), charges: vi.fn(), payments: vi.fn(), messages: vi.fn() },
+  db: { attendance: vi.fn(), members: vi.fn(), count: vi.fn(), attachment: vi.fn(), exportRow: vi.fn(), exportRows: vi.fn(), charges: vi.fn(), payments: vi.fn(), messages: vi.fn(), edits: vi.fn() },
 }));
 vi.mock("next-auth", () => ({ getServerSession }));
 vi.mock("next/navigation", async (original) => ({ ...(await original<typeof import("next/navigation")>()), redirect: (to: string) => { throw new Error(`REDIRECT ${to}`); } }));
-vi.mock("@/lib/auth-guards", async (original) => ({ ...(await original<typeof import("@/lib/auth-guards")>()), requirePermission, requireOrganization: async () => { const signedIn = await getServerSession(); if (!signedIn) throw new UnauthenticatedError(); return { session: signedIn, organizationId: "org-a" }; }, requireSuperAdmin: superAdmin }));
+vi.mock("@/lib/auth-guards", async (original) => ({ ...(await original<typeof import("@/lib/auth-guards")>()), requirePermission, requireOrganization: async () => { const signedIn = await getServerSession(); if (!signedIn) throw new UnauthenticatedError(); return { session: signedIn, organizationId: "org-a", role: signedIn.role, can: signedIn.can }; }, requireSuperAdmin: superAdmin }));
 vi.mock("@/lib/labs/pta/volunteer-hours/guard", () => ({ requireVolunteerHoursAccess: volunteerAccess }));
 vi.mock("@/lib/platform-operations/data-health", () => ({ getDataHealthFindings: async () => [] }));
 vi.mock("@/lib/storage", async (original) => ({ ...(await original<typeof import("@/lib/storage")>()), getSignedObjectUrl: async () => "https://files.test/signed" }));
@@ -26,6 +26,7 @@ vi.mock("@/lib/prisma", () => ({
     event: { findFirst: async () => ({ id: "e1", title: "Dinner" }) },
     meeting: { findFirst: async () => ({ id: "e1", title: "Board" }) },
     attachment: { findFirst: db.attachment },
+    auditEvent: { findMany: db.edits },
     duesCharge: { findMany: db.charges },
     duesPayment: { findMany: db.payments },
     communicationLog: { findMany: db.messages },
@@ -39,6 +40,7 @@ import * as attachmentDownload from "@/app/api/attachments/[id]/download/route";
 import * as attachment from "@/app/api/attachments/[id]/route";
 import * as attachments from "@/app/api/attachments/route";
 import * as reports from "@/app/api/reports/route";
+import * as auditLogs from "@/app/api/audit-logs/route";
 import * as dataHealth from "@/app/api/admin/data-health/export/route";
 import * as volunteerExports from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/route";
 import * as volunteerDownload from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/[exportId]/download/route";
@@ -72,7 +74,7 @@ function asRole(role: Role, without: Permission[] = []) {
   };
   requirePermission.mockImplementation(check);
   volunteerAccess.mockImplementation(check);
-  getServerSession.mockResolvedValue({ ...session, role });
+  getServerSession.mockResolvedValue({ ...session, role, can });
 }
 const printRoute = async () => {
   const file = "/src/app/api/members/print/route.ts";
@@ -245,6 +247,7 @@ describe("report files made earlier", () => {
     asRole("STAFF");
     const can = (p: Permission) => canDo("STAFF", p) || ["reports:export", "contributions:read", "dues:read", "expenditures:read"].includes(p);
     requirePermission.mockImplementation(async () => ({ session: { ...session, role: "STAFF" }, organizationId: "org-a", role: "STAFF", can }));
+    getServerSession.mockResolvedValue({ ...session, role: "STAFF", can });
     expect((await download()).status).toBe(403);
     expect((await reportFile.GET(new Request("https://portal.test/x?reportType=CONTRIBUTIONS&format=csv"))).status).toBe(403);
     process.env.CIVICFLOW_USE_MEMORY_RATE_LIMITER = "1";
@@ -259,6 +262,20 @@ describe("report files made earlier", () => {
     const change = await attachment.PATCH(new Request("https://portal.test/x", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ memberVisible: true }) }), params);
     const remove = await attachment.DELETE(new Request("https://portal.test/x"), params);
     expect([list.status, change.status, remove.status]).toEqual([404, 404, 404]);
+    expect(actions()).toEqual(["report_export.list_refused", "report_export.change_refused", "report_export.delete_refused"]);
+  });
+
+  it("somebody who lost the export permission itself is refused, and that is recorded too", async () => {
+    asRole("FINANCE", ["reports:export"]);
+    expect((await download()).status).toBe(403);
+    expect(actions()).toEqual(["report_export.download_refused"]);
+  });
+
+  it("changing or removing a file without being signed in answers 401", async () => {
+    getServerSession.mockResolvedValue(null);
+    const change = await attachment.PATCH(new Request("https://portal.test/x", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ memberVisible: true }) }), params);
+    expect([change.status, (await attachment.DELETE(new Request("https://portal.test/x"), params)).status]).toEqual([401, 401]);
+    expect(db.attachment).not.toHaveBeenCalled();
   });
 
   it("the list shows only what a person may see", async () => {
@@ -283,7 +300,7 @@ describe("report files made earlier", () => {
     expect(db.exportRows.mock.calls[0][0].where.reportType.in).toEqual([]);
     asRole("STAFF");
     expect((await volunteer()).status).toBe(307);
-    expect(actions()).toEqual(["report_export.downloaded"]);
+    expect(actions()).toEqual(["report_export.download_refused", "report_export.downloaded"]);
   });
 
   it("staff can't download a volunteer report with amounts", async () => {
@@ -300,6 +317,31 @@ describe("other bulk answers", () => {
     expect(db.members).not.toHaveBeenCalled();
   });
 
+  const edits = [
+    { id: "a1", resource: "org_member", action: "update", before: { dateOfBirth: "1961-03-07", gender: "Nonbinary", phone: "555" }, after: { dateOfBirth: "1961-03-07", notes: "private" }, ipAddress: "203.0.113.9", userAgent: "x" },
+    { id: "a2", resource: "dues_payment", action: "update", before: { amount: "40", member: { dateOfBirth: "1961-03-07" } }, after: { amount: "50", member: { gender: "Nonbinary" } }, ipAddress: null, userAgent: null },
+  ];
+  it.each([["the audit log", () => auditLogs.GET()], ["the financial edits", () => reports.GET(new Request("https://portal.test/api/reports?reportType=financial-edits"))]] as const)("%s keeps the amounts but no birth date, gender or address for finance", async (_, read) => {
+    db.edits.mockResolvedValue(edits);
+    asRole("FINANCE");
+    const text = await (await read()).text();
+    expect(text).toContain('"amount":"50"');
+    expect(text).not.toMatch(/1961|Nonbinary|555|private|203\.0/);
+    asRole("ORG_ADMIN");
+    expect(await (await read()).text()).toContain("1961-03-07");
+  });
+
+  it("the dues charges page loads only the name of a member, because the page hands it to the browser", () => {
+    const page = readFileSync(`${process.cwd()}/src/app/dues/charges/page.tsx`, "utf8");
+    expect(page).toContain("member: { select: { id: true, firstName: true, lastName: true } }");
+    expect(page).not.toContain("member: true");
+  });
+
+  it("the list of stored reports says neither where a file is kept nor how it was made", async () => {
+    await reports.GET(new Request("https://portal.test/api/reports"));
+    expect(db.exportRows.mock.calls.at(-1)?.[0].omit).toEqual({ fileUrl: true, filters: true, claimId: true });
+  });
+
   it("records the data health file", async () => {
     expect((await dataHealth.GET()).status).toBe(200);
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ organizationId: null, actorUserId: "u1", action: "data_health.exported" }));
@@ -311,7 +353,7 @@ describe("other bulk answers", () => {
 
   it("a download, an e-mail, the phone, an order and a stored file follow one rule", () => {
     for (const file of ["app/api/reports/export/route", "app/api/reports/send/route", "app/api/reports/route", "lib/mobile-report-send", "lib/reports/stored-reports"]) {
-      expect(readFileSync(`${process.cwd()}/src/${file}.ts`, "utf8")).toMatch(/= reportFileRefusal\(/);
+      expect(readFileSync(`${process.cwd()}/src/${file}.ts`, "utf8")).toMatch(/[=?] reportFileRefusal\(/);
     }
   });
 });
@@ -450,7 +492,7 @@ describe("age, birth date and gender", () => {
   it("are left out of member reports for finance, and only they", () => {
     expect(withoutAgeAndGender(report, may("ORG_ADMIN"))).toBe(report);
     expect(withoutAgeAndGender(report, may("FINANCE"))).toMatchObject({ columns: ["Name", "Outstanding Dues"], pdfColumns: ["Name"], rows: [{ Name: "Ann", "Outstanding Dues": "$1" }] });
-    expect(allowedReportFilters(PERSONAL, may("FINANCE"))).toEqual({ sort: "age", city: "Dover" });
+    expect(allowedReportFilters(PERSONAL, may("FINANCE"))).toEqual({ city: "Dover" });
   });
 
   it("everything that builds a report leaves them out", () => {
@@ -466,6 +508,8 @@ describe("age, birth date and gender", () => {
     expect(choosesByPersonalDetails({ ageMin: "", city: "Dover" }, may("FINANCE"))).toBe(false);
     expect(choosesByPersonalDetails({ ageMin: "60" }, may("STAFF"))).toBe(false);
     expect(choosesByPersonalDetails(undefined, may("FINANCE"))).toBe(false);
+    expect(choosesByPersonalDetails({ sort: "age" }, may("FINANCE"))).toBe(true);
+    expect(choosesByPersonalDetails({ sort: "lastName" }, may("FINANCE"))).toBe(false);
     for (const file of ["reports/send", "communications/campaigns", "communications/campaigns/preview-recipients", "mobile/admin/campaigns", "mobile/admin/campaigns/preview-recipients"]) {
       expect(readFileSync(`${process.cwd()}/src/app/api/${file}/route.ts`, "utf8"), file).toMatch(/choosesByPersonalDetails\(/);
     }

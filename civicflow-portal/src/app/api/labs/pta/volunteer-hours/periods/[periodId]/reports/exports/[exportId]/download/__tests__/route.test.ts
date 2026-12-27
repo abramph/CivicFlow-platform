@@ -4,6 +4,11 @@ import { PERMISSIONS } from "@/lib/rbac";
 const findFirstExport = vi.fn();
 vi.mock("@/lib/prisma", () => ({ prisma: { reportExport: { findFirst: (...a: unknown[]) => findFirstExport(...a) } } }));
 
+vi.mock("@/lib/auth-guards", async (original) => ({
+  ...(await original<typeof import("@/lib/auth-guards")>()),
+  requireOrganization: async () => ({ organizationId: "org-1", session: { userId: "u1" } }),
+}));
+
 const requireVolunteerHoursAccess = vi.fn();
 vi.mock("@/lib/labs/pta/volunteer-hours/guard", () => ({
   requireVolunteerHoursAccess: (...a: unknown[]) => requireVolunteerHoursAccess(...a),

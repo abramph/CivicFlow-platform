@@ -1,11 +1,12 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
+import { visibleAuditEvent } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 
 export async function GET() {
   return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("audit_logs:read", "throw");
+    const { session, organizationId, can } = await requirePermission("audit_logs:read", "throw");
 
     const rows = await prisma.auditEvent.findMany({
       where: { organizationId },
@@ -22,6 +23,6 @@ export async function GET() {
       metadata: { count: rows.length },
     });
 
-    return Response.json({ ok: true, data: rows });
+    return Response.json({ ok: true, data: rows.map((row) => visibleAuditEvent(row, can)) });
   });
 }

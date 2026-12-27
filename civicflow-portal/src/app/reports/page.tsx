@@ -211,7 +211,11 @@ export default async function ReportsPage({
       <SectionCard title="Generate, Export, or Send" description="Report output is generated from organization-scoped data and preserves the selected filters.">
         <ReportsManager
           rows={rows.map((row) => ({
-            ...row,
+            id: row.id,
+            reportType: row.reportType,
+            outputFormat: row.outputFormat,
+            status: row.status,
+            errorMessage: row.errorMessage,
             requestedAt: row.requestedAt.toISOString(),
             completedAt: row.completedAt?.toISOString() ?? null,
             attachmentId: canExport && !isVolunteerReportType(row.reportType) && !reportFileRefusal(row.reportType, role, can) ? (attachmentByReportId.get(row.id)?.id ?? null) : null,

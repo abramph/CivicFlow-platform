@@ -20,6 +20,7 @@ vi.mock("@/lib/auth-guards", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/auth-guards")>();
   return {
     ...actual,
+    requireOrganization: async () => ({ organizationId: "org-fict", role: viewer.role, session: { userId: "user-fict" }, can: (p: Permission) => viewer.permissions.includes(p) }),
     requirePermission: async (permission: Permission) => {
       if (!viewer.permissions.includes(permission)) throw new actual.ForbiddenError();
       return {

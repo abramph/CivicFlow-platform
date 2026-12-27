@@ -39,7 +39,8 @@ export default async function DuesChargesPage({
       },
       orderBy: [{ dueDate: "desc" }, { createdAt: "desc" }],
       include: {
-        member: true,
+        // Goes to the browser with the page: only what the list shows.
+        member: { select: { id: true, firstName: true, lastName: true } },
         duesAccount: true,
       },
       take: 150,

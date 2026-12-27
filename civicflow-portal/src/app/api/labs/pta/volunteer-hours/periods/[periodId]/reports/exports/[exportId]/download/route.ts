@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAuditEvent } from "@/lib/audit";
-import { requireOrganization } from "@/lib/auth-guards";
+import { ForbiddenError, requireOrganization } from "@/lib/auth-guards";
 import { PERMISSIONS } from "@/lib/rbac";
 import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guard";
 import { isVolunteerReportType, permissionForVolunteerReportType } from "@/lib/labs/pta/volunteer-hours/reports/dispatch";
@@ -38,16 +38,21 @@ export async function GET(_request: Request, { params }: { params: Promise<{ per
   return withApiErrorHandling(async () => {
     const { exportId } = await params;
     // Before looking anything up: a stranger must not learn which files exist.
-    await requireOrganization("throw");
+    const viewer = await requireOrganization("throw");
     const exportJob = await prisma.reportExport.findFirst({ where: { id: exportId } });
-    if (!exportJob || !isVolunteerReportType(exportJob.reportType)) {
+    if (!exportJob || exportJob.organizationId !== viewer.organizationId || !isVolunteerReportType(exportJob.reportType)) {
       return NextResponse.json({ ok: false, error: "Export not found." }, { status: 404 });
     }
 
     const mightContainFinancials =
       (exportJob.filters as { _includeFinancialsAtEnqueue?: boolean } | null)?._includeFinancialsAtEnqueue === true;
     const permission = mightContainFinancials ? PERMISSIONS.PTA_VOLUNTEER_FINANCIAL_REPORTS_VIEW : permissionForVolunteerReportType(exportJob.reportType);
-    const { organizationId, session } = await requireVolunteerHoursAccess(permission, "reports");
+    const { organizationId, session } = await requireVolunteerHoursAccess(permission, "reports").catch(async (error: unknown) => {
+      if (error instanceof ForbiddenError) {
+        await createAuditEvent({ organizationId: viewer.organizationId, actorUserId: viewer.session.userId, actorEmail: viewer.session.userEmail, action: "report_export.download_refused", entityType: "report_export", entityId: exportId, metadata: { reportType: exportJob.reportType } });
+      }
+      throw error;
+    });
     if (organizationId !== exportJob.organizationId) {
       return NextResponse.json({ ok: false, error: "Export not found." }, { status: 404 });
     }
