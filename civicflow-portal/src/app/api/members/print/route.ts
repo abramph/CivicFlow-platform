@@ -11,6 +11,7 @@ import {
   memberExportInclude,
   parseMemberFilters,
 } from "@/lib/member-filters";
+import { allowedMemberFilters, seesPersonalDetails } from "@/lib/member-visibility";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { prisma } from "@/lib/prisma";
 
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
     const fields = new URLSearchParams();
     for (const [name, value] of form) if (typeof value === "string") fields.append(name, value);
 
-    const filters = parseMemberFilters(fields);
+    const filters = allowedMemberFilters(parseMemberFilters(fields), can);
     const timeZone = await getOrganizationTimeZone(organizationId);
     const where = buildMemberWhere(organizationId, filters, timeZone);
     const [organization, total, members] = await Promise.all([
@@ -45,11 +46,13 @@ export async function POST(request: Request) {
     const filtersSummary = describeMemberFilters(filters);
     note({ count: members.length, matching: total, filters: filtersSummary });
 
-    const columns: Array<[string, (member: (typeof members)[number]) => unknown]> = [
+    type Column = [string, (member: (typeof members)[number]) => unknown];
+    const columns: Column[] = [
       ["Name", (member) => formatPersonName(member)],
       ["Status", (member) => formatEnumLabel(member.membershipStatus)],
       ["Category", (member) => member.membershipCategory?.name],
-      ["Age", (member) => calculateAge(member.dateOfBirth, timeZone)],
+      // Age is for whoever maintains the member records.
+      ...(seesPersonalDetails(can) ? [["Age", (member) => calculateAge(member.dateOfBirth, timeZone)] as Column] : []),
       ["Email", (member) => member.email],
       ["Phone", (member) => member.phone],
       ["City", (member) => member.city],
@@ -57,7 +60,7 @@ export async function POST(request: Request) {
       ["ZIP", (member) => member.zipCode],
       ["Join Date", (member) => formatDate(member.joinDate, timeZone, "")],
       ["Delinquent", (member) => (member.isDelinquent ? "Yes" : "No")],
-      ...(can("dues:read") ? [["Outstanding", (member) => formatCurrency(calculateMemberOutstandingDues(member))] as [string, (member: (typeof members)[number]) => unknown]] : []),
+      ...(can("dues:read") ? [["Outstanding", (member) => formatCurrency(calculateMemberOutstandingDues(member))] as Column] : []),
     ];
     // Only scripts carrying this response's number may run; src/proxy.ts chose it.
     const nonce = request.headers.get("content-security-policy")?.match(/'nonce-([A-Za-z0-9+/=]+)'/)?.[1] ?? "";

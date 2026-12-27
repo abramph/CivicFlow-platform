@@ -3,30 +3,12 @@ import { createAuditEvent } from "@/lib/audit";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePlanFeature } from "@/lib/plan-gate";
-import { REPORT_DENIED, canSeeReport } from "@/lib/reports/report-access";
+import { allowedReportFilters, reportFileRefusal, withoutAgeAndGender } from "@/lib/reports/report-access";
 import { prisma } from "@/lib/prisma";
-import { buildReport, isReportType, validateReportDateRange, type ReportType } from "@/lib/reports/report-builder";
+import { buildReport, isReportType, validateReportDateRange } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName, type ReportExportFormat } from "@/lib/reports/exporters";
 
 const exportFormats = new Set(["csv", "xlsx", "pdf"]);
-const financialReportTypes = new Set<ReportType>([
-  "GENERAL_FINANCIAL",
-  "CONTRIBUTIONS",
-  "CAMPAIGNS",
-  "EVENTS",
-  "MONTHLY_DUES_COLLECTION",
-  "DUES_PAYMENT_DETAIL",
-  "OUTSTANDING_DUES",
-  "DUES_CURRENT_MEMBERS",
-  "FULL_YEAR_DUES_PAID",
-  "DELINQUENT_MEMBERS",
-  "CAMPAIGN_PAYERS",
-  "EXPENDITURES",
-  "PAYMENT_RECONCILIATION",
-  // Shows Outstanding Dues per member, same as DELINQUENT_MEMBERS above.
-  "DELINQUENT_MEMBER_ROSTER",
-]);
-const financialRoles = new Set(["SUPER_ADMIN", "ORG_OWNER", "ORG_ADMIN", "FINANCE"]);
 
 function parseFilters(params: URLSearchParams) {
   const filters: Record<string, string> = {};
@@ -53,10 +35,8 @@ export async function GET(request: Request) {
     }
     const dateValidation = validateReportDateRange(startDate, endDate);
     if (dateValidation.error) return NextResponse.json({ error: dateValidation.error }, { status: 400 });
-    if (financialReportTypes.has(reportTypeParam) && !financialRoles.has(role)) {
-      return NextResponse.json({ error: "Financial report export requires a finance or administrator role." }, { status: 403 });
-    }
-    if (!canSeeReport(reportTypeParam, can)) return NextResponse.json({ error: REPORT_DENIED }, { status: 403 });
+    const refusal = reportFileRefusal(reportTypeParam, role, can);
+    if (refusal) return NextResponse.json({ error: refusal }, { status: 403 });
     if (formatParam === "pdf") {
       await requirePlanFeature(organizationId, "pdfExport");
     }
@@ -65,13 +45,14 @@ export async function GET(request: Request) {
       where: { id: organizationId },
       select: { name: true },
     });
-    const report = await buildReport({
+    const filters = allowedReportFilters(parseFilters(searchParams), can);
+    const report = withoutAgeAndGender(await buildReport({
       organizationId,
       reportType: reportTypeParam,
       startDate,
       endDate,
-      filters: parseFilters(searchParams),
-    });
+      filters,
+    }), can);
     const format = formatParam as ReportExportFormat;
     const body = await exportReport(report, format, organization?.name ?? "Unestra");
 
@@ -87,7 +68,7 @@ export async function GET(request: Request) {
         format,
         startDate,
         endDate,
-        filters: parseFilters(searchParams),
+        filters: filters as Record<string, string>,
       },
     });
 

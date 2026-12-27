@@ -2,6 +2,7 @@ import { randomBytes } from "crypto";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
+import { sessionSecret } from "@/lib/session-secret";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { computeLegacyRedirectTarget, parseLegacyHosts } from "@/lib/legacy-redirect";
 import { isPublicPage } from "@/lib/public-paths";
@@ -106,7 +107,7 @@ async function handle(req: NextRequest, policy: string): Promise<Response> {
   // (GHSA-xmf8-cvqr-rfgj). That is the same as not being signed in.
   let token: Awaited<ReturnType<typeof getToken>> = null;
   try {
-    token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    token = await getToken({ req, secret: sessionSecret() });
   } catch {
     token = null;
   }

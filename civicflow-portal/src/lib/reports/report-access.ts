@@ -1,4 +1,4 @@
-import type { Permission } from "@/lib/rbac";
+import type { Permission, Role } from "@/lib/rbac";
 import type { ReportData } from "@/lib/reports/report-builder";
 
 /**
@@ -68,15 +68,43 @@ export function canSeeReport(reportType: string, can: (permission: Permission) =
 
 export const REPORT_DENIED = "Your role doesn't include the information in this report.";
 
-const CONTACT_COLUMNS = ["Email", "Phone", "City", "State", "ZIP", "County", "Country"];
-const PERSONAL_COLUMNS = ["Age", "Gender", "Status Reason"];
+/** As files, these also need a finance or administrator role, whatever else a role was given. */
+export const FINANCIAL_REPORTS: ReadonlySet<string> = new Set([
+  "GENERAL_FINANCIAL",
+  "CONTRIBUTIONS",
+  "CAMPAIGNS",
+  "EVENTS",
+  "DUES",
+  "MONTHLY_DUES_COLLECTION",
+  "DUES_PAYMENT_DETAIL",
+  "OUTSTANDING_DUES",
+  "DUES_CURRENT_MEMBERS",
+  "FULL_YEAR_DUES_PAID",
+  "DELINQUENT_MEMBERS",
+  "CAMPAIGN_PAYERS",
+  "EXPENDITURES",
+  "PAYMENT_RECONCILIATION",
+  // Shows Outstanding Dues per member, same as DELINQUENT_MEMBERS above.
+  "DELINQUENT_MEMBER_ROSTER",
+]);
+const FINANCIAL_ROLES: ReadonlySet<string> = new Set(["SUPER_ADMIN", "ORG_OWNER", "ORG_ADMIN", "FINANCE"]);
 
 /**
- * The same report with only the columns this person may see. Not used before
- * Step 3: until then the member page shows the same details to the same people.
+ * Why this person may not have this report as a file, or null if they may.
+ * The one rule for a download, an e-mail, the phone app, ordering a file and
+ * fetching one made earlier. reports:export is checked by the caller.
  */
-export function limitReport(report: ReportData, can: (permission: Permission) => boolean): ReportData {
-  const hidden = new Set([...(can("members:read") ? [] : CONTACT_COLUMNS), ...(can("members:write") ? [] : PERSONAL_COLUMNS), ...(report.metadata.reportType.includes("ATTENDANCE") && !can("attendance:write") ? ["Notes"] : [])]);
+export function reportFileRefusal(reportType: string, role: Role | string, can: (permission: Permission) => boolean): string | null {
+  if (FINANCIAL_REPORTS.has(reportType.toUpperCase()) && !FINANCIAL_ROLES.has(role)) return "Financial reports require a finance or administrator role.";
+  return canSeeReport(reportType, can) ? null : REPORT_DENIED;
+}
+
+const CONTACT_COLUMNS = ["Email", "Phone", "City", "State", "ZIP", "County", "Country"];
+const AGE_AND_GENDER = ["Age", "Gender"];
+const PERSONAL_COLUMNS = [...AGE_AND_GENDER, "Status Reason"];
+const PERSONAL_FILTERS = new Set(["gender", "ageMin", "ageMax", "dobStart", "dobEnd"]);
+
+function without(report: ReportData, hidden: ReadonlySet<string>): ReportData {
   if (!report.columns.some((column) => hidden.has(column))) return report;
   return {
     ...report,
@@ -86,9 +114,33 @@ export function limitReport(report: ReportData, can: (permission: Permission) =>
   };
 }
 
+/** The report without age and gender, unless this person maintains the member records. */
+export function withoutAgeAndGender(report: ReportData, can: (permission: Permission) => boolean): ReportData {
+  return can("members:write") ? report : without(report, new Set(AGE_AND_GENDER));
+}
+
+/**
+ * The same report with only the columns this person may see. Not used before
+ * Step 3: until then the member page shows the same details to the same people.
+ */
+export function limitReport(report: ReportData, can: (permission: Permission) => boolean): ReportData {
+  const hidden = new Set([...(can("members:read") ? [] : CONTACT_COLUMNS), ...(can("members:write") ? [] : PERSONAL_COLUMNS), ...(report.metadata.reportType.includes("ATTENDANCE") && !can("attendance:write") ? ["Notes"] : [])]);
+  return without(report, hidden);
+}
+
 /** Report filters without the ones that would sort people by age or gender. */
 export function allowedReportFilters(filters: Record<string, unknown>, can: (permission: Permission) => boolean): Record<string, unknown> {
   if (can("members:write")) return filters;
-  const personal = new Set(["gender", "ageMin", "ageMax", "dobStart", "dobEnd"]);
-  return Object.fromEntries(Object.entries(filters).filter(([name]) => !personal.has(name)));
+  return Object.fromEntries(Object.entries(filters).filter(([name]) => !PERSONAL_FILTERS.has(name)));
 }
+
+/**
+ * Whether somebody chooses recipients by age or gender without being allowed
+ * to see either. A message must then be refused: leaving the filter out, as in
+ * a list, would send it to more people than were meant.
+ */
+export function choosesByPersonalDetails(filters: unknown, can: (permission: Permission) => boolean): boolean {
+  if (can("members:write") || typeof filters !== "object" || filters === null) return false;
+  return Object.entries(filters).some(([name, value]) => PERSONAL_FILTERS.has(name) && Boolean(value));
+}
+export const PERSONAL_CHOICE_DENIED = "Your role doesn't include choosing recipients by age or gender.";

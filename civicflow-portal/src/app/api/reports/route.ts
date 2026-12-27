@@ -4,7 +4,8 @@ import { createAuditEvent } from "@/lib/audit";
 import { parseJsonBody, ValidationError, z } from "@/lib/validation";
 import { inDays, inMoments } from "@/lib/calendar-dates";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
-import { REPORT_DENIED, canSeeReport } from "@/lib/reports/report-access";
+import { reportFileRefusal } from "@/lib/reports/report-access";
+import { listedReportTypes } from "@/lib/reports/stored-reports";
 import { PERSONAL_MEMBER_FIELDS, seesPersonalDetails } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { validateReportDateRange } from "@/lib/reports/report-builder";
@@ -37,10 +38,11 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const reportType = url.searchParams.get("reportType");
     // With a type this answers whole records, more than any page shows.
-    const { session, organizationId, can } = await requirePermission(reportType ? "reports:export" : "reports:read", "throw");
+    const { session, organizationId, role, can } = await requirePermission(reportType ? "reports:export" : "reports:read", "throw");
 
     if (reportType) {
-      if (!canSeeReport(reportType, can)) throw new ForbiddenError(REPORT_DENIED);
+      const refusal = reportFileRefusal(reportType, role, can);
+      if (refusal) throw new ForbiddenError(refusal);
       const omit = seesPersonalDetails(can) ? {} : PERSONAL_MEMBER_FIELDS;
       const range = validateReportDateRange(url.searchParams.get("startDate"), url.searchParams.get("endDate"));
       if (range.error) throw new ValidationError(range.error);
@@ -97,7 +99,7 @@ export async function GET(request: Request) {
     }
 
     const rows = await prisma.reportExport.findMany({
-      where: { organizationId },
+      where: { organizationId, reportType: { in: await listedReportTypes(organizationId, can) } },
       orderBy: [{ createdAt: "desc" }],
       take: 200,
     });
@@ -125,9 +127,10 @@ export async function POST(request: Request) {
     });
     if (rateLimited) return rateLimited;
 
-    const { session, organizationId, can } = await requirePermission("reports:export", "throw");
+    const { session, organizationId, role, can } = await requirePermission("reports:export", "throw");
     const input = await parseJsonBody(request, createReportExportSchema);
-    if (!canSeeReport(input.reportType, can)) throw new ForbiddenError(REPORT_DENIED);
+    const refusal = reportFileRefusal(input.reportType, role, can);
+    if (refusal) throw new ForbiddenError(refusal);
     const { start, end } = parseRange(input.startDate, input.endDate);
     const filters = {
       ...(input.filters ?? {}),

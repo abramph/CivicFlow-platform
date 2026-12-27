@@ -9,6 +9,7 @@ import {
   parseMemberFilters,
 } from "@/lib/member-filters";
 import { prisma } from "@/lib/prisma";
+import { allowedMemberFilters, seesPersonalDetails } from "@/lib/member-visibility";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { BulkInviteToAppButton } from "@/components/forms/BulkInviteToAppButton";
@@ -28,7 +29,9 @@ export default async function MembersPage({
   const canExport = can("reports:export");
   const canInviteBulk = can("members:write");
   const resolvedSearchParams = await searchParams;
-  const filters = parseMemberFilters(resolvedSearchParams);
+  // Age, birth date and gender are for whoever maintains the member records.
+  const showPersonal = seesPersonalDetails(can);
+  const filters = allowedMemberFilters(parseMemberFilters(resolvedSearchParams), can);
   const where = buildMemberWhere(organizationId, filters, timeZone);
 
   const [members, membershipCategories, duesCategories, totalMembers, activeMembers, delinquentMembers, terminatedMembers, entitlements] = await Promise.all([
@@ -201,30 +204,34 @@ export default async function MembersPage({
             <input name="country" defaultValue={filters.country} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
           </label>
 
-          <label className="space-y-2 text-sm font-medium text-slate-900">
-            <span>Gender</span>
-            <input name="gender" defaultValue={filters.gender} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
-          </label>
+          {showPersonal ? (
+            <>
+              <label className="space-y-2 text-sm font-medium text-slate-900">
+                <span>Gender</span>
+                <input name="gender" defaultValue={filters.gender} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
+              </label>
 
-          <label className="space-y-2 text-sm font-medium text-slate-900">
-            <span>Age min</span>
-            <input name="ageMin" type="number" min="0" defaultValue={filters.ageMin} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
-          </label>
+              <label className="space-y-2 text-sm font-medium text-slate-900">
+                <span>Age min</span>
+                <input name="ageMin" type="number" min="0" defaultValue={filters.ageMin} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
+              </label>
 
-          <label className="space-y-2 text-sm font-medium text-slate-900">
-            <span>Age max</span>
-            <input name="ageMax" type="number" min="0" defaultValue={filters.ageMax} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
-          </label>
+              <label className="space-y-2 text-sm font-medium text-slate-900">
+                <span>Age max</span>
+                <input name="ageMax" type="number" min="0" defaultValue={filters.ageMax} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
+              </label>
 
-          <label className="space-y-2 text-sm font-medium text-slate-900">
-            <span>DOB start</span>
-            <input name="dobStart" type="date" defaultValue={filters.dobStart} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
-          </label>
+              <label className="space-y-2 text-sm font-medium text-slate-900">
+                <span>DOB start</span>
+                <input name="dobStart" type="date" defaultValue={filters.dobStart} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
+              </label>
 
-          <label className="space-y-2 text-sm font-medium text-slate-900">
-            <span>DOB end</span>
-            <input name="dobEnd" type="date" defaultValue={filters.dobEnd} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
-          </label>
+              <label className="space-y-2 text-sm font-medium text-slate-900">
+                <span>DOB end</span>
+                <input name="dobEnd" type="date" defaultValue={filters.dobEnd} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200" />
+              </label>
+            </>
+          ) : null}
 
           <label className="space-y-2 text-sm font-medium text-slate-900">
             <span>Join start</span>
@@ -267,7 +274,7 @@ export default async function MembersPage({
               defaultValue={filters.sort}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950 shadow-sm outline-none transition focus:border-emerald-600 focus:ring-2 focus:ring-emerald-200"
             >
-              {memberSortOptions.map((option) => (
+              {memberSortOptions.filter((option) => showPersonal || option.value !== "age").map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
                 </option>

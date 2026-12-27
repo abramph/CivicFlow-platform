@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAuditEvent } from "@/lib/audit";
+import { requireOrganization } from "@/lib/auth-guards";
 import { PERMISSIONS } from "@/lib/rbac";
 import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guard";
 import { isVolunteerReportType, permissionForVolunteerReportType } from "@/lib/labs/pta/volunteer-hours/reports/dispatch";
@@ -36,6 +37,8 @@ import { withApiErrorHandling } from "@/lib/api-route";
 export async function GET(_request: Request, { params }: { params: Promise<{ periodId: string; exportId: string }> }) {
   return withApiErrorHandling(async () => {
     const { exportId } = await params;
+    // Before looking anything up: a stranger must not learn which files exist.
+    await requireOrganization("throw");
     const exportJob = await prisma.reportExport.findFirst({ where: { id: exportId } });
     if (!exportJob || !isVolunteerReportType(exportJob.reportType)) {
       return NextResponse.json({ ok: false, error: "Export not found." }, { status: 404 });

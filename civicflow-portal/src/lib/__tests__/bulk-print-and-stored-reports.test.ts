@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import ExcelJS from "exceljs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { requirePermission, volunteerAccess, superAdmin, getServerSession, audit, db } = vi.hoisted(() => ({
@@ -11,7 +12,7 @@ const { requirePermission, volunteerAccess, superAdmin, getServerSession, audit,
 }));
 vi.mock("next-auth", () => ({ getServerSession }));
 vi.mock("next/navigation", async (original) => ({ ...(await original<typeof import("next/navigation")>()), redirect: (to: string) => { throw new Error(`REDIRECT ${to}`); } }));
-vi.mock("@/lib/auth-guards", async (original) => ({ ...(await original<typeof import("@/lib/auth-guards")>()), requirePermission, requireSuperAdmin: superAdmin }));
+vi.mock("@/lib/auth-guards", async (original) => ({ ...(await original<typeof import("@/lib/auth-guards")>()), requirePermission, requireOrganization: async () => { const signedIn = await getServerSession(); if (!signedIn) throw new UnauthenticatedError(); return { session: signedIn, organizationId: "org-a" }; }, requireSuperAdmin: superAdmin }));
 vi.mock("@/lib/labs/pta/volunteer-hours/guard", () => ({ requireVolunteerHoursAccess: volunteerAccess }));
 vi.mock("@/lib/platform-operations/data-health", () => ({ getDataHealthFindings: async () => [] }));
 vi.mock("@/lib/storage", async (original) => ({ ...(await original<typeof import("@/lib/storage")>()), getSignedObjectUrl: async () => "https://files.test/signed" }));
@@ -35,6 +36,8 @@ vi.mock("@/lib/prisma", () => ({
 import { ForbiddenError, UnauthenticatedError } from "@/lib/auth-guards";
 import { canDo, type Permission, type Role } from "@/lib/rbac";
 import * as attachmentDownload from "@/app/api/attachments/[id]/download/route";
+import * as attachment from "@/app/api/attachments/[id]/route";
+import * as attachments from "@/app/api/attachments/route";
 import * as reports from "@/app/api/reports/route";
 import * as dataHealth from "@/app/api/admin/data-health/export/route";
 import * as volunteerExports from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/reports/exports/route";
@@ -50,12 +53,13 @@ import * as eventAttendance from "@/app/api/events/[id]/attendance/route";
 import * as meetingAttendance from "@/app/api/meetings/[id]/attendance/route";
 import * as eventAttendanceFile from "@/app/api/events/[id]/attendance/export/route";
 import * as meetingAttendanceFile from "@/app/api/meetings/[id]/attendance/export/route";
-import { canSeeReport } from "@/lib/reports/report-access";
+import { allowedReportFilters, canSeeReport, choosesByPersonalDetails, withoutAgeAndGender } from "@/lib/reports/report-access";
+import type { ReportData } from "@/lib/reports/report-builder";
 import MembersPrintPage from "@/app/members/print/page";
 
 const member = {
   id: "m1", firstName: "Ann", lastName: "<script>alert(1)</script>", preferredName: null, membershipStatus: "active", membershipCategory: { name: "Regular" },
-  dateOfBirth: null, email: "ann@example.org", phone: "555", city: "Dover", state: "DE", zipCode: "19901", joinDate: null, isDelinquent: true,
+  dateOfBirth: new Date("1961-03-07T00:00:00Z"), gender: "Nonbinary", createdAt: new Date("2026-01-01T00:00:00Z"), email: "ann@example.org", phone: "555", city: "Dover", state: "DE", zipCode: "19901", joinDate: null, isDelinquent: true,
   duesCharges: [{ amountDue: 40, amountPaid: 0, adjustments: [] }],
 };
 const session = { userId: "u1", userEmail: "a@example.org", organizationId: "org-a" };
@@ -209,9 +213,60 @@ describe("report files made earlier", () => {
     expect(audit).not.toHaveBeenCalled();
   });
 
-  it("answers 401 to a stranger", async () => {
-    requirePermission.mockRejectedValue(new UnauthenticatedError());
+  it("answers 401 to a stranger, for a file that exists as for one that doesn't, without looking", async () => {
+    getServerSession.mockResolvedValue(null);
     expect((await download()).status).toBe(401);
+    db.attachment.mockResolvedValue(null);
+    expect((await download()).status).toBe(401);
+    expect((await volunteer()).status).toBe(401);
+    expect(db.attachment).not.toHaveBeenCalled();
+    expect(db.exportRow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["MEMBERS", "members:read"], ["DUES", "dues:read"], ["CONTRIBUTIONS", "contributions:read"], ["CAMPAIGNS", "contributions:read"], ["EXPENDITURES", "expenditures:read"],
+  ] as const)("%s needs %s as the live report does; being allowed to export is not enough, and the refusal is recorded", async (type, permission) => {
+    db.exportRow.mockResolvedValue(stored(type));
+    asRole("FINANCE");
+    expect((await download()).status).toBe(307);
+    audit.mockClear();
+    asRole("FINANCE", [permission]);
+    expect((await download()).status).toBe(403);
+    expect(audit.mock.calls).toEqual([[expect.objectContaining({ organizationId: "org-a", actorUserId: "u1", action: "report_export.download_refused", entityId: "e1", metadata: { reportType: type } })]]);
+  });
+
+  it("a type nobody has decided about stays closed", async () => {
+    db.exportRow.mockResolvedValue(stored("SOMETHING_NEW"));
+    asRole("FINANCE", ["expenditures:read"]);
+    expect((await download()).status).toBe(403);
+  });
+
+  it("a staff role that was given the export permission gets no financial file, neither made now nor earlier, and can't order one", async () => {
+    asRole("STAFF");
+    const can = (p: Permission) => canDo("STAFF", p) || ["reports:export", "contributions:read", "dues:read", "expenditures:read"].includes(p);
+    requirePermission.mockImplementation(async () => ({ session: { ...session, role: "STAFF" }, organizationId: "org-a", role: "STAFF", can }));
+    expect((await download()).status).toBe(403);
+    expect((await reportFile.GET(new Request("https://portal.test/x?reportType=CONTRIBUTIONS&format=csv"))).status).toBe(403);
+    process.env.CIVICFLOW_USE_MEMORY_RATE_LIMITER = "1";
+    expect((await reports.POST(new Request("https://portal.test/x", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reportType: "CONTRIBUTIONS" }) }))).status).toBe(403);
+    db.exportRow.mockResolvedValue(stored("MEMBERS"));
+    expect((await download()).status).toBe(307);
+  });
+
+  it("the attachment address neither lists, changes nor removes a file its reader may not open", async () => {
+    asRole("FINANCE", ["contributions:read"]);
+    const list = await attachments.GET(new Request("https://portal.test/x?entityType=REPORT_EXPORT&entityId=e1"));
+    const change = await attachment.PATCH(new Request("https://portal.test/x", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ memberVisible: true }) }), params);
+    const remove = await attachment.DELETE(new Request("https://portal.test/x"), params);
+    expect([list.status, change.status, remove.status]).toEqual([404, 404, 404]);
+  });
+
+  it("the list shows only what a person may see", async () => {
+    asRole("FINANCE", ["members:read"]);
+    db.exportRows.mockResolvedValue([{ reportType: "MEMBERS" }, { reportType: "DUES" }, { reportType: "PTA_VOLUNTEER_FINANCIAL" }]);
+    expect((await reports.GET(new Request("https://portal.test/api/reports"))).status).toBe(200);
+    expect(db.exportRows.mock.calls[1][0].where).toEqual({ organizationId: "org-a", reportType: { in: ["DUES", "PTA_VOLUNTEER_FINANCIAL"] } });
+    expect(readFileSync(`${process.cwd()}/src/app/reports/page.tsx`, "utf8")).toContain("where: { organizationId, reportType: { in: listed } }");
   });
 
   it("other files, such as a receipt, stay as they were", async () => {
@@ -254,9 +309,10 @@ describe("other bulk answers", () => {
     expect(readFileSync(`${process.cwd()}/src/app/reports/page.tsx`, "utf8")).toMatch(/orgMember\.findMany\(\{[^}]*\}[^;]*?email: canSend/);
   });
 
-  it("e-mails and exports treat the same reports as financial", () => {
-    const list = (file: string) => readFileSync(`${process.cwd()}/src/app/api/reports/${file}/route.ts`, "utf8").match(/financialReportTypes = new Set<ReportType>\(\[([\s\S]*?)\]\)/)![1].match(/"[A-Z_]+"/g)!.sort();
-    expect(list("send")).toEqual(list("export"));
+  it("a download, an e-mail, the phone, an order and a stored file follow one rule", () => {
+    for (const file of ["app/api/reports/export/route", "app/api/reports/send/route", "app/api/reports/route", "lib/mobile-report-send", "lib/reports/stored-reports"]) {
+      expect(readFileSync(`${process.cwd()}/src/${file}.ts`, "utf8")).toMatch(/= reportFileRefusal\(/);
+    }
   });
 });
 
@@ -332,5 +388,86 @@ describe("personal details and amounts", () => {
   it("a background report that failed isn't called an export", () => {
     const source = readFileSync(`${process.cwd()}/src/lib/reports.ts`, "utf8");
     for (const entry of source.match(/createAuditEvent\(\{[\s\S]*?\n\s+\}\);/g)!) expect(/"FAILED"/.test(entry)).toBe(entry.includes('"export.failed"'));
+  });
+});
+
+describe("age, birth date and gender", () => {
+  const PERSONAL = { gender: "Nonbinary", ageMin: "60", ageMax: "70", dobStart: "1961-01-01", dobEnd: "1961-12-31", sort: "age", city: "Dover" };
+  const file = (format: string, fields = {}) => memberExport.POST(new Request("https://portal.test/x", { method: "POST", body: new URLSearchParams({ format, ...fields }) }));
+  const headers = async (format: string) => {
+    const response = await file(format);
+    if (format === "csv") return (await response.text()).split("\r\n")[0].split(",").map((name) => name.replaceAll('"', ""));
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(await response.arrayBuffer());
+    return (book.worksheets[0].getRow(1).values as string[]).filter(Boolean);
+  };
+
+  it.each(["csv", "xlsx"])("are in the %s file of an administrator, not in that of finance, which keeps the rest", async (format) => {
+    const all = await headers(format);
+    expect(all).toEqual(expect.arrayContaining(["DOB", "Age", "Gender"]));
+    asRole("FINANCE");
+    expect(await headers(format)).toEqual(all.filter((name) => !["DOB", "Age", "Gender"].includes(name)));
+    expect(all).toContain("Outstanding Dues");
+  });
+
+  it("nor are they in an empty file", async () => {
+    db.members.mockResolvedValue([]);
+    asRole("FINANCE");
+    expect(await (await file("csv")).text()).not.toMatch(/DOB|Age|Gender/);
+  });
+
+  it("nor on the page for printing", async () => {
+    expect(await (await print()).text()).toContain("<th>Age</th>");
+    asRole("FINANCE");
+    const html = await (await print()).text();
+    expect(html).not.toContain("<th>Age</th>");
+    expect(html).toContain("<th>Outstanding</th>");
+    expect(html.match(/<th>/g)).toHaveLength(html.match(/<td>/g)!.length);
+  });
+
+  it.each([["file", () => file("csv", PERSONAL)], ["page for printing", () => print(PERSONAL)]] as const)("can't be found out by filtering or sorting the %s", async (_, ask) => {
+    await ask();
+    expect(JSON.stringify(db.members.mock.calls[0][0].where)).toMatch(/gender.*|dateOfBirth/);
+    db.members.mockClear();
+    audit.mockClear();
+    asRole("FINANCE");
+    await ask();
+    const query = JSON.stringify(db.members.mock.calls[0][0]);
+    expect(query).not.toMatch(/gender|dateOfBirth/);
+    expect(query).toContain("Dover");
+    expect(audit.mock.calls[0][0].metadata.filters).toBe("city: Dover");
+  });
+
+  it("the page of members offers and applies those filters only to whoever maintains the records", () => {
+    const page = readFileSync(`${process.cwd()}/src/app/members/page.tsx`, "utf8");
+    expect(page).toContain("allowedMemberFilters(parseMemberFilters(resolvedSearchParams), can)");
+    expect(page.match(/\{showPersonal \? \([\s\S]*?\) : null\}/)![0].match(/name="(\w+)"/g)).toEqual(['name="gender"', 'name="ageMin"', 'name="ageMax"', 'name="dobStart"', 'name="dobEnd"']);
+  });
+
+  const report = { title: "x", columns: ["Name", "Age", "Gender", "Outstanding Dues"], rows: [{ Name: "Ann", Age: 65, Gender: "F", "Outstanding Dues": "$1" }], summary: [], pdfColumns: ["Name", "Age"], metadata: { reportType: "MEMBER_DEMOGRAPHICS" } } as unknown as ReportData;
+  const may = (role: Role) => (permission: Permission) => canDo(role, permission);
+
+  it("are left out of member reports for finance, and only they", () => {
+    expect(withoutAgeAndGender(report, may("ORG_ADMIN"))).toBe(report);
+    expect(withoutAgeAndGender(report, may("FINANCE"))).toMatchObject({ columns: ["Name", "Outstanding Dues"], pdfColumns: ["Name"], rows: [{ Name: "Ann", "Outstanding Dues": "$1" }] });
+    expect(allowedReportFilters(PERSONAL, may("FINANCE"))).toEqual({ sort: "age", city: "Dover" });
+  });
+
+  it("everything that builds a report leaves them out", () => {
+    for (const file of ["app/api/reports/export/route.ts", "app/api/reports/send/route.ts", "app/reports/page.tsx", "lib/mobile-report-send.ts"]) {
+      const source = readFileSync(`${process.cwd()}/src/${file}`, "utf8");
+      expect(source.match(/withoutAgeAndGender\(/g), file).toHaveLength(1);
+      expect(source.match(/buildReport\(\{/g), file).toHaveLength(1);
+    }
+  });
+
+  it("a message to recipients chosen by them is refused, not sent to more people", () => {
+    expect(choosesByPersonalDetails({ ageMin: "60" }, may("FINANCE"))).toBe(true);
+    expect(choosesByPersonalDetails({ ageMin: "", city: "Dover" }, may("FINANCE"))).toBe(false);
+    expect(choosesByPersonalDetails({ ageMin: "60" }, may("STAFF"))).toBe(false);
+    expect(choosesByPersonalDetails(undefined, may("FINANCE"))).toBe(false);
+    for (const file of ["reports/send", "communications/campaigns", "communications/campaigns/preview-recipients", "mobile/admin/campaigns", "mobile/admin/campaigns/preview-recipients"]) {
+      expect(readFileSync(`${process.cwd()}/src/app/api/${file}/route.ts`, "utf8"), file).toMatch(/choosesByPersonalDetails\(/);
+    }
   });
 });

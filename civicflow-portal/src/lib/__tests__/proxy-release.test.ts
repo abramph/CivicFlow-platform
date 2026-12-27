@@ -16,6 +16,7 @@ vi.mock("@upstash/redis", () => ({
   },
 }));
 
+import { sessionSecret } from "@/lib/session-secret";
 import { proxy } from "@/proxy";
 import { resetRateLimitStoreForTests } from "@/lib/rate-limit";
 
@@ -49,7 +50,7 @@ async function request(path: string, options: Visit = {}): Promise<NextRequest> 
   const host = options.host ?? "app.test";
   const headers = new Headers({ host, "x-forwarded-proto": "https", "cf-connecting-ip": options.ip ?? nextAddress(), ...options.headers });
   if (options.token) {
-    headers.set("cookie", `${options.cookieName ?? "__Secure-next-auth.session-token"}=${await encode({ token: options.token, secret: SECRET })}`);
+    headers.set("cookie", `${options.cookieName ?? "__Secure-next-auth.session-token"}=${await encode({ token: options.token, secret: sessionSecret()! })}`);
   }
   return new NextRequest(`https://${host}${path}`, { method: options.method ?? "GET", body: options.body, headers });
 }

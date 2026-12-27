@@ -14,6 +14,7 @@ import {
   parseMemberFilters,
   type MemberExportRow,
 } from "@/lib/member-filters";
+import { allowedMemberFilters, seesPersonalDetails } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { formatCurrency, formatDateTime } from "@/lib/formatting";
 import { csvCell, sanitizeFormulaCell } from "@/lib/csv-safety";
@@ -38,7 +39,7 @@ function memberName(member: MemberExportRow) {
  * as-is and Excel treats a leading =/+/-/@ as a formula regardless of
  * whether the file arrived as .csv or .xlsx.
  */
-function buildRows(members: MemberExportRow[], timeZone: string, showAmounts: boolean) {
+function buildRows(members: MemberExportRow[], timeZone: string, showAmounts: boolean, showPersonal: boolean) {
   return members.map((member) => ({
     "Member ID": member.id,
     "First Name": sanitizeFormulaCell(member.firstName),
@@ -46,9 +47,9 @@ function buildRows(members: MemberExportRow[], timeZone: string, showAmounts: bo
     "Preferred Name": sanitizeFormulaCell(member.preferredName ?? ""),
     Status: member.membershipStatus,
     Category: sanitizeFormulaCell(member.membershipCategory?.name ?? ""),
-    DOB: calendarDay(member.dateOfBirth, timeZone),
-    Age: calculateAge(member.dateOfBirth, timeZone),
-    Gender: sanitizeFormulaCell(member.gender ?? ""),
+    ...(showPersonal
+      ? { DOB: calendarDay(member.dateOfBirth, timeZone), Age: calculateAge(member.dateOfBirth, timeZone), Gender: sanitizeFormulaCell(member.gender ?? "") }
+      : {}),
     Email: sanitizeFormulaCell(member.email ?? ""),
     Phone: sanitizeFormulaCell(member.phone ?? ""),
     "Address Line 1": sanitizeFormulaCell(member.addressLine1 ?? ""),
@@ -65,7 +66,7 @@ function buildRows(members: MemberExportRow[], timeZone: string, showAmounts: bo
   }));
 }
 
-function buildCsv(rows: Array<Record<string, unknown>>) {
+function buildCsv(rows: Array<Record<string, unknown>>, showPersonal: boolean) {
   const headers = Object.keys(rows[0] ?? {
     "Member ID": "",
     "First Name": "",
@@ -73,9 +74,7 @@ function buildCsv(rows: Array<Record<string, unknown>>) {
     "Preferred Name": "",
     Status: "",
     Category: "",
-    DOB: "",
-    Age: "",
-    Gender: "",
+    ...(showPersonal ? { DOB: "", Age: "", Gender: "" } : {}),
     Email: "",
     Phone: "",
     "Address Line 1": "",
@@ -112,6 +111,7 @@ async function buildPdf(input: {
   filtersSummary: string;
   members: MemberExportRow[];
   timeZone: string;
+  showPersonal: boolean;
 }) {
   const { timeZone } = input;
   const pdf = await PDFDocument.create();
@@ -124,7 +124,7 @@ async function buildPdf(input: {
   const textColor = rgb(0.08, 0.11, 0.18);
   const mutedColor = rgb(0.32, 0.38, 0.48);
 
-  const columns = [
+  const allColumns = [
     { label: "Name", x: 36, width: 115 },
     { label: "Status", x: 151, width: 60 },
     { label: "Category", x: 211, width: 85 },
@@ -137,6 +137,7 @@ async function buildPdf(input: {
     { label: "Join", x: 696, width: 58 },
     { label: "Delinq.", x: 754, width: 42 },
   ];
+  const columns = allColumns.filter((column) => input.showPersonal || column.label !== "Age");
 
   function truncate(text: string, maxWidth: number, size: number) {
     let next = text;
@@ -174,7 +175,7 @@ async function buildPdf(input: {
       memberName(member),
       member.membershipStatus,
       member.membershipCategory?.name ?? "",
-      String(calculateAge(member.dateOfBirth, timeZone)),
+      ...(input.showPersonal ? [String(calculateAge(member.dateOfBirth, timeZone))] : []),
       member.email ?? "",
       member.phone ?? "",
       member.city ?? "",
@@ -217,7 +218,9 @@ export async function POST(request: Request) {
       await requirePlanFeature(organizationId, "pdfExport");
     }
 
-    const filters = parseMemberFilters(fields);
+    // Age, birth date and gender are for whoever maintains the member records.
+    const showPersonal = seesPersonalDetails(can);
+    const filters = allowedMemberFilters(parseMemberFilters(fields), can);
     const timeZone = await getOrganizationTimeZone(organizationId);
     const where = buildMemberWhere(organizationId, filters, timeZone);
     const filtersSummary = describeMemberFilters(filters);
@@ -244,7 +247,7 @@ export async function POST(request: Request) {
 
     const filenameBase = `unestra-members-filtered-${exportDateStamp(timeZone)}`;
     if (format === "xlsx") {
-      const buffer = await buildXlsx(buildRows(members, timeZone, can("dues:read")));
+      const buffer = await buildXlsx(buildRows(members, timeZone, can("dues:read"), showPersonal));
       return new Response(new Uint8Array(buffer), {
         headers: {
           "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -259,6 +262,7 @@ export async function POST(request: Request) {
           filtersSummary,
           members,
           timeZone,
+          showPersonal,
         });
         const body = new ArrayBuffer(buffer.byteLength);
         new Uint8Array(body).set(buffer);
@@ -280,7 +284,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const csv = buildCsv(buildRows(members, timeZone, can("dues:read")));
+    const csv = buildCsv(buildRows(members, timeZone, can("dues:read"), showPersonal), showPersonal);
     return new Response(csv, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

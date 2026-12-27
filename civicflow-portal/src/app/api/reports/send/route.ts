@@ -3,32 +3,14 @@ import { z } from "zod";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePlanFeature } from "@/lib/plan-gate";
-import { REPORT_DENIED, canSeeReport } from "@/lib/reports/report-access";
+import { PERSONAL_CHOICE_DENIED, choosesByPersonalDetails, reportFileRefusal, withoutAgeAndGender } from "@/lib/reports/report-access";
 import { prisma } from "@/lib/prisma";
-import { buildReport, isReportType, validateReportDateRange, type ReportType } from "@/lib/reports/report-builder";
+import { buildReport, isReportType, validateReportDateRange } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName } from "@/lib/reports/exporters";
 import { sendReportEmail, type ReportRecipientMode } from "@/lib/reports/email-report";
 
 const recipientModes = ["all_active", "filtered_members", "category", "location", "delinquent", "event_attendees", "meeting_attendees", "manual", "external"] as const;
 const formats = ["csv", "xlsx", "pdf"] as const;
-const financialReportTypes = new Set<ReportType>([
-  "GENERAL_FINANCIAL",
-  "CONTRIBUTIONS",
-  "CAMPAIGNS",
-  "EVENTS",
-  "MONTHLY_DUES_COLLECTION",
-  "DUES_PAYMENT_DETAIL",
-  "OUTSTANDING_DUES",
-  "DUES_CURRENT_MEMBERS",
-  "FULL_YEAR_DUES_PAID",
-  "DELINQUENT_MEMBERS",
-  "CAMPAIGN_PAYERS",
-  "EXPENDITURES",
-  "PAYMENT_RECONCILIATION",
-  // Shows Outstanding Dues per member, same as DELINQUENT_MEMBERS above.
-  "DELINQUENT_MEMBER_ROSTER",
-]);
-const financialRoles = new Set(["SUPER_ADMIN", "ORG_OWNER", "ORG_ADMIN", "FINANCE"]);
 
 const sendReportSchema = z.object({
   reportType: z.string(),
@@ -61,10 +43,8 @@ export async function POST(request: Request) {
     }
     const dateValidation = validateReportDateRange(input.startDate, input.endDate);
     if (dateValidation.error) return Response.json({ error: dateValidation.error }, { status: 400 });
-    if (financialReportTypes.has(input.reportType) && !financialRoles.has(role)) {
-      return Response.json({ error: "Financial report sends require a finance or administrator role." }, { status: 403 });
-    }
-    if (!canSeeReport(input.reportType, can)) return Response.json({ error: REPORT_DENIED }, { status: 403 });
+    const refusal = reportFileRefusal(input.reportType, role, can) ?? (choosesByPersonalDetails(input.filters, can) ? PERSONAL_CHOICE_DENIED : null);
+    if (refusal) return Response.json({ error: refusal }, { status: 403 });
     if (input.recipientMode === "external" && !input.externalEmail) {
       return Response.json({ error: "External recipient email is required." }, { status: 400 });
     }
@@ -79,13 +59,13 @@ export async function POST(request: Request) {
       where: { id: organizationId },
       select: { name: true },
     });
-    const report = await buildReport({
+    const report = withoutAgeAndGender(await buildReport({
       organizationId,
       reportType: input.reportType,
       startDate: input.startDate,
       endDate: input.endDate,
       filters: input.filters,
-    });
+    }), can);
     const attachmentBuffer = input.includeAttachment
       ? await exportReport(report, input.format, organization?.name ?? "Unestra")
       : null;

@@ -14,7 +14,7 @@ import { PageHeader } from "@/components/app/PageChrome";
  * and wrote audit entries for exports nobody had asked for (December 2026).
  */
 const root = path.resolve(__dirname, "../..");
-const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".tsx") && !f.includes("__tests__"));
+const files = readdirSync(root, { recursive: true, encoding: "utf8" }).map((f) => f.replaceAll("\\", "/")).filter((f) => f.endsWith(".tsx") && !f.includes("__tests__"));
 
 export function earlyDownloads(source: string): string[] {
   const found: string[] = [];

@@ -8,6 +8,7 @@ import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { prisma } from "@/lib/prisma";
 import { getEffectivePermissions } from "@/lib/role-permissions";
 import { resolveActiveOrganization, getUserOrgMemberships } from "@/lib/org-context";
+import { sessionSecret } from "@/lib/session-secret";
 import { getPlatformAccessForUser } from "@/lib/platform-access";
 import { resolveImpersonationOverlay } from "@/lib/impersonation";
 import { resolveEffectiveVertical } from "@/lib/organization-experience";
@@ -70,6 +71,7 @@ async function resolveSessionIdentity(userId: string) {
 }
 
 export const authOptions: NextAuthOptions = {
+  secret: sessionSecret(),
   session: {
     strategy: "jwt",
   },

@@ -11,6 +11,7 @@ import {
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireOrganization, requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
+import { storedReportAccess } from "@/lib/reports/stored-reports";
 import { withUpload } from "@/lib/uploads/read-upload";
 import { buildSafeObjectKey, uploadBufferToSpaces } from "@/lib/storage";
 
@@ -27,8 +28,11 @@ export async function GET(request: Request) {
       return Response.json({ ok: false, error: "Invalid attachment entity type." }, { status: 400 });
     }
 
-    const { organizationId, session, can } = await requirePermission(attachmentPermission(entityType, "read"), "throw");
+    const { organizationId, session, role, can } = await requirePermission(attachmentPermission(entityType, "read"), "throw");
     if (!(await verifyAttachmentEntity(organizationId, entityType, entityId))) {
+      return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
+    }
+    if (entityType === "REPORT_EXPORT" && (await storedReportAccess(organizationId, entityId, { role, can })).access !== "allowed") {
       return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
     }
     if (!(await verifyAttachmentOwnership(organizationId, entityType, entityId, { userId: session.userId, canManage: can("reimbursements:manage") }))) {
@@ -78,8 +82,11 @@ export async function POST(request: Request) {
         return Response.json({ ok: false, error: "That file type isn't accepted here. Upload a PDF, JPEG, PNG, or HEIC/HEIF file." }, { status: 415 });
       }
 
-      const { session, organizationId, can } = await requirePermission(attachmentPermission(entityType, "write"), "throw");
+      const { session, organizationId, role, can } = await requirePermission(attachmentPermission(entityType, "write"), "throw");
       if (!(await verifyAttachmentEntity(organizationId, entityType, entityId))) {
+        return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
+      }
+      if (entityType === "REPORT_EXPORT" && (await storedReportAccess(organizationId, entityId, { role, can })).access !== "allowed") {
         return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
       }
       if (!(await verifyAttachmentOwnership(organizationId, entityType, entityId, { userId: session.userId, canManage: can("reimbursements:manage") }))) {
