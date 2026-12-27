@@ -30,7 +30,7 @@ vi.mock("@/lib/audit", () => ({ createAuditEvent: async () => undefined }));
 vi.mock("@/lib/rate-limit", () => ({ requireRateLimit: async () => null }));
 vi.mock("@/lib/labs/pta/guard", async () => {
   const guards = await import("@/lib/auth-guards");
-  return { requirePtaAccess: (permission: Permission) => guards.requirePermission(permission, "throw"), requirePtaVertical: async () => undefined, requirePtaHouseholdSelfAccess: async () => undefined, requireCommitteeManageOrChair: async () => undefined };
+  return { requirePtaAccess: (permission: Permission) => guards.requirePermission(permission, "throw"), getPtaPageGate: async (permission: string) => ({ ...(await guards.requirePermission(permission as Permission)), access: { available: true } }), requirePtaVertical: async () => undefined, requirePtaHouseholdSelfAccess: async () => undefined, requireCommitteeManageOrChair: async () => undefined };
 });
 vi.mock("@/lib/env", async (original) => ({ ...(await original<object>()), isPtaVolunteerHoursOrgAllowed: () => true, isPtaVolunteerHoursPlatformEnabled: () => true }));
 vi.mock("@/lib/hoa/guard", async () => {
@@ -66,6 +66,10 @@ import { GET as committeesRoute } from "@/app/api/labs/pta/committees/route";
 import { GET as householdRoute, PATCH as householdPatch } from "@/app/api/labs/pta/households/[householdId]/route";
 import { GET as householdsRoute } from "@/app/api/labs/pta/households/route";
 import { GET as transitionRoute } from "@/app/api/labs/pta/transitions/[transitionId]/route";
+import { POST as primaryContact } from "@/app/api/labs/pta/households/[householdId]/primary-contact/route";
+import { GET as previewRoute } from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/preview/route";
+import VolunteerPeriodPage from "@/app/labs/pta/settings/volunteer-hours/periods/[periodId]/page";
+import { evaluateMemberDelinquency } from "@/lib/member-delinquency";
 import { GET as volunteerAuditRoute } from "@/app/api/labs/pta/volunteer-hours/audit/route";
 import { GET as assignmentsRoute } from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/assignments/route";
 import { GET as disputesRoute } from "@/app/api/labs/pta/volunteer-hours/periods/[periodId]/disputes/route";
@@ -214,10 +218,11 @@ describe("notes and reasons of the special areas", () => {
       "ptaCommittee.findFirst": committee, "ptaCommittee.findMany": [committee],
       "ptaBoardPosition.findFirst": { id: "x1", name: "Treasurer" }, "ptaOfficerAssignment.findMany": [{ id: "o1", personName: "Ann Bell", notes: NOTE }],
       "ptaBoardTransition.findFirst": { id: "x1", status: "PREPARING", notes: NOTE, fromSchoolYear: { label: "26" }, toSchoolYear: { label: "27" }, handoffs: [{ id: "h1", notes: NOTE, status: "PENDING", position: { id: "p1", name: "Treasurer", sortOrder: 1 }, outgoingAssignment: null, incomingAssignment: null, checklistItems: [] }] },
-      "ptaVolunteerRequirementPeriod.findFirst": { id: "x1" },
-      "ptaVolunteerRequirementAssignment.findMany": [{ id: "v1", reason: NOTE, household: { displayName: "Bell family" } }],
-      "ptaVolunteerHourDispute.findMany": [{ id: "d1", description: NOTE, adminNotes: NOTE }],
-      "ptaVolunteerReviewFlag.findMany": [{ id: "f1", resolutionNotes: NOTE }],
+      "ptaVolunteerRequirementPeriod.findFirst": { id: "x1", name: "Year 26", requiredMinutesDefault: 600, status: "ACTIVE", startDate: day, endDate: day, volunteerDeadline: day, buyoutDeadline: day, createdAt: day, updatedAt: day },
+      "ptaHouseholdAdult.findFirst": { id: "a1", householdId: "x1", organizationId: "org-1", name: "Ann Bell" },
+      "ptaVolunteerRequirementAssignment.findMany": [{ id: "v1", scopeType: "HOUSEHOLD", scopeRefId: "x1", householdId: "x1", assignmentType: "EXEMPT_FULL", minutesOverride: null, exemptUntil: null, createdAt: day, updatedAt: day, reason: NOTE, household: { displayName: "Bell family" } }],
+      "ptaVolunteerHourDispute.findMany": [{ id: "d1", status: "OPEN", createdAt: day, description: NOTE, adminNotes: NOTE }],
+      "ptaVolunteerReviewFlag.findMany": [{ id: "f1", status: "OPEN", createdAt: day, description: NOTE, resolutionNotes: NOTE }],
       "ptaFamilyChangeRequest.findMany": [{ id: "c1", household: { displayName: "Bell family" }, payload: {}, decisionNotes: NOTE }],
       "property.findFirst": { id: "x1", addressLine1: "1 Main St", notes: NOTE, residents: [] },
       "communicationCampaign.findMany": [{ id: "m1", title: "June news", recipientFilter: { mode: "FILTERED", memberFilters: { ageMin: NOTE } } }],
@@ -249,13 +254,16 @@ describe("notes and reasons of the special areas", () => {
     ["volunteer disputes", "READ_ONLY", "d1", () => text(disputesRoute(web, at("periodId")))],
     ["volunteer review flags", "READ_ONLY", "f1", () => text(flagsRoute(web, at("periodId")))],
     ["rows of an import", "READ_ONLY", "r1", () => text(importRoute(web, at("id")))],
+    ["a volunteer period's page", "READ_ONLY", "Year 26", () => markup(VolunteerPeriodPage(at("periodId")))],
+    ["preview of volunteer requirements", "READ_ONLY", "Bell family", () => text(previewRoute(web, at("periodId")))],
+    ["choosing a household's first contact", "FINANCE", "Bell family", () => text(primaryContact(new Request("https://portal.test/api", { method: "POST", body: JSON.stringify({ adultId: "a1" }) }), at("householdId")))],
     ["a membership form somebody sent in", "READ_ONLY", "Ann", () => text(submissionRoute(web, at("id")))],
   ];
 
   it.each(places)("%s: %s gets the rest, not those", async (_, name, kept, open) => {
     as(name);
     const answer = await open();
-    expect(answer).toContain('"ok":true');
+    expect(answer).not.toContain('"ok":false');
     expect(answer).toContain(kept);
     expect(answer).not.toContain(NOTE);
   });
@@ -283,5 +291,18 @@ describe("notes and reasons of the special areas", () => {
     expect(exceptionLabel("STANDARD")).toBeNull();
     expect(exceptionLabel("EXEMPT")).toBe("Exempt");
     expect(DETAIL_ACTIVITY_COLUMNS.map((column) => column.header)).not.toContain("Notes");
+  });
+
+  it("generating dues answers with the standing, not with the member's record", async () => {
+    Object.assign(state.rows, { "orgSettings.upsert": { timezone: "America/New_York", gracePeriodDays: 0, delinquentAfterMonths: 1, delinquentAfterDays: null, autoMarkDelinquent: true }, "orgMember.update": { id: "m1", isDelinquent: false, delinquentSince: null } });
+    await evaluateMemberDelinquency("m1");
+    const update = state.calls.find(([call]) => call === "orgMember.update");
+    expect((update![1] as { select: object }).select).toEqual({ id: true, isDelinquent: true, delinquentSince: true });
+  });
+
+  it("finance keeps the amounts and reasons of payments in the histories", () => {
+    for (const resource of ["pta_volunteer_buyout_purchase", "contribution", "dues_payment"]) {
+      expect(visibleAuditEvent({ resource, before: null, after: { amount: "10", reason: "Paid twice", memberNotes: NOTE }, ipAddress: null, userAgent: null }, role("FINANCE")).after).toEqual({ amount: "10", reason: "Paid twice" });
+    }
   });
 });

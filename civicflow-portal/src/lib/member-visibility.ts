@@ -96,8 +96,8 @@ export function withoutPrivateNotes<T>(value: T, can: Can, more: readonly string
   return strip(value) as T;
 }
 
-const FINANCIAL_RESOURCE = /^(dues|contribution|expenditure|payment|receipt|budget|fund|pledge|refund|reimbursement|recurring|report|campaign$)/i;
-const PERSONAL_KEY = /email|phone|address|birth|gender|emergency|student|adult|note|reason|member$/i;
+const FINANCIAL_RESOURCE = /^(dues|contribution|expenditure|payment|receipt|budget|fund|pledge|refund|reimbursement|recurring|report|campaign$|pta_volunteer_(assessment|buyout|payment|pricing))/i;
+const PERSONAL_KEY = /email|phone|address|birth|gender|emergency|student|adult|note|member$/i;
 
 function withoutPersonalKeys(value: Prisma.JsonValue): Prisma.JsonValue {
   if (Array.isArray(value)) return value.map(withoutPersonalKeys);
