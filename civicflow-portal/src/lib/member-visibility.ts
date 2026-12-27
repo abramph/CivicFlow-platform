@@ -1,10 +1,12 @@
 /**
  * How much of a member's record a person gets to see.
  *
- * Three steps: whoever maintains member records (members:write) sees all of
- * it; whoever may look members up (members:read, such as the treasurer) sees
- * it without birth date, emergency contact, officers' notes and the like; and
- * whoever only reads the books sees the name that belongs to an amount.
+ * Three steps: whoever maintains member records (members:write), or was given
+ * members:personal:read, sees all of it; whoever may look members up
+ * (members:read, such as the treasurer) sees it without birth date, emergency
+ * contact, officers' notes and the like; and whoever only reads the books
+ * sees the name that belongs to an amount. Dues that depend on age work with
+ * the membership category, which the rules set and everyone here may see.
  */
 import type { Prisma } from "@prisma/client";
 import type { ParsedMemberFilters } from "@/lib/member-filters";
@@ -25,7 +27,7 @@ export const PERSONAL_MEMBER_FIELDS = {
 
 const NAME_FIELDS = { id: true, firstName: true, lastName: true, preferredName: true, householdName: true } as const satisfies Prisma.OrgMemberSelect;
 
-export const seesPersonalDetails = (can: Can) => can("members:write");
+export const seesPersonalDetails = (can: Can) => can("members:write") || can("members:personal:read");
 
 /** For `include: { member: … }` on dues, gifts, attendance and messages. */
 export function memberInclude(can: Can) {
@@ -49,10 +51,26 @@ export function allowedMemberFilters(filters: ParsedMemberFilters, can: Can): Pa
   return { ...filters, gender: "", ageMin: "", ageMax: "", dobStart: "", dobEnd: "", ...(filters.sort === "age" ? { sort: "lastName" } : {}) };
 }
 
-/** Timeline entries without what officers wrote about the person. */
-export function visibleTimeline<T extends { eventType: string; description: string | null }>(rows: T[], can: Can): T[] {
+const MONEY_EVENT = new Set(["PAYMENT_RECORDED", "CONTRIBUTION_RECORDED"]);
+const aboutMoney = (row: { eventType: string; newValue?: unknown }) =>
+  MONEY_EVENT.has(row.eventType) || (typeof row.newValue === "object" && row.newValue !== null && ("duesPaymentId" in row.newValue || "duesAdjustmentId" in row.newValue));
+const withoutReason = (value: unknown) =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter(([key]) => !/reason/i.test(key))) : value;
+
+/**
+ * Timeline entries without what officers wrote about the person. The old and
+ * new values repeat it: ending a membership keeps its reason in both places.
+ * Entries about payments and dues stay whole.
+ */
+export function visibleTimeline<T extends { eventType: string; description: string | null; oldValue?: unknown; newValue?: unknown }>(rows: T[], can: Can): T[] {
   if (seesPersonalDetails(can)) return rows;
-  return rows.filter((row) => row.eventType !== "MANUAL").map((row) => ({ ...row, description: null }));
+  return rows
+    .filter((row) => row.eventType !== "MANUAL" && row.eventType !== "NOTE_ADDED")
+    .map((row) =>
+      aboutMoney(row)
+        ? row
+        : { ...row, description: null, ...("oldValue" in row ? { oldValue: withoutReason(row.oldValue) } : {}), ...("newValue" in row ? { newValue: withoutReason(row.newValue) } : {}) }
+    );
 }
 
 const FINANCIAL_RESOURCE = /^(dues|contribution|expenditure|payment|receipt|budget|fund|pledge|refund|reimbursement|recurring|report|campaign$)/i;
@@ -67,10 +85,11 @@ function withoutPersonalKeys(value: Prisma.JsonValue): Prisma.JsonValue {
 /**
  * Audit entries keep who did what to which record and when. Their before and
  * after quote whole records, so only those of the books stay, without the
- * contact and personal details in them.
+ * contact and personal details in them. The whole entry, with addresses of
+ * computers, takes members:write: members:personal:read is not enough.
  */
 export function visibleAuditEvent<T extends { resource: string; before: Prisma.JsonValue; after: Prisma.JsonValue; ipAddress: string | null; userAgent: string | null }>(row: T, can: Can): T {
-  if (seesPersonalDetails(can)) return row;
+  if (can("members:write")) return row;
   const quoted = (value: Prisma.JsonValue) => (FINANCIAL_RESOURCE.test(row.resource) ? withoutPersonalKeys(value) : null);
   return { ...row, before: quoted(row.before), after: quoted(row.after), ipAddress: null, userAgent: null };
 }

@@ -3,7 +3,7 @@ import { createAuditEvent } from "@/lib/audit";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePlanFeature } from "@/lib/plan-gate";
-import { allowedReportFilters, reportFileRefusal, withoutAgeAndGender } from "@/lib/reports/report-access";
+import { allowedReportFilters, reportFileRefusal, limitReport } from "@/lib/reports/report-access";
 import { prisma } from "@/lib/prisma";
 import { buildReport, isReportType, validateReportDateRange } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName, type ReportExportFormat } from "@/lib/reports/exporters";
@@ -46,7 +46,7 @@ export async function GET(request: Request) {
       select: { name: true },
     });
     const filters = allowedReportFilters(parseFilters(searchParams), can);
-    const report = withoutAgeAndGender(await buildReport({
+    const report = limitReport(await buildReport({
       organizationId,
       reportType: reportTypeParam,
       startDate,

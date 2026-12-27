@@ -6,15 +6,17 @@ import { ManualTimelineEventForm } from "@/components/forms/ManualTimelineEventF
 import { formatDateTime, formatEnumLabel, formatPersonName } from "@/lib/formatting";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { isDayEvent } from "@/lib/member-timeline";
+import { seesPersonalDetails, visibleTimeline } from "@/lib/member-visibility";
 
 export default async function MemberTimelinePage({ params }: { params: Promise<{ id: string }> }) {
   const { organizationId, can } = await requirePermission("members:read");
   const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
-  const [member, rows] = await Promise.all([
+  const [member, events] = await Promise.all([
     prisma.orgMember.findFirst({ where: { id, organizationId } }),
     prisma.memberTimelineEvent.findMany({ where: { organizationId, memberId: id }, orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }], take: 200 }),
   ]);
+  const rows = visibleTimeline(events, can);
   if (!member) return <main className="space-y-6"><PageHeader title="Member not found" description="The requested member is unavailable." actions={[{ href: "/members", label: "Back to Members" }]} /></main>;
   return (
     <main className="space-y-6">
@@ -22,7 +24,7 @@ export default async function MemberTimelinePage({ params }: { params: Promise<{
       <div className="grid gap-4 md:grid-cols-3">
         <StatCard label="Timeline Events" value={rows.length} />
         <StatCard label="Latest Event" value={formatDateTime(rows[0]?.occurredAt, timeZone)} />
-        <StatCard label="Manual Notes" value={rows.filter((row) => row.eventType === "MANUAL").length} />
+        {seesPersonalDetails(can) ? <StatCard label="Manual Notes" value={rows.filter((row) => row.eventType === "MANUAL").length} /> : null}
       </div>
       <SectionCard title="Add Manual Note" description="Manual timeline notes are audited and scoped to this member.">
         <ManualTimelineEventForm memberId={member.id} canWrite={can("members:write")} />

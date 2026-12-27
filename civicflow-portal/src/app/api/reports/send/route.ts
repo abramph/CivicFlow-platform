@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePlanFeature } from "@/lib/plan-gate";
-import { PERSONAL_CHOICE_DENIED, choosesByPersonalDetails, reportFileRefusal, withoutAgeAndGender } from "@/lib/reports/report-access";
+import { PERSONAL_CHOICE_DENIED, choosesByPersonalDetails, reportFileRefusal, limitReport } from "@/lib/reports/report-access";
 import { prisma } from "@/lib/prisma";
 import { buildReport, isReportType, validateReportDateRange } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName } from "@/lib/reports/exporters";
@@ -59,7 +59,7 @@ export async function POST(request: Request) {
       where: { id: organizationId },
       select: { name: true },
     });
-    const report = withoutAgeAndGender(await buildReport({
+    const report = limitReport(await buildReport({
       organizationId,
       reportType: input.reportType,
       startDate: input.startDate,

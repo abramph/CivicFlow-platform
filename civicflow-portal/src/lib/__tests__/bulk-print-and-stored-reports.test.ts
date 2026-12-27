@@ -57,7 +57,7 @@ import * as eventAttendance from "@/app/api/events/[id]/attendance/route";
 import * as meetingAttendance from "@/app/api/meetings/[id]/attendance/route";
 import * as eventAttendanceFile from "@/app/api/events/[id]/attendance/export/route";
 import * as meetingAttendanceFile from "@/app/api/meetings/[id]/attendance/export/route";
-import { allowedReportFilters, canSeeReport, choosesByPersonalDetails, withoutAgeAndGender } from "@/lib/reports/report-access";
+import { allowedReportFilters, canSeeReport, choosesByPersonalDetails, limitReport } from "@/lib/reports/report-access";
 import type { ReportData } from "@/lib/reports/report-builder";
 import MembersPrintPage from "@/app/members/print/page";
 
@@ -419,7 +419,7 @@ describe("personal details and amounts", () => {
 
   it.each([["charges", duesCharges, db.charges], ["payments", duesPayments, db.payments], ["messages", messages, db.messages]])("%s name the member without the personal details", async (_, route, rows) => {
     asRole("FINANCE", ["members:write"]);
-    requirePermission.mockResolvedValue({ session, organizationId: "org-a", role: "FINANCE", can: (p: Permission) => p !== "members:write" });
+    requirePermission.mockResolvedValue({ session, organizationId: "org-a", role: "FINANCE", can: (p: Permission) => canDo("FINANCE", p) });
     rows.mockResolvedValue([]);
     await route.GET();
     expect(rows.mock.calls[0][0].include.member).toMatchObject({ omit: { dateOfBirth: true, emergencyContactPhone: true, notes: true } });
@@ -501,15 +501,15 @@ describe("age, birth date and gender", () => {
   const may = (role: Role) => (permission: Permission) => canDo(role, permission);
 
   it("are left out of member reports for finance, and only they", () => {
-    expect(withoutAgeAndGender(report, may("ORG_ADMIN"))).toBe(report);
-    expect(withoutAgeAndGender(report, may("FINANCE"))).toMatchObject({ columns: ["Name", "Outstanding Dues"], pdfColumns: ["Name"], rows: [{ Name: "Ann", "Outstanding Dues": "$1" }] });
+    expect(limitReport(report, may("ORG_ADMIN"))).toBe(report);
+    expect(limitReport(report, may("FINANCE"))).toMatchObject({ columns: ["Name", "Outstanding Dues"], pdfColumns: ["Name"], rows: [{ Name: "Ann", "Outstanding Dues": "$1" }] });
     expect(allowedReportFilters(PERSONAL, may("FINANCE"))).toEqual({ city: "Dover" });
   });
 
   it("everything that builds a report leaves them out", () => {
     for (const file of ["app/api/reports/export/route.ts", "app/api/reports/send/route.ts", "app/reports/page.tsx", "lib/mobile-report-send.ts"]) {
       const source = readFileSync(`${process.cwd()}/src/${file}`, "utf8");
-      expect(source.match(/withoutAgeAndGender\(/g), file).toHaveLength(1);
+      expect(source.match(/limitReport\(/g), file).toHaveLength(1);
       expect(source.match(/buildReport\(\{/g), file).toHaveLength(1);
     }
   });

@@ -33,7 +33,8 @@ const readPermissions: Record<AttachmentEntityType, Permission> = {
   // PTA-D Document Center — the org-owned document repository (entityId is
   // the organizationId; `purpose` is the folder/category slug).
   ORGANIZATION_DOCUMENT: "documents:read",
-  MEMBER: "members:read",
+  // Forms and other papers about a person, for whoever maintains the record.
+  MEMBER: "members:write",
   CAMPAIGN: "campaigns:read",
   EVENT: "events:read",
   MEETING: "meetings:read",

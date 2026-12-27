@@ -6,7 +6,7 @@ import { inDays, inMoments } from "@/lib/calendar-dates";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { reportFileRefusal } from "@/lib/reports/report-access";
 import { listedReportTypes } from "@/lib/reports/stored-reports";
-import { PERSONAL_MEMBER_FIELDS, seesPersonalDetails, visibleAuditEvent } from "@/lib/member-visibility";
+import { PERSONAL_MEMBER_FIELDS, seesPersonalDetails, visibleAttendance, visibleAuditEvent, visiblePayment, visibleTimeline } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { validateReportDateRange } from "@/lib/reports/report-builder";
 import type { Prisma } from "@prisma/client";
@@ -65,11 +65,11 @@ export async function GET(request: Request) {
       } else if (reportType === "electronic-payment-imports") {
         rows = await prisma.paymentImportBatch.findMany({ where: { organizationId, ...moments("uploadedAt") }, orderBy: { uploadedAt: "desc" }, take });
       } else if (reportType === "reconciliation-pending" || reportType === "posted-electronic-payments") {
-        rows = await prisma.paymentImportItem.findMany({ where: { organizationId, ...(reportType === "reconciliation-pending" ? { verificationStatus: "PENDING_REVIEW" } : { verificationStatus: "POSTED" }), ...days("transactionDate") }, orderBy: { transactionDate: "desc" }, take });
+        rows = (await prisma.paymentImportItem.findMany({ where: { organizationId, ...(reportType === "reconciliation-pending" ? { verificationStatus: "PENDING_REVIEW" } : { verificationStatus: "POSTED" }), ...days("transactionDate") }, orderBy: { transactionDate: "desc" }, take })).map((row) => visiblePayment(row, can));
       } else if (reportType === "attendance" || reportType === "meeting-attendance" || reportType === "event-attendance") {
-        rows = await prisma.attendanceRecord.findMany({ where: { organizationId, ...moments("meetingDate") }, orderBy: { meetingDate: "desc" }, take });
+        rows = (await prisma.attendanceRecord.findMany({ where: { organizationId, ...moments("meetingDate") }, orderBy: { meetingDate: "desc" }, take })).map((row) => visibleAttendance(row, can));
       } else if (reportType === "member-transitions" || reportType === "status-transitions") {
-        rows = await prisma.memberTimelineEvent.findMany({ where: { organizationId, ...moments("occurredAt") }, orderBy: { occurredAt: "desc" }, take });
+        rows = visibleTimeline(await prisma.memberTimelineEvent.findMany({ where: { organizationId, ...moments("occurredAt") }, orderBy: { occurredAt: "desc" }, take }), can);
       } else if (reportType === "delinquent-members") {
         rows = await prisma.orgMember.findMany({ omit, where: { organizationId, isDelinquent: true }, orderBy: [{ lastName: "asc" }, { firstName: "asc" }], take });
       } else if (reportType === "inactive-members") {

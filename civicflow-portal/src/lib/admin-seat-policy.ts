@@ -21,7 +21,7 @@ import { getEffectivePermissions } from "@/lib/role-permissions";
 /** READ_ONLY's own default bundle — the seat-exempt baseline. Derived from
  * rbac.ts, never hand-duplicated, so it can never drift out of sync with the
  * platform's own definition of "read-only access." */
-const NON_SEAT_PERMISSIONS: ReadonlySet<Permission> = new Set(permissionsFor("READ_ONLY"));
+const NON_SEAT_PERMISSIONS: ReadonlySet<Permission> = new Set<Permission>([...permissionsFor("READ_ONLY"), "members:personal:read"]);
 
 /**
  * True if holding this exact set of effective permissions represents

@@ -1,3 +1,4 @@
+import { seesPersonalDetails } from "@/lib/member-visibility";
 import type { Permission, Role } from "@/lib/rbac";
 import type { ReportData } from "@/lib/reports/report-builder";
 
@@ -100,8 +101,7 @@ export function reportFileRefusal(reportType: string, role: Role | string, can: 
 }
 
 const CONTACT_COLUMNS = ["Email", "Phone", "City", "State", "ZIP", "County", "Country"];
-const AGE_AND_GENDER = ["Age", "Gender"];
-const PERSONAL_COLUMNS = [...AGE_AND_GENDER, "Status Reason"];
+const PERSONAL_COLUMNS = ["Age", "Gender", "Status Reason"];
 const PERSONAL_FILTERS = new Set(["gender", "ageMin", "ageMax", "dobStart", "dobEnd"]);
 /** Putting people in order of age tells it as well as choosing by it. */
 const byAgeOrGender = (name: string, value: unknown) => PERSONAL_FILTERS.has(name) || (name === "sort" && value === "age");
@@ -116,23 +116,15 @@ function without(report: ReportData, hidden: ReadonlySet<string>): ReportData {
   };
 }
 
-/** The report without age and gender, unless this person maintains the member records. */
-export function withoutAgeAndGender(report: ReportData, can: (permission: Permission) => boolean): ReportData {
-  return can("members:write") ? report : without(report, new Set(AGE_AND_GENDER));
-}
-
-/**
- * The same report with only the columns this person may see. Not used before
- * Step 3: until then the member page shows the same details to the same people.
- */
+/** The same report with only the columns this person may see. */
 export function limitReport(report: ReportData, can: (permission: Permission) => boolean): ReportData {
-  const hidden = new Set([...(can("members:read") ? [] : CONTACT_COLUMNS), ...(can("members:write") ? [] : PERSONAL_COLUMNS), ...(report.metadata.reportType.includes("ATTENDANCE") && !can("attendance:write") ? ["Notes"] : [])]);
+  const hidden = new Set([...(can("members:read") ? [] : CONTACT_COLUMNS), ...(seesPersonalDetails(can) ? [] : PERSONAL_COLUMNS), ...(report.metadata.reportType.includes("ATTENDANCE") && !can("attendance:write") ? ["Notes"] : [])]);
   return without(report, hidden);
 }
 
 /** Report filters without the ones that would sort people by age or gender. */
 export function allowedReportFilters(filters: Record<string, unknown>, can: (permission: Permission) => boolean): Record<string, unknown> {
-  if (can("members:write")) return filters;
+  if (seesPersonalDetails(can)) return filters;
   return Object.fromEntries(Object.entries(filters).filter(([name, value]) => !byAgeOrGender(name, value)));
 }
 
@@ -142,7 +134,7 @@ export function allowedReportFilters(filters: Record<string, unknown>, can: (per
  * a list, would send it to more people than were meant.
  */
 export function choosesByPersonalDetails(filters: unknown, can: (permission: Permission) => boolean): boolean {
-  if (can("members:write") || typeof filters !== "object" || filters === null) return false;
+  if (seesPersonalDetails(can) || typeof filters !== "object" || filters === null) return false;
   return Object.entries(filters).some(([name, value]) => byAgeOrGender(name, value) && Boolean(value));
 }
 export const PERSONAL_CHOICE_DENIED = "Your role doesn't include choosing recipients by age or gender.";

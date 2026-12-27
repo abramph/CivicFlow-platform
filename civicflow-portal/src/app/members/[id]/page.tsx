@@ -21,6 +21,7 @@ import { paymentState } from "@/lib/dues-money";
 import { outstandingDuesCents } from "@/lib/dues-outstanding";
 import { totalNetGifts } from "@/lib/giving/gift-totals";
 import { INVITE_REFUSALS, hasEnded, inviteRefusals } from "@/lib/member-standing";
+import { seesPersonalDetails, visibleTimeline } from "@/lib/member-visibility";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { isDayEvent } from "@/lib/member-timeline";
 import { prisma } from "@/lib/prisma";
@@ -196,6 +197,8 @@ export default async function MemberProfilePage({
   for (const method of paymentMethods) {
     methodLabels[method.method] = method.label;
   }
+  const personal = seesPersonalDetails(can);
+  const maintains = can("members:write");
   const memberName = formatPersonName(member);
   const ended = hasEnded(member.membershipStatus);
   const [refusals, suspendedLogins] = await Promise.all([
@@ -214,7 +217,7 @@ export default async function MemberProfilePage({
         subtitle="Member profile with current status, dues standing, and recent activity."
         statusBadge={<StatusBadge status={member.membershipStatus} />}
         actions={[
-          { href: `/members/${member.id}/edit`, label: "Edit Member", tone: "primary" },
+          ...(maintains ? [{ href: `/members/${member.id}/edit`, label: "Edit Member", tone: "primary" as const }] : []),
           ...(can("messages:write") && member.userId
             ? [{ href: `/inbox?composeMemberId=${member.id}&composeMemberName=${encodeURIComponent(memberName)}`, label: "Message" }]
             : []),
@@ -240,7 +243,7 @@ export default async function MemberProfilePage({
           { id: "dues", label: "Dues & Payments" },
           { id: "contributions", label: "Contributions" },
           { id: "communications", label: "Communications & Attendance" },
-          { id: "documents", label: "Documents" },
+          ...(maintains ? [{ id: "documents", label: "Documents" }] : []),
         ]}
       >
         <div className="space-y-6">
@@ -271,8 +274,12 @@ export default async function MemberProfilePage({
               <StatCard label="Email" value={formatText(member.email, "No email on file")} />
               <StatCard label="Phone" value={formatText(member.phone, "No phone on file")} />
               <StatCard label="Joined" value={formatDate(member.joinDate, timeZone)} />
-              <StatCard label="Date of Birth" value={formatDate(member.dateOfBirth, timeZone)} />
-              <StatCard label="Gender" value={formatText(member.gender, "Not recorded")} />
+              {personal ? (
+                <>
+                  <StatCard label="Date of Birth" value={formatDate(member.dateOfBirth, timeZone)} />
+                  <StatCard label="Gender" value={formatText(member.gender, "Not recorded")} />
+                </>
+              ) : null}
               <StatCard label="Preferred Name" value={formatText(member.preferredName, "Matches first name")} />
               <StatCard label="Household" value={formatText(member.householdName, "No household assigned")} />
             </div>
@@ -295,15 +302,17 @@ export default async function MemberProfilePage({
                   <p>{formatText(member.country, "No country recorded")}</p>
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <p className="text-sm font-medium text-slate-900">Emergency Contact</p>
-                <div className="mt-2 space-y-1 text-sm leading-6 text-slate-800">
-                  <p>{formatText(member.emergencyContactName, "No emergency contact name on file")}</p>
-                  <p>{formatText(member.emergencyContactPhone, "No emergency contact phone on file")}</p>
+              {personal ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <p className="text-sm font-medium text-slate-900">Emergency Contact</p>
+                  <div className="mt-2 space-y-1 text-sm leading-6 text-slate-800">
+                    <p>{formatText(member.emergencyContactName, "No emergency contact name on file")}</p>
+                    <p>{formatText(member.emergencyContactPhone, "No emergency contact phone on file")}</p>
+                  </div>
                 </div>
-              </div>
+              ) : null}
             </div>
-            {member.notes ? (
+            {personal && member.notes ? (
               <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
                 <p className="text-sm font-medium text-slate-900">Notes</p>
                 <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-800">{member.notes}</p>
@@ -358,7 +367,7 @@ export default async function MemberProfilePage({
 
           <SectionCard title="Member Timeline" description="Recent member transitions and activity history.">
             <Timeline
-              entries={recentTimelineEvents.map((event) => ({
+              entries={visibleTimeline(recentTimelineEvents, can).map((event) => ({
                 id: event.id,
                 title: event.title,
                 description: event.description,
@@ -647,11 +656,13 @@ export default async function MemberProfilePage({
           </SectionCard>
         </div>
 
-        <div className="space-y-6">
-          <SectionCard title="Member Documents" description="Private member files, forms, and supporting documents stored in organization-scoped object storage.">
-            <AttachmentManager entityType="MEMBER" entityId={member.id} canWrite={can("members:write")} />
-          </SectionCard>
-        </div>
+        {maintains ? (
+          <div className="space-y-6">
+            <SectionCard title="Member Documents" description="Private member files, forms, and supporting documents stored in organization-scoped object storage.">
+              <AttachmentManager entityType="MEMBER" entityId={member.id} canWrite={can("members:write")} />
+            </SectionCard>
+          </div>
+        ) : null}
       </Tabs>
     </main>
   );

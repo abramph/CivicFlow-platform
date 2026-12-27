@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { Permission, Role } from "@/lib/rbac";
-import { reportFileRefusal, withoutAgeAndGender } from "@/lib/reports/report-access";
+import { reportFileRefusal, limitReport } from "@/lib/reports/report-access";
 import { getEffectivePermissions } from "@/lib/role-permissions";
 import { requirePlanFeature } from "@/lib/plan-gate";
 import { buildReport, isReportType, validateReportDateRange } from "@/lib/reports/report-builder";
@@ -59,7 +59,7 @@ export async function sendMobileReport(organizationId: string, actor: MobileRepo
   }
 
   const organization = await prisma.organization.findFirst({ where: { id: organizationId }, select: { name: true } });
-  const report = withoutAgeAndGender(await buildReport({
+  const report = limitReport(await buildReport({
     organizationId,
     reportType: input.reportType,
     startDate: input.startDate,

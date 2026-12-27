@@ -7,7 +7,7 @@ import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { ReportsManager } from "@/components/forms/ReportsManager";
 import { buildReport, isReportType, parseReportDate, reportRangeText, reportTitle, MAX_REPORT_ROWS } from "@/lib/reports/report-builder";
 import { formatDateTime, formatMomentDate } from "@/lib/formatting";
-import { REPORT_DENIED, allowedReportFilters, canSeeReport, reportFileRefusal, withoutAgeAndGender } from "@/lib/reports/report-access";
+import { REPORT_DENIED, allowedReportFilters, canSeeReport, reportFileRefusal, limitReport } from "@/lib/reports/report-access";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { getOrganizationEntitlements } from "@/lib/plan-gate";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
@@ -119,7 +119,7 @@ export default async function ReportsPage({
           endDate,
           filters: allowedReportFilters(reportFilters(resolvedSearchParams), can),
           limit: 50,
-        }).then((report) => withoutAgeAndGender(report, can)).catch((error) => ({
+        }).then((report) => limitReport(report, can)).catch((error) => ({
           title: "Report preview error",
           columns: ["Error"],
           rows: [{ Error: error instanceof Error ? error.message : "Unable to build report preview." }],
