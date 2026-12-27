@@ -11,7 +11,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ pro
     const { organizationId, can } = await requireHoaPropertyRead();
     const { propertyId } = await params;
     const property = await getProperty(organizationId, propertyId);
-    return Response.json({ ok: true, data: withoutPrivateNotes(property, can) });
+    return Response.json({ ok: true, data: can("hoa:properties:write") ? property : withoutPrivateNotes(property, can) });
   });
 }
 

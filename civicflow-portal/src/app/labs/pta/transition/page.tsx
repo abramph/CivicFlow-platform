@@ -31,7 +31,9 @@ export default async function PtaTransitionPage() {
   let readiness = null;
   let incomingAssignments: { id: string; positionId: string; name: string }[] = [];
   if (active) {
-    detail = withoutPrivateNotes(await getTransitionDetail(organizationId, active.id), can);
+    // Whoever writes these notes has to see them, or saving would replace them unseen.
+    const found = await getTransitionDetail(organizationId, active.id);
+    detail = can("pta:board:manage") ? found : withoutPrivateNotes(found, can);
     readiness = computeReadiness(detail, await getOrgReadinessFacts(organizationId));
     const incoming = await prisma.ptaOfficerAssignment.findMany({
       where: { organizationId, status: "INCOMING" },

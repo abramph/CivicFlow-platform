@@ -12,7 +12,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tra
     const { transitionId } = await params;
     const transition = await getTransitionDetail(organizationId, transitionId);
     const readiness = computeReadiness(transition, await getOrgReadinessFacts(organizationId));
-    return Response.json({ ok: true, data: withoutPrivateNotes({ transition, readiness }, can) });
+    return Response.json({ ok: true, data: can("pta:board:manage") ? { transition, readiness } : withoutPrivateNotes({ transition, readiness }, can) });
   });
 }
 
