@@ -262,7 +262,7 @@ export async function processQueuedReportExport(exportId: string) {
       await createAuditEvent({
         organizationId: exportJob.organizationId,
         actorUserId: exportJob.createdByUserId,
-        action: "export",
+        action: "export.failed",
         entityType: "pta_volunteer_report_export",
         entityId: exportJob.id,
         metadata: { status: terminal ? "FAILED" : "RETRY_SCHEDULED", error: sanitizedMessage, attemptCount },
@@ -363,7 +363,7 @@ export async function processQueuedReportExport(exportId: string) {
     await createAuditEvent({
       organizationId: exportJob.organizationId,
       actorUserId: exportJob.createdByUserId,
-      action: "export",
+      action: "export.failed",
       entityType: "report_export",
       entityId: exportJob.id,
       metadata: {

@@ -1,6 +1,6 @@
 import { resolveVolunteerBuyoutRate } from "../pricing";
 import { getVolunteerRequirementPeriod } from "../periods";
-import { buildHouseholdReportContexts, buildReportInfo, emptySummaryTotals, STANDARD_CALCULATION_NOTES } from "./shared";
+import { buildHouseholdReportContexts, buildReportInfo, emptySummaryTotals, exceptionLabel, STANDARD_CALCULATION_NOTES } from "./shared";
 import type { ReportColumn } from "./xlsx-builder";
 import type { ReportData, VolunteerReportFilters } from "./types";
 
@@ -120,7 +120,7 @@ export async function buildComplianceReportData(
       volunteerDeadline: period.volunteerDeadline,
       daysRemainingOrOverdue,
       estimatedFinalAssessmentCents,
-      exemptionOrAdjustmentIndicator: ctx.requirement.assignmentType !== "STANDARD" ? ctx.requirement.reason : null,
+      exemptionOrAdjustmentIndicator: exceptionLabel(ctx.requirement.assignmentType),
     });
   }
 

@@ -381,13 +381,16 @@ export default function SecuritySettingsPage() {
   // Load current MFA status on mount
   useEffect(() => {
     fetch("/api/auth/mfa/status")
-      .then((r) => r.json())
-      .then((d) => {
+      .then(async (r) => {
+        // An ended session must not look like two-step sign-in being off.
+        if (r.status === 401) return router.replace("/login");
+        if (!r.ok) throw new Error("status");
+        const d = await r.json();
         setMfaEnabled(d.mfaEnabled ?? false);
         setMaskedPhone(d.maskedPhone ?? null);
       })
       .catch(() => setLoadError("Failed to load security settings."));
-  }, []);
+  }, [router]);
 
   function handleMfaEnabled() {
     setMfaEnabled(true);

@@ -1,3 +1,4 @@
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import { getPtaPageGate } from "@/lib/labs/pta/guard";
 import { computeReadiness, getOrgReadinessFacts, getTransitionDetail, listTransitions } from "@/lib/labs/pta/transitions";
 import { getSchoolYearContext } from "@/lib/labs/pta/school-years";
@@ -30,7 +31,9 @@ export default async function PtaTransitionPage() {
   let readiness = null;
   let incomingAssignments: { id: string; positionId: string; name: string }[] = [];
   if (active) {
-    detail = await getTransitionDetail(organizationId, active.id);
+    // Whoever writes these notes has to see them, or saving would replace them unseen.
+    const found = await getTransitionDetail(organizationId, active.id);
+    detail = can("pta:board:manage") ? found : withoutPrivateNotes(found, can);
     readiness = computeReadiness(detail, await getOrgReadinessFacts(organizationId));
     const incoming = await prisma.ptaOfficerAssignment.findMany({
       where: { organizationId, status: "INCOMING" },
@@ -68,7 +71,7 @@ export default async function PtaTransitionPage() {
               ? {
                   id: detail.id,
                   status: detail.status,
-                  notes: detail.notes,
+                  notes: detail.notes ?? null,
                   fromYear: detail.fromSchoolYear.label,
                   toYear: detail.toSchoolYear.label,
                   readiness,
@@ -79,7 +82,7 @@ export default async function PtaTransitionPage() {
                       positionName: handoff.position.name,
                       positionId: handoff.position.id,
                       status: handoff.status,
-                      notes: handoff.notes,
+                      notes: handoff.notes ?? null,
                       acceptedAt: handoff.acceptedAt?.toISOString() ?? null,
                       outgoingName: handoff.outgoingAssignment
                         ? handoff.outgoingAssignment.householdAdult?.name ?? handoff.outgoingAssignment.personName ?? "Unnamed"

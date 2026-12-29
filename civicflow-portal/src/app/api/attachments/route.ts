@@ -11,6 +11,7 @@ import {
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireOrganization, requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
+import { storedReportAccess } from "@/lib/reports/stored-reports";
 import { withUpload } from "@/lib/uploads/read-upload";
 import { buildSafeObjectKey, uploadBufferToSpaces } from "@/lib/storage";
 
@@ -27,6 +28,10 @@ export async function GET(request: Request) {
       return Response.json({ ok: false, error: "Invalid attachment entity type." }, { status: 400 });
     }
 
+    const viewer = await requireOrganization("throw");
+    if (entityType === "REPORT_EXPORT" && (await storedReportAccess(viewer.organizationId, entityId, viewer, "list")).access !== "allowed") {
+      return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
+    }
     const { organizationId, session, can } = await requirePermission(attachmentPermission(entityType, "read"), "throw");
     if (!(await verifyAttachmentEntity(organizationId, entityType, entityId))) {
       return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
@@ -53,8 +58,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
     // Which permission is needed depends on the form, but nobody signed out gets it read.
-    const { organizationId: caller } = await requireOrganization("throw");
-    return withUpload(request, { maxFileBytes: maxAttachmentBytes, caller }, async (formData) => {
+    const viewer = await requireOrganization("throw");
+    return withUpload(request, { maxFileBytes: maxAttachmentBytes, caller: viewer.organizationId }, async (formData) => {
       const entityType = textValue(formData.get("entityType"));
       const entityId = textValue(formData.get("entityId"));
       const purpose = textValue(formData.get("purpose")) || null;
@@ -78,6 +83,9 @@ export async function POST(request: Request) {
         return Response.json({ ok: false, error: "That file type isn't accepted here. Upload a PDF, JPEG, PNG, or HEIC/HEIF file." }, { status: 415 });
       }
 
+      if (entityType === "REPORT_EXPORT" && (await storedReportAccess(viewer.organizationId, entityId, viewer, "upload")).access !== "allowed") {
+        return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });
+      }
       const { session, organizationId, can } = await requirePermission(attachmentPermission(entityType, "write"), "throw");
       if (!(await verifyAttachmentEntity(organizationId, entityType, entityId))) {
         return Response.json({ ok: false, error: "Attachment entity not found in organization." }, { status: 404 });

@@ -178,7 +178,6 @@ export const DETAIL_ACTIVITY_COLUMNS: ReportColumn<DetailActivityRow>[] = [
   { header: "Approved by", format: "text", width: 18, getValue: (r) => r.approvedByName },
   { header: "Approval date", format: "date", width: 14, getValue: (r) => r.approvalDate },
   { header: "Location", format: "text", width: 18, getValue: (r) => r.location },
-  { header: "Notes", format: "text", width: 30, getValue: (r) => r.notes },
   { header: "Source", format: "text", width: 14, getValue: (r) => r.source },
   { header: "Created", format: "date", width: 12, getValue: (r) => r.createdAt },
 ];

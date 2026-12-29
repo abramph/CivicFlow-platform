@@ -46,7 +46,7 @@ function reportsExportRequest(params: Record<string, string>) {
 }
 
 function asRole(role: string) {
-  requirePermission.mockResolvedValue({ session: { userId: "u1", userEmail: "u@example.com" }, organizationId: "org-a", role });
+  requirePermission.mockResolvedValue({ session: { userId: "u1", userEmail: "u@example.com" }, organizationId: "org-a", role, can: () => true });
 }
 
 beforeEach(() => {

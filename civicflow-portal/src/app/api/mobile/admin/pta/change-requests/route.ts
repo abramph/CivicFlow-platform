@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { seesPersonalDetails } from "@/lib/member-visibility";
 import { listFamilyChangeRequests } from "@/lib/labs/pta/family-change-requests";
 import { requireMobilePtaHouseholdsPermission } from "@/lib/mobile-admin-pta";
 import { PERMISSIONS } from "@/lib/rbac";
@@ -22,7 +23,7 @@ export async function GET(request: Request) {
       ? (statusParam as "SUBMITTED" | "APPROVED" | "APPLIED" | "REJECTED")
       : undefined;
 
-    await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_HOUSEHOLDS_MANAGE);
+    const { can } = await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_HOUSEHOLDS_MANAGE);
 
     const rows = await listFamilyChangeRequests(organizationId, { status });
     return Response.json({
@@ -34,7 +35,7 @@ export async function GET(request: Request) {
         type: row.type,
         payload: row.payload,
         status: row.status,
-        decisionNotes: row.decisionNotes,
+        decisionNotes: seesPersonalDetails(can) ? row.decisionNotes : null,
         createdAt: row.createdAt,
         reviewedAt: row.reviewedAt,
         appliedAt: row.appliedAt,

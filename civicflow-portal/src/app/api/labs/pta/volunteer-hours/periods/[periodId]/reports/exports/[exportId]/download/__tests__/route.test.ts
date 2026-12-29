@@ -4,6 +4,11 @@ import { PERMISSIONS } from "@/lib/rbac";
 const findFirstExport = vi.fn();
 vi.mock("@/lib/prisma", () => ({ prisma: { reportExport: { findFirst: (...a: unknown[]) => findFirstExport(...a) } } }));
 
+vi.mock("@/lib/auth-guards", async (original) => ({
+  ...(await original<typeof import("@/lib/auth-guards")>()),
+  requireOrganization: async () => ({ organizationId: "org-1", session: { userId: "u1" } }),
+}));
+
 const requireVolunteerHoursAccess = vi.fn();
 vi.mock("@/lib/labs/pta/volunteer-hours/guard", () => ({
   requireVolunteerHoursAccess: (...a: unknown[]) => requireVolunteerHoursAccess(...a),
@@ -19,13 +24,16 @@ vi.mock("@/lib/labs/pta/volunteer-hours/reports/dispatch", () => ({
 const getSignedObjectUrl = vi.fn();
 vi.mock("@/lib/storage", () => ({ getSignedObjectUrl: (...a: unknown[]) => getSignedObjectUrl(...a) }));
 
+const createAuditEvent = vi.fn();
+vi.mock("@/lib/audit", () => ({ createAuditEvent: (...a: unknown[]) => createAuditEvent(...a) }));
+
 const params = Promise.resolve({ periodId: "period-1", exportId: "export-1" });
 
 beforeEach(() => {
   vi.clearAllMocks();
   isVolunteerReportType.mockReturnValue(true);
-  permissionForVolunteerReportType.mockReturnValue("pta:volunteer-reports:view");
-  requireVolunteerHoursAccess.mockResolvedValue({ organizationId: "org-1" });
+  permissionForVolunteerReportType.mockReturnValue("pta:volunteer-reports:export");
+  requireVolunteerHoursAccess.mockResolvedValue({ organizationId: "org-1", session: { userId: "u1" } });
   getSignedObjectUrl.mockResolvedValue("https://signed.example/download");
 });
 
@@ -44,6 +52,7 @@ describe("download route (fix/report-export-queue-hardening: expiration)", () =>
     expect(res.status).toBeGreaterThanOrEqual(300);
     expect(res.status).toBeLessThan(400);
     expect(getSignedObjectUrl).toHaveBeenCalled();
+    expect(createAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ action: "report_export.downloaded", entityId: "export-1" }));
   });
 
   it("denies a COMPLETED export past its expiresAt with 410, never generating a signed URL", async () => {
@@ -102,7 +111,7 @@ describe("download route (fix/report-export-queue-hardening: expiration)", () =>
       fileUrl: "pta-volunteer-reports/org-OTHER/export-1.xlsx",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    requireVolunteerHoursAccess.mockResolvedValue({ organizationId: "org-1" }); // different org
+    requireVolunteerHoursAccess.mockResolvedValue({ organizationId: "org-1", session: { userId: "u1" } }); // different org
     const { GET } = await import("../route");
     const res = await GET(new Request("https://x.test"), { params });
     expect(res.status).toBe(404);
@@ -146,7 +155,7 @@ describe("download route (fix/report-export-queue-hardening: expiration)", () =>
   });
 
   describe("deployment-gate review: dual-mode (Report A/D) download authorization reflects the SPECIFIC file's content, not just the report type's baseline permission", () => {
-    it("a Report A export queued WITHOUT financial permission (nonfinancial file) is downloadable by any general reports:view holder", async () => {
+    it("a Report A export queued WITHOUT financial permission (nonfinancial file) is downloadable by any holder of reports:export", async () => {
       findFirstExport.mockResolvedValue({
         id: "export-1",
         organizationId: "org-1",
@@ -160,7 +169,7 @@ describe("download route (fix/report-export-queue-hardening: expiration)", () =>
       const res = await GET(new Request("https://x.test"), { params });
       expect(res.status).toBeGreaterThanOrEqual(300);
       expect(res.status).toBeLessThan(400);
-      expect(requireVolunteerHoursAccess).toHaveBeenCalledWith("pta:volunteer-reports:view", "reports");
+      expect(requireVolunteerHoursAccess).toHaveBeenCalledWith("pta:volunteer-reports:export", "reports");
     });
 
     it("a Report A export queued WITH financial permission (financial-inclusive file) requires the financial permission to download -- a general reports:view-only caller who merely knows the export id is denied", async () => {
@@ -180,7 +189,7 @@ describe("download route (fix/report-export-queue-hardening: expiration)", () =>
         if (permission === PERMISSIONS.PTA_VOLUNTEER_FINANCIAL_REPORTS_VIEW) {
           throw new PtaError("PTA_VOLUNTEER_REPORTS_DISABLED", "missing financial permission");
         }
-        return { organizationId: "org-1" };
+        return { organizationId: "org-1", session: { userId: "u1" } };
       });
 
       const { GET } = await import("../route");

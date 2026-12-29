@@ -1,3 +1,4 @@
+import { PERSONAL_MEMBER_FIELDS } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { createAuditEvent } from "@/lib/audit";
 import { applySubmission, type ApplySubmissionResult } from "./update-engine";
@@ -173,7 +174,12 @@ export interface SubmissionDetail {
   diffByMemberId: Record<string, FieldDiffEntry[]>;
 }
 
-export async function getSubmissionDetail(organizationId: string, submissionId: string): Promise<SubmissionDetail> {
+/**
+ * With `personal` false, for whoever may look at submissions but not at
+ * personal details: only answers that go to an ordinary field of the member
+ * record. An own question can ask anything, so its answer is left out too.
+ */
+export async function getSubmissionDetail(organizationId: string, submissionId: string, personal: boolean): Promise<SubmissionDetail> {
   const submission = await prisma.memberIntakeSubmission.findFirst({
     where: { id: submissionId, organizationId },
     include: { form: { include: { fields: true } } },
@@ -186,10 +192,12 @@ export async function getSubmissionDetail(organizationId: string, submissionId: 
     : [];
   const membersById = new Map(members.map((m) => [m.id, m]));
 
-  const fieldValues = submission.fieldValues as Record<string, unknown>;
+  const fields = personal ? submission.form.fields : submission.form.fields.filter((field) => field.targetField !== null && !(field.targetField in PERSONAL_MEMBER_FIELDS));
+  const answers = submission.fieldValues as Record<string, unknown>;
+  const fieldValues = personal ? answers : Object.fromEntries(fields.filter((field) => field.fieldKey in answers).map((field) => [field.fieldKey, answers[field.fieldKey]]));
   const diffByMemberId: Record<string, FieldDiffEntry[]> = {};
   for (const member of members) {
-    diffByMemberId[member.id] = diffAgainstMember(submission.form.fields, fieldValues, member);
+    diffByMemberId[member.id] = diffAgainstMember(fields, fieldValues, member);
   }
 
   return {
@@ -211,7 +219,7 @@ export async function getSubmissionDetail(organizationId: string, submissionId: 
     createdMemberId: submission.createdMemberId,
     appliedAt: submission.appliedAt,
     rejectedAt: submission.rejectedAt,
-    rejectionReason: submission.rejectionReason,
+    rejectionReason: personal ? submission.rejectionReason : null,
     diffByMemberId,
   };
 }

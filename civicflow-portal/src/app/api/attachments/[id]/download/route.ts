@@ -1,17 +1,25 @@
 import { NextResponse } from "next/server";
+import { createAuditEvent } from "@/lib/audit";
 import { attachmentPermission, verifyAttachmentOwnership } from "@/lib/attachments";
-import { requirePermission, withForbiddenHandler } from "@/lib/auth-guards";
+import { withApiErrorHandling } from "@/lib/api-route";
+import { requireOrganization, requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
+import { storedReportAccess } from "@/lib/reports/stored-reports";
 import { getSignedObjectUrl } from "@/lib/storage";
 
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
-  return withForbiddenHandler(async () => {
+  return withApiErrorHandling(async () => {
     const { id } = await params;
+    // Before looking anything up: a stranger must not learn which files exist.
+    const viewer = await requireOrganization("throw");
     const existing = await prisma.attachment.findFirst({
       where: { id, deletedAt: null },
       select: { organizationId: true, entityType: true, entityId: true, objectKey: true },
     });
-    if (!existing) return NextResponse.json({ ok: false, error: "Attachment not found." }, { status: 404 });
+    if (!existing || existing.organizationId !== viewer.organizationId) return NextResponse.json({ ok: false, error: "Attachment not found." }, { status: 404 });
+    const stored = existing.entityType === "REPORT_EXPORT" ? await storedReportAccess(viewer.organizationId, existing.entityId, viewer, "download") : null;
+    if (stored?.access === "missing") return NextResponse.json({ ok: false, error: "Attachment not found." }, { status: 404 });
+    if (stored?.access === "refused") return NextResponse.json({ ok: false, error: stored.reason }, { status: 403 });
 
     const { organizationId, session, can } = await requirePermission(attachmentPermission(existing.entityType, "read"), "throw");
     if (organizationId !== existing.organizationId) {
@@ -25,6 +33,8 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
     ) {
       return NextResponse.json({ ok: false, error: "Attachment not found." }, { status: 404 });
     }
+
+    if (stored) await createAuditEvent({ organizationId, actorUserId: session.userId, actorEmail: session.userEmail, action: "report_export.downloaded", entityType: "report_export", entityId: existing.entityId, metadata: { reportType: stored.reportType } });
 
     const url = await getSignedObjectUrl(existing.objectKey, 300);
     return NextResponse.redirect(url);

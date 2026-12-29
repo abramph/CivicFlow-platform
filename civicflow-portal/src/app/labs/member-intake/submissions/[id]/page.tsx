@@ -1,3 +1,4 @@
+import { seesPersonalDetails } from "@/lib/member-visibility";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { PageHeader, SectionCard } from "@/components/app/PageChrome";
@@ -84,7 +85,7 @@ export default async function MemberIntakeSubmissionDetailPage({ params }: { par
 
   let submission;
   try {
-    submission = await getSubmissionDetail(organizationId, id);
+    submission = await getSubmissionDetail(organizationId, id, seesPersonalDetails(can));
   } catch (error) {
     if (error instanceof MemberIntakeError && error.code === "MEMBER_INTAKE_SUBMISSION_NOT_FOUND") notFound();
     throw error;

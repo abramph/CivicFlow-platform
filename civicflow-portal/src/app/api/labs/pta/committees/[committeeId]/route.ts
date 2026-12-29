@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import { requireCommitteeManageOrChair, requirePtaAccess } from "@/lib/labs/pta/guard";
 import {
   getPtaCommittee,
@@ -12,10 +13,10 @@ import { parseJsonBody, z } from "@/lib/validation";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ committeeId: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePtaAccess("pta:directory:read");
+    const { organizationId, can } = await requirePtaAccess("pta:directory:read");
     const { committeeId } = await params;
     const committee = await getPtaCommittee(organizationId, committeeId);
-    return Response.json({ ok: true, data: committee });
+    return Response.json({ ok: true, data: withoutPrivateNotes(committee, can) });
   });
 }
 

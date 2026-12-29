@@ -15,7 +15,7 @@ export default async function PaymentImportDetailPage({ params }: { params: Prom
   const [batch, members, charges, campaigns, events] = await Promise.all([
     prisma.paymentImportBatch.findFirst({
       where: { id, organizationId },
-      include: { items: { orderBy: [{ transactionDate: "desc" }, { createdAt: "desc" }], include: { matchedMember: true } } },
+      include: { items: { orderBy: [{ transactionDate: "desc" }, { createdAt: "desc" }], include: { matchedMember: { select: { id: true, firstName: true, lastName: true } } } } },
     }),
     prisma.orgMember.findMany({ where: { organizationId }, orderBy: [{ lastName: "asc" }, { firstName: "asc" }], select: { id: true, firstName: true, lastName: true }, take: 1000 }),
     prisma.duesCharge.findMany({ where: { organizationId, status: { in: ["PENDING", "PARTIAL"] } }, orderBy: { dueDate: "asc" }, include: { member: true, adjustments: { select: { amount: true } } }, take: 1000 }),

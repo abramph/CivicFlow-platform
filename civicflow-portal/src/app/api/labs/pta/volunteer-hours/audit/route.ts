@@ -1,5 +1,6 @@
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requireVolunteerHoursAuditAccess } from "@/lib/labs/pta/volunteer-hours/guard";
+import { visibleAuditEvent } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -17,7 +18,7 @@ import { prisma } from "@/lib/prisma";
  */
 export async function GET(request: Request) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requireVolunteerHoursAuditAccess("pta:volunteer-audit:view");
+    const { organizationId, can } = await requireVolunteerHoursAuditAccess("pta:volunteer-audit:view");
     const url = new URL(request.url);
     const take = Math.min(500, Math.max(1, Number(url.searchParams.get("take")) || 200));
 
@@ -27,6 +28,6 @@ export async function GET(request: Request) {
       take,
     });
 
-    return Response.json({ ok: true, data: rows });
+    return Response.json({ ok: true, data: rows.map((row) => visibleAuditEvent(row, can)) });
   });
 }

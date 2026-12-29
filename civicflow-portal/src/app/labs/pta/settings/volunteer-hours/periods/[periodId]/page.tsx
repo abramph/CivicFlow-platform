@@ -1,3 +1,4 @@
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { isPtaVolunteerAssessmentPostingEnabled } from "@/lib/env";
@@ -44,11 +45,11 @@ export default async function PtaVolunteerPeriodAssignmentsPage({ params }: { pa
 
   const canViewRequirements = can("pta:volunteer-requirements:view");
   const [assignments, pricingWindows, disputes, assessmentBatches, reviewFlags, agreementVersions, agreementStatusCounts] = await Promise.all([
-    listPeriodAssignments(organizationId, periodId),
+    listPeriodAssignments(organizationId, periodId).then((rows) => withoutPrivateNotes(rows, can)),
     buyoutAvailable ? listPricingWindows(organizationId, periodId) : Promise.resolve([]),
-    listPeriodDisputes(organizationId, periodId),
+    listPeriodDisputes(organizationId, periodId).then((rows) => withoutPrivateNotes(rows, can, ["description"])),
     canManageAssessments ? listAssessmentBatches(organizationId, periodId) : Promise.resolve([]),
-    canViewRequirements ? listReviewFlags(organizationId, periodId) : Promise.resolve([]),
+    canViewRequirements ? listReviewFlags(organizationId, periodId).then((rows) => withoutPrivateNotes(rows, can, ["description"])) : Promise.resolve([]),
     canViewRequirements ? listAgreementVersions(organizationId, periodId) : Promise.resolve([]),
     canViewRequirements ? getAgreementStatusCounts(organizationId, periodId) : Promise.resolve(null),
   ]);

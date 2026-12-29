@@ -1620,11 +1620,11 @@ describe.skipIf(!DRY)("account deletion qualification harness — DRY RUN (local
       const gift = await makeGift({ user, org: orgA, withoutStripe: true });
       const context = { params: Promise.resolve({ scheduleId: gift.scheduleId }) };
       const body = { organizationId: orgA.id, action: "cancel", reason: "other" };
-      sc.check("no session: refused", (await call(myRecurringPATCH, body, { method: "PATCH", context })).status, 403);
+      sc.check("no session: refused", (await call(myRecurringPATCH, body, { method: "PATCH", context })).status, 401);
       h.memberSession = { userId: other.id, organizationId: orgA.id, memberId: theirs.memberId };
       sc.check("someone else's session: 404", (await call(myRecurringPATCH, body, { method: "PATCH", context })).status, 404);
       h.memberSession = { userId: user.id, organizationId: orgA.id, memberId: mine.memberId };
-      sc.check("own session: 200 and CANCELLED", [(await call(myRecurringPATCH, body, { method: "PATCH", context })).status, (await scheduleRow(gift.scheduleId)).status], [200, "CANCELLED"]);
+      sc.check("own session, but Stripe can't confirm: never shown as cancelled", [(await call(myRecurringPATCH, body, { method: "PATCH", context })).status, (await scheduleRow(gift.scheduleId)).status], [503, "ACTIVE"]);
     }));
 
   it("D6. webhook signing and delivery plumbing with locally BUILT events (not Stripe events)", T, (ctx) =>
@@ -1654,13 +1654,15 @@ describe.skipIf(!DRY)("account deletion qualification harness — DRY RUN (local
         id: `evt_dryrun${RUN}inv${n}`,
         object: "event",
         type: "invoice.paid",
+        created: Math.floor(Date.now() / 1000),
         livemode: false,
         data: { object: { id: `in_dryrun${RUN}${n}`, object: "invoice", subscription: subId, amount_paid: 2500, currency: "usd", billing_reason: "subscription_create", lines: { data: [{ period: { end: Math.floor(Date.now() / 1000) + 30 * 86400 } }] } } },
       });
       const ci = await deliver("connect", invoice("c", connected.subId), connected.account);
       const pi = await deliver("platform", invoice("p", legacy.subId));
       const recorded = await prisma.contribution.findMany({ where: { recurringScheduleId: { in: [connected.scheduleId, legacy.scheduleId] } }, select: { contributorUserId: true, contributorName: true, guestEmail: true } });
-      sc.check("late invoice.paid accepted by both routes", [ci.http, pi.http], [200, 200]);
+      // Recorded, and Stripe is asked to come back: without a Stripe client nobody can see that the gift has stopped.
+      sc.check("late invoice.paid: both routes ask for it again", [ci.http, pi.http], [500, 500]);
       sc.check("recorded against the user id only; schedules stay CANCELLED with no next date", [recorded, (await scheduleRow(connected.scheduleId)).status, (await scheduleRow(legacy.scheduleId)).nextContributionDate], [[1, 2].map(() => ({ contributorUserId: user.id, contributorName: null, guestEmail: null })), "CANCELLED", null]);
       const unsigned = await connectWebhookPOST(new Request("http://localhost/api/webhooks/stripe-connect", { method: "POST", headers: { "stripe-signature": "t=1,v1=00", "x-forwarded-for": freshIp() }, body: "{}" }));
       sc.check("a bad signature is rejected", unsigned.status, 400);

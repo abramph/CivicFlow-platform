@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/prisma";
+import type { Permission, Role } from "@/lib/rbac";
+import { reportFileRefusal, limitReport } from "@/lib/reports/report-access";
+import { getEffectivePermissions } from "@/lib/role-permissions";
 import { requirePlanFeature } from "@/lib/plan-gate";
-import { buildReport, isReportType, validateReportDateRange, type ReportType } from "@/lib/reports/report-builder";
+import { buildReport, isReportType, validateReportDateRange } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName } from "@/lib/reports/exporters";
 import { sendReportEmail } from "@/lib/reports/email-report";
 import { z } from "@/lib/validation";
@@ -17,29 +20,10 @@ import { z } from "@/lib/validation";
  * existing, already-secure email delivery instead of an in-app file
  * viewer/download.
  *
- * The financial-report role gate below is copied verbatim from
- * src/app/api/reports/export/route.ts and .../send/route.ts (a hardcoded
- * role check layered on top of the reports:export RBAC permission) so
+ * Who may have which report is the web's own rule (reportFileRefusal), so
  * mobile can never bypass a restriction the web enforces.
  */
 
-const FINANCIAL_REPORT_TYPES = new Set<ReportType>([
-  "GENERAL_FINANCIAL",
-  "CONTRIBUTIONS",
-  "CAMPAIGNS",
-  "EVENTS",
-  "MONTHLY_DUES_COLLECTION",
-  "DUES_PAYMENT_DETAIL",
-  "OUTSTANDING_DUES",
-  "DUES_CURRENT_MEMBERS",
-  "FULL_YEAR_DUES_PAID",
-  "DELINQUENT_MEMBERS",
-  "CAMPAIGN_PAYERS",
-  "EXPENDITURES",
-  "PAYMENT_RECONCILIATION",
-  "DELINQUENT_MEMBER_ROSTER",
-]);
-const FINANCIAL_ROLES = new Set(["SUPER_ADMIN", "ORG_OWNER", "ORG_ADMIN", "FINANCE"]);
 
 export const sendMobileReportSchema = z.object({
   reportType: z.string(),
@@ -65,21 +49,22 @@ export async function sendMobileReport(organizationId: string, actor: MobileRepo
   const dateValidation = validateReportDateRange(input.startDate, input.endDate);
   if (dateValidation.error) return { ok: false, status: 400, error: dateValidation.error };
 
-  if (FINANCIAL_REPORT_TYPES.has(input.reportType) && !FINANCIAL_ROLES.has(actor.role)) {
-    return { ok: false, status: 403, error: "Financial report sends require a finance or administrator role." };
-  }
+  const permissions = await getEffectivePermissions(organizationId, actor.role as Role);
+  const can = (permission: Permission) => permissions.includes(permission);
+  const refusal = reportFileRefusal(input.reportType, actor.role, can);
+  if (refusal) return { ok: false, status: 403, error: refusal };
 
   if (input.format === "pdf") {
     await requirePlanFeature(organizationId, "pdfExport");
   }
 
   const organization = await prisma.organization.findFirst({ where: { id: organizationId }, select: { name: true } });
-  const report = await buildReport({
+  const report = limitReport(await buildReport({
     organizationId,
     reportType: input.reportType,
     startDate: input.startDate,
     endDate: input.endDate,
-  });
+  }), can);
   const attachmentBuffer = await exportReport(report, input.format, organization?.name ?? "Unestra");
 
   await sendReportEmail({

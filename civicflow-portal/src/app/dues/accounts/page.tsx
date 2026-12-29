@@ -72,7 +72,7 @@ export default async function DuesAccountsPage() {
           accounts={accounts.map((account) => ({
             id: account.id,
             name: account.name,
-            member: account.member,
+            member: account.member ? { id: account.member.id, firstName: account.member.firstName, lastName: account.member.lastName } : null,
             category: account.category
               ? {
                   id: account.category.id,

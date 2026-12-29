@@ -19,7 +19,7 @@ Never act on a data request that arrives with no way to verify who's asking.
 
 The existing member export already covers the bulk of an organization's own member data:
 
-- `GET /api/members/export` (`src/app/api/members/export/route.ts`) — CSV or XLSX, every member
+- `POST /api/members/export` (`src/app/api/members/export/route.ts`) — CSV or XLSX, every member
   field, formula-injection-safe (`src/lib/csv-safety.ts`).
 - `/api/reports/export` (`src/lib/reports/exporters.ts`) covers financial reports (dues,
   contributions) in the same safe format.

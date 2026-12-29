@@ -3,6 +3,9 @@ import { requireMobileAuth, MobileForbiddenError } from "@/lib/mobile-auth";
 import { requireMobileAdminAccess } from "@/lib/mobile-admin";
 import { prisma } from "@/lib/prisma";
 import { ValidationError, parseJsonBody, z } from "@/lib/validation";
+import type { Role } from "@/lib/rbac";
+import { PERSONAL_CHOICE_DENIED, choosesByPersonalDetails } from "@/lib/reports/report-access";
+import { getEffectivePermissions } from "@/lib/role-permissions";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { createCommunicationCampaign, createCampaignSchema } from "@/lib/communication-campaign-mutations";
 
@@ -14,7 +17,7 @@ async function requireManageCommunications(request: Request, organizationId: str
   if (!admin.available || !admin.adminCapabilities.includes("manageCommunications")) {
     throw new MobileForbiddenError("No mobile communications administration access for this organization");
   }
-  return { userId, email };
+  return { userId, email, role: admin.role };
 }
 
 /**
@@ -64,7 +67,7 @@ export async function POST(request: Request) {
     if (rateLimited) return rateLimited;
 
     const { organizationId, ...input } = await parseJsonBody(request, createMobileCampaignSchema);
-    const { userId, email } = await requireManageCommunications(request, organizationId);
+    const { userId, email, role } = await requireManageCommunications(request, organizationId);
 
     // Build 27 duplicate-submission protection: a retried/double-tapped
     // create of the same content by the same admin within a short window is
@@ -90,6 +93,8 @@ export async function POST(request: Request) {
       );
     }
 
+    const permissions = await getEffectivePermissions(organizationId, role as Role);
+    if (choosesByPersonalDetails(input.recipientFilter?.memberFilters, (permission) => permissions.includes(permission))) throw new MobileForbiddenError(PERSONAL_CHOICE_DENIED);
     const campaign = await createCommunicationCampaign(organizationId, { userId, userEmail: email }, input);
 
     return Response.json({ ok: true, data: campaign }, { status: 201 });

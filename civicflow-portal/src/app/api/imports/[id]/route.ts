@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { seesPersonalDetails, withoutPersonalFields } from "@/lib/member-visibility";
 import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { ImportError } from "@/lib/imports/errors";
@@ -42,7 +43,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       ok: true,
       data: {
         batch,
-        rows: rowsWithIdentity,
+        // The uploaded file as it was, with every column of it, is for whoever maintains the records.
+        rows: seesPersonalDetails(can) ? rowsWithIdentity : rowsWithIdentity.map((row) => ({ ...row, rawData: null, normalizedData: null, fieldComparison: withoutPersonalFields(row.fieldComparison) })),
         nextCursor: rows.length === ROW_PAGE_SIZE ? rows[rows.length - 1].id : null,
       },
     });

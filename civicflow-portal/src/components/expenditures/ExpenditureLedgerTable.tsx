@@ -211,9 +211,9 @@ export function ExpenditureLedgerTable({
                 </td>
                 <td className="px-4 py-3 text-slate-900">
                   {row.receiptUrl ? (
-                    <Link href={row.receiptUrl} className="text-emerald-700 hover:underline">
+                    <a href={row.receiptUrl} className="text-emerald-700 hover:underline">
                       View receipt
-                    </Link>
+                    </a>
                   ) : (
                     "—"
                   )}

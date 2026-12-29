@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/authOptions";
 import { isDayEvent } from "@/lib/member-timeline";
+import { visibleTimeline } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import type { Permission, Role } from "@/lib/rbac";
 import { getEffectivePermissions } from "@/lib/role-permissions";
@@ -882,7 +883,7 @@ export default async function DashboardPage() {
           <ul className="space-y-2 text-sm">
             {recentTimelineEvents.length === 0 ? (
               <li className="text-slate-500">No recent activity.</li>
-            ) : recentTimelineEvents.map((row) => (
+            ) : visibleTimeline(recentTimelineEvents, can).map((row) => (
               <li key={row.id} className="rounded-lg bg-slate-50 px-3 py-2">
                 <Link href={`/members/${row.memberId}`} className="font-semibold text-emerald-700 hover:underline">{row.title}</Link>
                 <p className="text-slate-600">{row.member.firstName} {row.member.lastName} · {(isDayEvent(row.eventType) ? formatDate : formatMomentDate)(row.occurredAt, timeZone)}</p>

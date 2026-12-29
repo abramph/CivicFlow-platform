@@ -1,13 +1,14 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import { requirePtaAccess } from "@/lib/labs/pta/guard";
 import { createPtaCommittee, listPtaCommittees } from "@/lib/labs/pta/committees";
 import { parseJsonBody, z } from "@/lib/validation";
 
 export async function GET() {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePtaAccess("pta:directory:read");
+    const { organizationId, can } = await requirePtaAccess("pta:directory:read");
     const committees = await listPtaCommittees(organizationId);
-    return Response.json({ ok: true, data: committees });
+    return Response.json({ ok: true, data: withoutPrivateNotes(committees, can) });
   });
 }
 

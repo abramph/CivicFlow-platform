@@ -1,18 +1,20 @@
 import { requirePermission } from "@/lib/auth-guards";
+import { visibleAttendance } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { formatDateTime, formatEnumLabel, formatPersonName, formatText } from "@/lib/formatting";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 
 export default async function AttendanceDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const { organizationId } = await requirePermission("attendance:read");
+  const { organizationId, can } = await requirePermission("attendance:read");
   const timeZone = await getOrganizationTimeZone(organizationId);
   const { id } = await params;
-  const row = await prisma.attendanceRecord.findFirst({
+  const record = await prisma.attendanceRecord.findFirst({
     where: { id, organizationId },
     include: { member: true, event: true, recordedBy: true },
   });
 
+  const row = record && visibleAttendance(record, can);
   if (!row) {
     return <main className="space-y-6"><PageHeader title="Attendance record not found" description="The requested attendance record is unavailable." actions={[{ href: "/attendance", label: "Back to Attendance" }]} /></main>;
   }

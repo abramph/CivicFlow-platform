@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import { requirePtaAccess } from "@/lib/labs/pta/guard";
 import { computeReadiness, getOrgReadinessFacts, getTransitionDetail, updateTransition } from "@/lib/labs/pta/transitions";
 import { parseJsonBody, z } from "@/lib/validation";
@@ -7,11 +8,11 @@ import { parseJsonBody, z } from "@/lib/validation";
  * readiness report (§12's "78% — completed / missing"). */
 export async function GET(_request: Request, { params }: { params: Promise<{ transitionId: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePtaAccess("pta:board:view");
+    const { organizationId, can } = await requirePtaAccess("pta:board:view");
     const { transitionId } = await params;
     const transition = await getTransitionDetail(organizationId, transitionId);
     const readiness = computeReadiness(transition, await getOrgReadinessFacts(organizationId));
-    return Response.json({ ok: true, data: { transition, readiness } });
+    return Response.json({ ok: true, data: can("pta:board:manage") ? { transition, readiness } : withoutPrivateNotes({ transition, readiness }, can) });
   });
 }
 

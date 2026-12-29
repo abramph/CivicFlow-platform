@@ -24,13 +24,13 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-import { GET } from "@/app/api/meetings/[id]/attendance/export/route";
+import { POST } from "@/app/api/meetings/[id]/attendance/export/route";
 
 function ctx(id: string) {
   return { params: Promise.resolve({ id }) };
 }
 
-describe("GET /api/meetings/[id]/attendance/export", () => {
+describe("POST /api/meetings/[id]/attendance/export", () => {
   beforeEach(() => {
     requirePermission.mockReset();
     findFirstMeeting.mockReset();
@@ -38,21 +38,21 @@ describe("GET /api/meetings/[id]/attendance/export", () => {
     createAuditEvent.mockClear();
   });
 
-  it("uses the same permission as the roster (attendance:read)", async () => {
+  it("needs the permission to keep the attendance (attendance:write)", async () => {
     requirePermission.mockResolvedValueOnce({ session: { userId: "u1", userEmail: "a@b.com" }, organizationId: "org-a" });
     findFirstMeeting.mockResolvedValueOnce({ id: "m1", title: "Board Meeting" });
     findManyAttendanceRecord.mockResolvedValueOnce([]);
 
-    await GET(new Request("https://portal.test"), ctx("m1"));
+    await POST(new Request("https://portal.test"), ctx("m1"));
 
-    expect(requirePermission).toHaveBeenCalledWith("attendance:read", "throw");
+    expect(requirePermission).toHaveBeenCalledWith("attendance:write", "throw");
   });
 
   it("scopes to the requesting organization — a meeting from another org 404s, never leaking existence", async () => {
     requirePermission.mockResolvedValueOnce({ session: { userId: "u1", userEmail: "a@b.com" }, organizationId: "org-a" });
     findFirstMeeting.mockResolvedValueOnce(null); // findFirst itself is already scoped by organizationId in the where clause
 
-    const response = await GET(new Request("https://portal.test"), ctx("meeting-belongs-to-org-b"));
+    const response = await POST(new Request("https://portal.test"), ctx("meeting-belongs-to-org-b"));
 
     expect(response.status).toBe(404);
     expect(findFirstMeeting).toHaveBeenCalledWith(
@@ -75,7 +75,7 @@ describe("GET /api/meetings/[id]/attendance/export", () => {
       },
     ]);
 
-    const response = await GET(new Request("https://portal.test"), ctx("m1"));
+    const response = await POST(new Request("https://portal.test"), ctx("m1"));
     const csv = await response.text();
 
     expect(csv).toContain("'=cmd");
@@ -102,7 +102,7 @@ describe("GET /api/meetings/[id]/attendance/export", () => {
       },
     ]);
 
-    const response = await GET(new Request("https://portal.test"), ctx("m1"));
+    const response = await POST(new Request("https://portal.test"), ctx("m1"));
     const csv = await response.text();
 
     expect(csv).toContain('"Doe, Jr."');

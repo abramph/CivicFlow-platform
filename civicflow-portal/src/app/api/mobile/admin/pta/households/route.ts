@@ -1,4 +1,5 @@
 import { withApiErrorHandling } from "@/lib/api-route";
+import { withoutPrivateNotes } from "@/lib/member-visibility";
 import { requireMobilePtaHouseholdsPermission } from "@/lib/mobile-admin-pta";
 import { requireRateLimit } from "@/lib/rate-limit";
 import { ValidationError, parseJsonBody, z } from "@/lib/validation";
@@ -28,7 +29,7 @@ export async function GET(request: Request) {
     const organizationId = searchParams.get("organizationId");
     if (!organizationId) throw new ValidationError("organizationId is required");
 
-    await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_DIRECTORY_READ);
+    const { can } = await requireMobilePtaHouseholdsPermission(request, organizationId, PERMISSIONS.PTA_DIRECTORY_READ);
 
     const households = await listPtaHouseholds(organizationId, {
       schoolYear: searchParams.get("schoolYear") ?? undefined,
@@ -36,7 +37,7 @@ export async function GET(request: Request) {
       search: searchParams.get("search") ?? undefined,
     });
 
-    return Response.json({ ok: true, data: households });
+    return Response.json({ ok: true, data: withoutPrivateNotes(households, can) });
   });
 }
 

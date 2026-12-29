@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
@@ -59,7 +58,7 @@ export default async function ExpenditureDetailPage({ params }: { params: Promis
           <StatCard label="Event" value={row.event?.title ?? "No event"} />
           <StatCard label="Committee" value={describeCommitteeAttribution(row).display} helper={describeCommitteeAttribution(row).helper} />
         </div>
-        {row.receiptUrl ? <p className="mt-4 text-sm"><Link href={row.receiptUrl} className="font-semibold text-emerald-700 hover:underline">View receipt</Link></p> : null}
+        {row.receiptUrl ? <p className="mt-4 text-sm"><a href={row.receiptUrl} className="font-semibold text-emerald-700 hover:underline">View receipt</a></p> : null}
         {row.notes ? <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4"><p className="text-sm font-medium text-slate-950">Notes</p><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-800">{row.notes}</p></div> : null}
       </SectionCard>
       <SectionCard title="Receipt and Supporting Files" description="Upload private receipt images, invoices, approvals, or other expenditure support.">

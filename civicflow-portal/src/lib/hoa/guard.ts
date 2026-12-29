@@ -37,9 +37,9 @@ export async function checkHoaCapabilityAvailable(organizationId: string): Promi
 }
 
 async function requireHoaAccess(permission: Permission) {
-  const { organizationId, session, role } = await requirePermission(permission, "throw");
+  const { organizationId, session, role, can } = await requirePermission(permission, "throw");
   await requireHoaCapability(organizationId);
-  return { organizationId, session, role };
+  return { organizationId, session, role, can };
 }
 
 /** The composed guard every officer-facing property-read route/page must

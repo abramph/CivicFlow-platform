@@ -1,5 +1,6 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { PERSONAL_MEMBER_FIELDS, seesPersonalDetails } from "@/lib/member-visibility";
 import { createAuditEvent } from "@/lib/audit";
 import { parseJsonBody } from "@/lib/validation";
 import { prisma } from "@/lib/prisma";
@@ -8,9 +9,10 @@ import { createMember, createMemberSchema } from "@/lib/member-mutations";
 
 export async function GET() {
   return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("members:read", "throw");
+    const { session, organizationId, can } = await requirePermission("members:read", "throw");
 
     const rows = await prisma.orgMember.findMany({
+      omit: seesPersonalDetails(can) ? {} : PERSONAL_MEMBER_FIELDS,
       where: { organizationId },
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
       take: 200,

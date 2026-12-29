@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { clientAddressFromHeaders, countSignInAttempt, countSignInAttemptFromAddress, TooManyAttemptsError } from "@/lib/auth-throttle";
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
@@ -7,6 +8,7 @@ import { inPasswordTurn } from "@/lib/one-at-a-time";
 import { prisma } from "@/lib/prisma";
 import { getEffectivePermissions } from "@/lib/role-permissions";
 import { resolveActiveOrganization, getUserOrgMemberships } from "@/lib/org-context";
+import { sessionSecret } from "@/lib/session-secret";
 import { getPlatformAccessForUser } from "@/lib/platform-access";
 import { resolveImpersonationOverlay } from "@/lib/impersonation";
 import { resolveEffectiveVertical } from "@/lib/organization-experience";
@@ -19,6 +21,16 @@ import { resolveEffectiveVertical } from "@/lib/organization-experience";
  * impersonated session is indistinguishable from that user's own real
  * session to every downstream permission check.
  */
+/**
+ * Ties a sign-in to the password it was made with, so that a password reset
+ * ends every browser session, as it already ends the phone sessions. A cookie
+ * without it (from before this existed) has to sign in once more. Step 3's
+ * session versions will replace this.
+ */
+export function passwordMark(passwordHash: string): string {
+  return createHash("sha256").update(`session:${passwordHash}`).digest("base64url").slice(0, 22);
+}
+
 async function resolveSessionIdentity(userId: string) {
   const [active, organizations, user, platformAccess] = await Promise.all([
     resolveActiveOrganization(userId),
@@ -59,6 +71,7 @@ async function resolveSessionIdentity(userId: string) {
 }
 
 export const authOptions: NextAuthOptions = {
+  secret: sessionSecret(),
   session: {
     strategy: "jwt",
   },
@@ -131,6 +144,7 @@ export const authOptions: NextAuthOptions = {
           id:             user.id,
           email:          user.email,
           displayName:    user.displayName,
+          passwordMark:   passwordMark(user.passwordHash),
           organizationId: activeOrg?.organizationId ?? null,
           role:           activeOrg?.role           ?? null,
         };
@@ -174,6 +188,7 @@ export const authOptions: NextAuthOptions = {
           id:             user.id,
           email:          user.email,
           displayName:    user.displayName,
+          passwordMark:   passwordMark(user.passwordHash),
           organizationId: activeOrg?.organizationId ?? null,
           role:           activeOrg?.role           ?? null,
         };
@@ -189,6 +204,7 @@ export const authOptions: NextAuthOptions = {
           mfaTokenId?: string;
           organizationId?: string | null;
           role?: string | null;
+          passwordMark?: string;
         };
 
         if (u.mfaPending) {
@@ -215,6 +231,7 @@ export const authOptions: NextAuthOptions = {
           token.userEmail      = user.email ?? "";
           token.organizationId = u.organizationId ?? null;
           token.role           = u.role as typeof token.role ?? null;
+          token.passwordMark   = u.passwordMark;
         }
       }
       return token;
@@ -248,6 +265,9 @@ export const authOptions: NextAuthOptions = {
         // property that keeps this safe.
         const overlay = await resolveImpersonationOverlay(realUserId);
         const effectiveUserId = overlay?.targetUserId ?? realUserId;
+        // Always the real person's password, also while they act as a member.
+        const signedInAs = await prisma.user.findUnique({ where: { id: realUserId }, select: { passwordHash: true } });
+        const current = !!signedInAs && token.passwordMark === passwordMark(signedInAs.passwordHash);
         const identity = await resolveSessionIdentity(effectiveUserId);
 
         // Account deletion: resolveSessionIdentity returns a null user for
@@ -256,7 +276,8 @@ export const authOptions: NextAuthOptions = {
         // just organizationId/permissions, so a stale JWT for a deleted
         // account can't be used as a bare "I'm logged in" identity by any
         // endpoint that only checks session.userId.
-        if (!identity.user) {
+        // The same for a sign-in made with a password that was changed since.
+        if (!identity.user || !current) {
           session.userId = undefined;
           session.userEmail = undefined;
           session.organizationId = null;

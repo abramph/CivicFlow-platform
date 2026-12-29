@@ -2,6 +2,7 @@ import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { createAuditEvent } from "@/lib/audit";
 import { createMemberTimelineEvent } from "@/lib/member-timeline";
+import { visibleTimeline } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 import { momentText, parseJsonBody, z } from "@/lib/validation";
 import { momentFromInput } from "@/lib/calendar-dates";
@@ -15,14 +16,14 @@ const manualTimelineSchema = z.object({
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePermission("members:read", "throw");
+    const { organizationId, can } = await requirePermission("members:read", "throw");
     const { id } = await params;
     const rows = await prisma.memberTimelineEvent.findMany({
       where: { organizationId, memberId: id },
       orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
       take: 200,
     });
-    return Response.json({ ok: true, data: rows });
+    return Response.json({ ok: true, data: visibleTimeline(rows, can) });
   });
 }
 

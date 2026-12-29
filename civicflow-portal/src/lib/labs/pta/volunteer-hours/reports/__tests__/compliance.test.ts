@@ -167,7 +167,7 @@ describe("buildComplianceReportData — Report D", () => {
     expect(notMet.rows).toHaveLength(0);
     const exempt = await buildComplianceReportData("org-1", { ...filters, complianceFilter: "EXEMPT" }, "Officer Jones");
     expect(exempt.rows).toHaveLength(1);
-    expect(exempt.rows[0].exemptionOrAdjustmentIndicator).toBe("Approved exemption");
+    expect(exempt.rows[0].exemptionOrAdjustmentIndicator).toBe("Exempt Full");
   });
 
   it("COMPLIANCE_COLUMNS.getValue reads the exact fields present on the row", async () => {

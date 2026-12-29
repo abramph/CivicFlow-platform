@@ -99,11 +99,11 @@ describe("permissionForVolunteerReportType", () => {
     expect(permissionForVolunteerReportType("PTA_VOLUNTEER_FINANCIAL")).toBe("pta:volunteer-financial-reports:view");
   });
 
-  it("gates every other report behind the general reports permission", async () => {
+  it("gates every other report file behind the permission to export", async () => {
     const { permissionForVolunteerReportType, VOLUNTEER_REPORT_TYPES } = await import("../dispatch");
     for (const type of VOLUNTEER_REPORT_TYPES) {
       if (type === "PTA_VOLUNTEER_FINANCIAL") continue;
-      expect(permissionForVolunteerReportType(type)).toBe("pta:volunteer-reports:view");
+      expect(permissionForVolunteerReportType(type)).toBe("pta:volunteer-reports:export");
     }
   });
 });

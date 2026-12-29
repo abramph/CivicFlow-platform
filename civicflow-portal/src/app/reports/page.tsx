@@ -1,10 +1,13 @@
 import Link from "next/link";
 import { requirePermission } from "@/lib/auth-guards";
+import { isVolunteerReportType } from "@/lib/labs/pta/volunteer-hours/reports/dispatch";
+import { listedReportTypes } from "@/lib/reports/stored-reports";
 import { prisma } from "@/lib/prisma";
 import { PageHeader, SectionCard, StatCard } from "@/components/app/PageChrome";
 import { ReportsManager } from "@/components/forms/ReportsManager";
 import { buildReport, isReportType, parseReportDate, reportRangeText, reportTitle, MAX_REPORT_ROWS } from "@/lib/reports/report-builder";
 import { formatDateTime, formatMomentDate } from "@/lib/formatting";
+import { REPORT_DENIED, allowedReportFilters, canSeeReport, reportFileRefusal, limitReport } from "@/lib/reports/report-access";
 import { getOrganizationTimeZone } from "@/lib/organization-time";
 import { getOrganizationEntitlements } from "@/lib/plan-gate";
 import { getVerticalTerminology } from "@/lib/vertical-terminology";
@@ -62,7 +65,7 @@ export default async function ReportsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { organizationId, can, session } = await requirePermission("reports:read");
+  const { organizationId, role, can, session } = await requirePermission("reports:read");
   const terminology = getVerticalTerminology(session.primaryVertical ?? "COMMUNITY");
   const canExport = can("reports:export");
   const canSend = can("reports:export") && can("communications:write");
@@ -72,16 +75,17 @@ export default async function ReportsPage({
   const startDate = getValue(resolvedSearchParams.startDate);
   const endDate = getValue(resolvedSearchParams.endDate);
 
+  const listed = await listedReportTypes(organizationId, can);
   const [rows, members, categories, campaigns, events, meetings, previewReport, entitlements, activeCount, delinquentCount, inactiveCount, terminatedCount] = await Promise.all([
     prisma.reportExport.findMany({
-      where: { organizationId },
+      where: { organizationId, reportType: { in: listed } },
       orderBy: [{ createdAt: "desc" }],
       take: 100,
     }),
     prisma.orgMember.findMany({
       where: { organizationId },
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
-      select: { id: true, firstName: true, lastName: true, preferredName: true, email: true },
+      select: { id: true, firstName: true, lastName: true, preferredName: true, email: canSend },
       take: 5000,
     }),
     prisma.category.findMany({
@@ -107,15 +111,15 @@ export default async function ReportsPage({
       select: { id: true, title: true, meetingDate: true },
       take: 500,
     }),
-    isReportType(reportType)
+    isReportType(reportType) && canSeeReport(reportType, can)
       ? buildReport({
           organizationId,
           reportType,
           startDate,
           endDate,
-          filters: reportFilters(resolvedSearchParams),
+          filters: allowedReportFilters(reportFilters(resolvedSearchParams), can),
           limit: 50,
-        }).catch((error) => ({
+        }).then((report) => limitReport(report, can)).catch((error) => ({
           title: "Report preview error",
           columns: ["Error"],
           rows: [{ Error: error instanceof Error ? error.message : "Unable to build report preview." }],
@@ -207,10 +211,14 @@ export default async function ReportsPage({
       <SectionCard title="Generate, Export, or Send" description="Report output is generated from organization-scoped data and preserves the selected filters.">
         <ReportsManager
           rows={rows.map((row) => ({
-            ...row,
+            id: row.id,
+            reportType: row.reportType,
+            outputFormat: row.outputFormat,
+            status: row.status,
+            errorMessage: row.errorMessage,
             requestedAt: row.requestedAt.toISOString(),
             completedAt: row.completedAt?.toISOString() ?? null,
-            attachmentId: attachmentByReportId.get(row.id)?.id ?? null,
+            attachmentId: canExport && !isVolunteerReportType(row.reportType) && !reportFileRefusal(row.reportType, role, can) ? (attachmentByReportId.get(row.id)?.id ?? null) : null,
           }))}
           members={members.map((member) => ({
             id: member.id,
@@ -226,6 +234,10 @@ export default async function ReportsPage({
           pdfExportEnabled={entitlements.features.pdfExport}
         />
       </SectionCard>
+
+      {isReportType(reportType) && !canSeeReport(reportType, can) ? (
+        <SectionCard title="Preview" description={REPORT_DENIED}>{null}</SectionCard>
+      ) : null}
 
       {previewReport ? (
         <SectionCard title="Preview" description={`${previewReport.title} generated ${formatDateTime(previewReport.metadata.generatedAt, timeZone)}. ${reportRangeText(previewReport)}. Showing up to 50 rows; the totals count all of them.`}>

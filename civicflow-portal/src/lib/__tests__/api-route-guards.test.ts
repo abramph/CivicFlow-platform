@@ -39,7 +39,7 @@ const PUBLIC: Record<string, string> = {
   "store/checkout": "buying the desktop app",
 };
 
-const CHECK = /\b(?:require(?!RateLimit|Env\b|AbsoluteHttpUrl|PlanFeature)[A-Z]\w*|validateCronSecret|validateReportExportCronSecret|getServerSession|constructEvent|verifyTwilioWebhookRequest|listMy(?:ResidentPropertyIds|ArchitecturalRequests|UnionCases))\(/;
+const CHECK = /\b(?:auditedExport|require(?!RateLimit|Env\b|AbsoluteHttpUrl|PlanFeature)[A-Z]\w*|validateCronSecret|validateReportExportCronSecret|getServerSession|constructEvent|verifyTwilioWebhookRequest|listMy(?:ResidentPropertyIds|ArchitecturalRequests|UnionCases))\(/;
 
 function routes(directory = API): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>

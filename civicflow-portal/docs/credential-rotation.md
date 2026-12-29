@@ -65,8 +65,8 @@ DigitalOcean Managed PostgreSQL connection string, including the `doadmin` passw
 ### Auth session signing (`NEXTAUTH_SECRET`)
 
 This is the most disruptive rotation — changing it invalidates **every** existing session and MFA
-challenge token immediately (next-auth signs/verifies all JWTs with this single secret; there is no
-dual-key/overlap support).
+challenge token immediately (browser sessions are signed with one key made from this secret, see
+`src/lib/session-secret.ts`; there is no dual-key/overlap support).
 
 1. Generate a new value (`openssl rand -base64 32` or equivalent).
 2. Update `NEXTAUTH_SECRET` in the app spec and redeploy.

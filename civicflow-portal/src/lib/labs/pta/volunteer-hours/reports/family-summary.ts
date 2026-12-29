@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { getVolunteerRequirementPeriod } from "../periods";
-import { buildHouseholdReportContexts, buildReportInfo, emptySummaryTotals, STANDARD_CALCULATION_NOTES } from "./shared";
+import { buildHouseholdReportContexts, buildReportInfo, emptySummaryTotals, exceptionLabel, STANDARD_CALCULATION_NOTES } from "./shared";
 import type { ReportColumn } from "./xlsx-builder";
 import type { ReportData, VolunteerReportFilters } from "./types";
 
@@ -163,7 +163,7 @@ export async function buildFamilySummaryReportData(
       outstandingBalanceCents: includeFinancials ? outstandingAssessmentCents : undefined,
       paymentStatus: outstandingAssessmentCents > 0 ? "Balance due" : assessmentAmountCents > 0 ? "Paid in full" : "No assessment",
       lastVolunteerDate: lastVerified?.effectiveDate ?? null,
-      noteOrExceptionIndicator: ctx.requirement.reason,
+      noteOrExceptionIndicator: exceptionLabel(ctx.requirement.assignmentType),
     });
   }
 

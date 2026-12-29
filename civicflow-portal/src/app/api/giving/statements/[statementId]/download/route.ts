@@ -1,6 +1,8 @@
+import { getServerSession } from "next-auth";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { authOptions } from "@/lib/authOptions";
 import { getMemberWebSession } from "@/lib/member-web-session";
-import { requirePermission } from "@/lib/auth-guards";
+import { requirePermission, UnauthenticatedError } from "@/lib/auth-guards";
 import { prisma } from "@/lib/prisma";
 import { getSignedObjectUrl } from "@/lib/storage";
 import { createAuditEvent } from "@/lib/audit";
@@ -12,6 +14,8 @@ import { assertOrganizationAccess } from "@/lib/subscription-gate";
 export async function GET(_request: Request, { params }: { params: Promise<{ statementId: string }> }) {
   return withApiErrorHandling(async () => {
     const { statementId } = await params;
+    // Before looking anything up: a stranger must not learn which statements exist.
+    if (!(await getServerSession(authOptions))?.userId) throw new UnauthenticatedError();
     const statement = await prisma.contributionStatement.findUnique({ where: { id: statementId } });
     if (!statement) return Response.json({ ok: false, error: "Statement not found." }, { status: 404 });
 

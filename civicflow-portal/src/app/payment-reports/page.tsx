@@ -97,9 +97,9 @@ export default async function PaymentReportsPage({
                   <td className="px-4 py-3 max-w-xs truncate">{report.note || "-"}</td>
                   <td className="px-4 py-3">
                     {report.receiptAttachment ? (
-                      <Link href={`/api/attachments/${report.receiptAttachment.id}/download`} className="text-emerald-700 hover:underline">
+                      <a href={`/api/attachments/${report.receiptAttachment.id}/download`} className="text-emerald-700 hover:underline">
                         View
-                      </Link>
+                      </a>
                     ) : (
                       "-"
                     )}

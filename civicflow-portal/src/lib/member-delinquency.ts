@@ -50,6 +50,8 @@ export async function evaluateMemberDelinquency(
       delinquentSince,
       lastDuesEvaluationAt: asOfDate,
     },
+    // This goes back to whoever generates dues, and into the audit log: never the whole record.
+    select: { id: true, isDelinquent: true, delinquentSince: true },
   });
 
   if (member.isDelinquent !== shouldBeDelinquent) {

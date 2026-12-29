@@ -42,7 +42,7 @@ Any route calling `requirePlanFeature`/`requireMemberSlot`/`requireSeatSlot` mus
 | Feature | Enforced at | Notes |
 |---|---|---|
 | `emailCampaigns` | `POST /api/communications/campaigns` (creation, EMAIL/EMAIL_AND_SMS channel only) and inside `sendCommunicationCampaign()` (every send path: the "Send Now" checkbox, the manual send button, and the cron/worker) | SMS remains its own separate add-on gate (`getSmsEntitlement`) — unrelated to this flag. `INTERNAL_LOG_ONLY` campaigns are never gated. |
-| `pdfExport` | `GET /api/reports/export` (`format=pdf`), `POST /api/reports/send` (`includeAttachment && format==="pdf"`), `GET /api/members/export` (`format=pdf`) | CSV/XLSX are not flag-gated on any plan — only the PDF output format is a paid feature. Contribution receipts (`generateAndStoreReceiptPdf`) are never gated — they're a legal record, not a "report." |
+| `pdfExport` | `GET /api/reports/export` (`format=pdf`), `POST /api/reports/send` (`includeAttachment && format==="pdf"`), `POST /api/members/export` (`format=pdf`) | CSV/XLSX are not flag-gated on any plan — only the PDF output format is a paid feature. Contribution receipts (`generateAndStoreReceiptPdf`) are never gated — they're a legal record, not a "report." |
 | `advancedReports` | **Not enforced — see below.** | |
 | `apiAccess` | **Not enforced — see below.** | |
 

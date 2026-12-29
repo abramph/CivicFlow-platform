@@ -78,6 +78,7 @@ whole app should genuinely refuse to start without them.
 
 | Variable | Purpose | Behavior if unset |
 | --- | --- | --- |
+| `DATABASE_CONNECTION_LIMIT` | How many database connections one copy of the app may open: a whole number from 2 to 10 | 8. A wrong value also means 8: the app starts, and writes `database_connection_limit_problem` to the log. Every start writes `database_connection_limit` with the limit in use, never the address. Check that line after every deployment |
 | `ENABLE_EMAIL_SEND` | Must be `"1"` or `"true"` to actually send email | Emails silently no-op (`skipped: true`) — safe for non-production environments |
 | `STRIPE_PRICE_ESSENTIAL_MONTHLY`, `STRIPE_PRICE_ELITE_MONTHLY` | Stripe Price IDs for plan checkout (see [Stripe setup](./stripe-setup.md)) | Checkout for that plan fails with a clear error |
 | `MOBILE_JWT_SECRET` | Mobile app bearer-token signing secret | Any mobile auth route throws its own explicit error, rather than breaking unrelated requests |

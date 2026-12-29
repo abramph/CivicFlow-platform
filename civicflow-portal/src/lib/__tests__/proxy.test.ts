@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { encode } from "next-auth/jwt";
 import { NextRequest } from "next/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { sessionSecret } from "@/lib/session-secret";
 import { proxy } from "@/proxy";
 
 /**
@@ -27,7 +28,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 async function visit(path: string, options: { token?: Record<string, unknown>; headers?: Record<string, string> } = {}) {
   const headers = new Headers({ host: "app.test", "x-forwarded-proto": "https", ...options.headers });
-  if (options.token) headers.set("cookie", `__Secure-next-auth.session-token=${await encode({ token: options.token, secret: SECRET })}`);
+  if (options.token) headers.set("cookie", `__Secure-next-auth.session-token=${await encode({ token: options.token, secret: sessionSecret()! })}`);
   return proxy(new NextRequest(`https://app.test${path}`, { headers }));
 }
 const goesTo = (response: Response) => {
@@ -98,7 +99,7 @@ describe("signed-out visitors", () => {
 
   it("are not signed in by a cookie signed with another key, an expired one, or a broken header", async () => {
     const forged = await encode({ token: { userId: "u1" }, secret: "another-secret" });
-    const old = await encode({ token: { userId: "u1" }, secret: SECRET, maxAge: -60 });
+    const old = await encode({ token: { userId: "u1" }, secret: sessionSecret()!, maxAge: -60 });
     for (const value of [forged, old, "garbage"]) {
       expect(goesTo(await visit("/members", { headers: { cookie: `__Secure-next-auth.session-token=${value}` } }))).toBe("/login");
     }
@@ -135,6 +136,17 @@ describe("every response", () => {
       expect(response.headers.get("cache-control")).toContain("no-store");
     }
     expect(numbers.size).toBe(4);
+  });
+
+  it("gives a browser that loads ahead nothing from the API, so no file is made and no export recorded", async () => {
+    for (const headers of [{ "sec-purpose": "prefetch" }, { "sec-purpose": "prefetch;prerender" }, { purpose: "prefetch" }] as Record<string, string>[]) {
+      const response = await visit("/api/reports/export", { token: { userId: "u1" }, headers });
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+    }
+    expect((await visit("/api/reports/export", { token: { userId: "u1" } })).status).toBe(200);
+    // A page the browser prepares in advance still gets its own data.
+    expect((await visit("/api/members", { token: { userId: "u1" }, headers: { "sec-purpose": "prefetch;prerender", "sec-fetch-mode": "cors" } })).status).toBe(200);
   });
 
   it("ignores a script number the visitor tries to choose", async () => {

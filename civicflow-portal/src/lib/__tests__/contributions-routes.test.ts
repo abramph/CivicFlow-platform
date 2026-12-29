@@ -5,6 +5,7 @@ vi.mock("@/lib/auth-guards", async (importOriginal) => {
   return {
     ...actual,
     requirePermission: vi.fn().mockResolvedValue({
+      can: () => true,
       session: { userId: "staff-1", userEmail: "staff@org-a.example.com" },
       organizationId: "org-a",
       role: "ORG_ADMIN",

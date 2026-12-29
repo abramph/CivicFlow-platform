@@ -23,6 +23,9 @@ vi.mock("@/lib/mobile-admin", () => ({
   requireMobileAdminAccess: (...args: unknown[]) => requireMobileAdminAccess(...args),
 }));
 
+const getEffectivePermissions = vi.fn();
+vi.mock("@/lib/role-permissions", () => ({ getEffectivePermissions: (...a: unknown[]) => getEffectivePermissions(...a) }));
+
 const resolveCommunicationRecipients = vi.fn();
 vi.mock("@/lib/communication-campaigns", () => ({
   resolveCommunicationRecipients: (...a: unknown[]) => resolveCommunicationRecipients(...a),
@@ -44,6 +47,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   requireMobileAuth.mockResolvedValue({ userId: "user-1", email: "officer@example.com" });
   requireMobileAdminAccess.mockResolvedValue({ available: true, role: "STAFF", adminCapabilities: ["manageCommunications"] });
+  getEffectivePermissions.mockResolvedValue(["communications:write"]);
   resolveCommunicationRecipients.mockResolvedValue([{ id: "m1" }, { id: "m2" }, { id: "m3" }]);
 });
 
@@ -62,6 +66,14 @@ describe("POST /api/mobile/admin/campaigns/preview-recipients", () => {
 
     expect(res.status).toBe(403);
     expect(resolveCommunicationRecipients).not.toHaveBeenCalled();
+  });
+
+  it("refuses to count people chosen by age for somebody who may not see it, and allows it to whoever keeps the records", async () => {
+    const body = { organizationId: "org-a", recipientFilter: { selector: "member_filters", memberFilters: { ageMin: "60" } }, channel: "EMAIL" };
+    expect((await POST(request(body))).status).toBe(403);
+    expect(resolveCommunicationRecipients).not.toHaveBeenCalled();
+    getEffectivePermissions.mockResolvedValue(["communications:write", "members:write"]);
+    expect((await POST(request(body))).status).toBe(200);
   });
 
   it("resolves capability for the organization the request names — no cross-org preview", async () => {

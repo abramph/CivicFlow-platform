@@ -1,5 +1,6 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { visibleAuditEvent } from "@/lib/member-visibility";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -10,7 +11,7 @@ import { prisma } from "@/lib/prisma";
  */
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   return withApiErrorHandling(async () => {
-    const { organizationId } = await requirePermission("attendance:read", "throw");
+    const { organizationId, can } = await requirePermission("attendance:read", "throw");
     const { id } = await params;
 
     const [sessions, records] = await Promise.all([
@@ -29,6 +30,6 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       take: 200,
     });
 
-    return Response.json({ ok: true, data: events });
+    return Response.json({ ok: true, data: events.map((event) => visibleAuditEvent(event, can)) });
   });
 }

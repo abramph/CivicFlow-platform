@@ -49,6 +49,13 @@ export const PERMISSIONS = {
   // for HOA Violations and Architectural Requests.
   MEMBERS_TERMINATE: "members:terminate",
 
+  // Birth date, gender, emergency contact, officers' notes and the reason
+  // for a change of standing (see src/lib/member-visibility.ts). Looking a
+  // member up (MEMBERS_READ) doesn't include them; maintaining the records
+  // (MEMBERS_WRITE) does. No finance or read-only role has this by default:
+  // an owner gives it to a role under Settings, Roles.
+  MEMBERS_PERSONAL_READ: "members:personal:read",
+
   // Dues
   DUES_READ:  "dues:read",
   DUES_WRITE: "dues:write",
@@ -429,6 +436,7 @@ export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
 const ORG_OWNER_PERMISSIONS: Permission[] = [
   PERMISSIONS.MEMBERS_READ,
   PERMISSIONS.MEMBERS_WRITE,
+  PERMISSIONS.MEMBERS_PERSONAL_READ,
   PERMISSIONS.MEMBERS_DELETE,
   PERMISSIONS.MEMBERS_TERMINATE,
   PERMISSIONS.DUES_READ,
@@ -581,6 +589,7 @@ const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   ORG_ADMIN: [
     PERMISSIONS.MEMBERS_READ,
     PERMISSIONS.MEMBERS_WRITE,
+    PERMISSIONS.MEMBERS_PERSONAL_READ,
     PERMISSIONS.MEMBERS_TERMINATE,
     PERMISSIONS.DUES_READ,
     PERMISSIONS.DUES_WRITE,
@@ -821,6 +830,7 @@ const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   STAFF: [
     PERMISSIONS.MEMBERS_READ,
     PERMISSIONS.MEMBERS_WRITE,
+    PERMISSIONS.MEMBERS_PERSONAL_READ,
     // Groups are operational, not financial — view only; managing groups
     // and rosters stays ORG_ADMIN+ (leaders act through their own
     // leadership row, not this bundle).

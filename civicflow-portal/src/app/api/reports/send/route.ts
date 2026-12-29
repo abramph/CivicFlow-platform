@@ -3,28 +3,14 @@ import { z } from "zod";
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
 import { requirePlanFeature } from "@/lib/plan-gate";
+import { PERSONAL_CHOICE_DENIED, choosesByPersonalDetails, reportFileRefusal, limitReport } from "@/lib/reports/report-access";
 import { prisma } from "@/lib/prisma";
-import { buildReport, isReportType, validateReportDateRange, type ReportType } from "@/lib/reports/report-builder";
+import { buildReport, isReportType, validateReportDateRange } from "@/lib/reports/report-builder";
 import { exportReport, reportContentType, reportFileName } from "@/lib/reports/exporters";
 import { sendReportEmail, type ReportRecipientMode } from "@/lib/reports/email-report";
 
 const recipientModes = ["all_active", "filtered_members", "category", "location", "delinquent", "event_attendees", "meeting_attendees", "manual", "external"] as const;
 const formats = ["csv", "xlsx", "pdf"] as const;
-const financialReportTypes = new Set<ReportType>([
-  "GENERAL_FINANCIAL",
-  "CONTRIBUTIONS",
-  "CAMPAIGNS",
-  "EVENTS",
-  "MONTHLY_DUES_COLLECTION",
-  "OUTSTANDING_DUES",
-  "FULL_YEAR_DUES_PAID",
-  "DELINQUENT_MEMBERS",
-  "EXPENDITURES",
-  "PAYMENT_RECONCILIATION",
-  // Shows Outstanding Dues per member, same as DELINQUENT_MEMBERS above.
-  "DELINQUENT_MEMBER_ROSTER",
-]);
-const financialRoles = new Set(["SUPER_ADMIN", "ORG_OWNER", "ORG_ADMIN", "FINANCE"]);
 
 const sendReportSchema = z.object({
   reportType: z.string(),
@@ -44,7 +30,7 @@ const sendReportSchema = z.object({
 
 export async function POST(request: Request) {
   return withApiErrorHandling(async () => {
-    const { session, organizationId, role } = await requirePermission("reports:export", "throw");
+    const { session, organizationId, role, can } = await requirePermission("reports:export", "throw");
     await requirePermission("communications:write", "throw");
     const payload = sendReportSchema.safeParse(await readJson(request));
     if (!payload.success) {
@@ -57,9 +43,8 @@ export async function POST(request: Request) {
     }
     const dateValidation = validateReportDateRange(input.startDate, input.endDate);
     if (dateValidation.error) return Response.json({ error: dateValidation.error }, { status: 400 });
-    if (financialReportTypes.has(input.reportType) && !financialRoles.has(role)) {
-      return Response.json({ error: "Financial report sends require a finance or administrator role." }, { status: 403 });
-    }
+    const refusal = reportFileRefusal(input.reportType, role, can) ?? (choosesByPersonalDetails(input.filters, can) ? PERSONAL_CHOICE_DENIED : null);
+    if (refusal) return Response.json({ error: refusal }, { status: 403 });
     if (input.recipientMode === "external" && !input.externalEmail) {
       return Response.json({ error: "External recipient email is required." }, { status: 400 });
     }
@@ -74,13 +59,13 @@ export async function POST(request: Request) {
       where: { id: organizationId },
       select: { name: true },
     });
-    const report = await buildReport({
+    const report = limitReport(await buildReport({
       organizationId,
       reportType: input.reportType,
       startDate: input.startDate,
       endDate: input.endDate,
       filters: input.filters,
-    });
+    }), can);
     const attachmentBuffer = input.includeAttachment
       ? await exportReport(report, input.format, organization?.name ?? "Unestra")
       : null;

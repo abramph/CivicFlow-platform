@@ -28,7 +28,7 @@ interface RouteFile {
 
 /** A call that establishes who the caller is, or verifies a signature or a secret. */
 const OWN_CHECK =
-  /\b(?:getServerSession|getToken|requireAuth|requireOrganization|requirePermission|requireRole|requireAnyPermission|require(?!RateLimit\b)[A-Z]\w*|get\w*(?:Gate|WebSession)\w*|authorize[A-Z]\w*|validateCronSecret|verifyTwilioWebhookRequest|constructEvent\w*)\s*\(/;
+  /\b(?:auditedExport|getServerSession|getToken|requireAuth|requireOrganization|requirePermission|requireRole|requireAnyPermission|require(?!RateLimit\b)[A-Z]\w*|get\w*(?:Gate|WebSession)\w*|authorize[A-Z]\w*|validateCronSecret|verifyTwilioWebhookRequest|constructEvent\w*)\s*\(/;
 
 function toUrl(file: string): string {
   const rel = path.relative(APP_DIR, file).split(path.sep).slice(0, -1);

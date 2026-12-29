@@ -1,5 +1,6 @@
 import { requirePermission } from "@/lib/auth-guards";
 import { withApiErrorHandling } from "@/lib/api-route";
+import { memberInclude } from "@/lib/member-visibility";
 import { createAuditEvent } from "@/lib/audit";
 import { parseJsonBody } from "@/lib/validation";
 import { prisma } from "@/lib/prisma";
@@ -8,12 +9,12 @@ import { createContribution, createContributionSchema } from "@/lib/contribution
 
 export async function GET() {
   return withApiErrorHandling(async () => {
-    const { session, organizationId } = await requirePermission("contributions:read", "throw");
+    const { session, organizationId, can } = await requirePermission("contributions:read", "throw");
 
     const rows = await prisma.contribution.findMany({
       where: { organizationId },
       orderBy: [{ contributionDate: "desc" }, { createdAt: "desc" }],
-      include: { member: true, campaign: true, event: true },
+      include: { member: memberInclude(can), campaign: true, event: true },
       take: 200,
     });
 

@@ -10,6 +10,9 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+const getServerSession = vi.fn();
+vi.mock("next-auth", () => ({ getServerSession: () => getServerSession() }));
+
 const getMemberWebSession = vi.fn();
 vi.mock("@/lib/member-web-session", () => ({
   getMemberWebSession: (...args: unknown[]) => getMemberWebSession(...args),
@@ -67,6 +70,7 @@ function buildRequest() {
 
 describe("GET /api/giving/statements/[statementId]/download — E2E-1 finding: member self-service path bypassed the billing gate", () => {
   beforeEach(() => {
+    getServerSession.mockReset().mockResolvedValue({ userId: "user-1" });
     findUniqueStatement.mockReset().mockResolvedValue(statement);
     getMemberWebSession.mockReset().mockResolvedValue(memberSession);
     requirePermission.mockReset();
@@ -79,6 +83,13 @@ describe("GET /api/giving/statements/[statementId]/download — E2E-1 finding: m
       subscriptionStatus: null,
       billingExempt: false,
     });
+  });
+
+  it("answers 401 to somebody signed out, without looking the statement up", async () => {
+    getServerSession.mockResolvedValue(null);
+    const response = await GET(buildRequest(), { params: Promise.resolve({ statementId: "stmt-1" }) });
+    expect(response.status).toBe(401);
+    expect(findUniqueStatement).not.toHaveBeenCalled();
   });
 
   it("allows a member downloading their own statement when the org is billing-active", async () => {

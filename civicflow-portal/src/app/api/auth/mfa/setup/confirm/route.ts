@@ -40,10 +40,12 @@ export async function POST(req: Request) {
       return Response.json({ error: "Invalid code. Please try again." }, { status: 400 });
     }
 
-    await prisma.user.update({
-      where: { id: session.userId! },
+    // Only for the secret this code belongs to, in case setup was started again meanwhile.
+    const saved = await prisma.user.updateMany({
+      where: { id: session.userId!, mfaEnabled: false, mfaSecret: user.mfaSecret },
       data: { mfaEnabled: true },
     });
+    if (saved.count !== 1) return Response.json({ error: "The setup was started again. Please use the newest code." }, { status: 400 });
 
     return Response.json({ ok: true });
   });

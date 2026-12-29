@@ -33,13 +33,15 @@ const readPermissions: Record<AttachmentEntityType, Permission> = {
   // PTA-D Document Center — the org-owned document repository (entityId is
   // the organizationId; `purpose` is the folder/category slug).
   ORGANIZATION_DOCUMENT: "documents:read",
-  MEMBER: "members:read",
+  // Forms and other papers about a person, for whoever maintains the record.
+  MEMBER: "members:write",
   CAMPAIGN: "campaigns:read",
   EVENT: "events:read",
   MEETING: "meetings:read",
   COMMUNICATION_CAMPAIGN: "communications:read",
   RECEIPT: "receipts:read",
-  REPORT_EXPORT: "reports:read",
+  // The whole file, so the permission to export; seeing a preview is not enough.
+  REPORT_EXPORT: "reports:export",
   // PTA-H: receipts on a reimbursement request. Submit-level on purpose —
   // the submitting officer must be able to attach and re-open their own
   // receipts; reimbursement receipts are ordinary org financial records,

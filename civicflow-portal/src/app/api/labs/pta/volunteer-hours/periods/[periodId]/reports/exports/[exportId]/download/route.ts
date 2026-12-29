@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { createAuditEvent } from "@/lib/audit";
+import { ForbiddenError, requireOrganization } from "@/lib/auth-guards";
 import { PERMISSIONS } from "@/lib/rbac";
 import { requireVolunteerHoursAccess } from "@/lib/labs/pta/volunteer-hours/guard";
 import { isVolunteerReportType, permissionForVolunteerReportType } from "@/lib/labs/pta/volunteer-hours/reports/dispatch";
@@ -35,15 +37,22 @@ import { withApiErrorHandling } from "@/lib/api-route";
 export async function GET(_request: Request, { params }: { params: Promise<{ periodId: string; exportId: string }> }) {
   return withApiErrorHandling(async () => {
     const { exportId } = await params;
+    // Before looking anything up: a stranger must not learn which files exist.
+    const viewer = await requireOrganization("throw");
     const exportJob = await prisma.reportExport.findFirst({ where: { id: exportId } });
-    if (!exportJob || !isVolunteerReportType(exportJob.reportType)) {
+    if (!exportJob || exportJob.organizationId !== viewer.organizationId || !isVolunteerReportType(exportJob.reportType)) {
       return NextResponse.json({ ok: false, error: "Export not found." }, { status: 404 });
     }
 
     const mightContainFinancials =
       (exportJob.filters as { _includeFinancialsAtEnqueue?: boolean } | null)?._includeFinancialsAtEnqueue === true;
     const permission = mightContainFinancials ? PERMISSIONS.PTA_VOLUNTEER_FINANCIAL_REPORTS_VIEW : permissionForVolunteerReportType(exportJob.reportType);
-    const { organizationId } = await requireVolunteerHoursAccess(permission, "reports");
+    const { organizationId, session } = await requireVolunteerHoursAccess(permission, "reports").catch(async (error: unknown) => {
+      if (error instanceof ForbiddenError) {
+        await createAuditEvent({ organizationId: viewer.organizationId, actorUserId: viewer.session.userId, actorEmail: viewer.session.userEmail, action: "report_export.download_refused", entityType: "report_export", entityId: exportId, metadata: { reportType: exportJob.reportType } });
+      }
+      throw error;
+    });
     if (organizationId !== exportJob.organizationId) {
       return NextResponse.json({ ok: false, error: "Export not found." }, { status: 404 });
     }
@@ -69,6 +78,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ per
       return NextResponse.json({ ok: false, error: "This export is not ready yet." }, { status: 409 });
     }
 
+    await createAuditEvent({ organizationId, actorUserId: session.userId, actorEmail: session.userEmail, action: "report_export.downloaded", entityType: "report_export", entityId: exportId, metadata: { reportType: exportJob.reportType, mightContainFinancials } });
     const url = await getSignedObjectUrl(exportJob.fileUrl, 300);
     return NextResponse.redirect(url);
   });
